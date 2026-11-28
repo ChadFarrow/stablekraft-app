@@ -15,6 +15,13 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
 </channel>
 </rss>`;
 
+// The feed URLs are a public IP literal, not a name. fetchFeed checks every hop's
+// host against DNS (lib/feed-fetch.ts, checkResolvedHost) and skips the lookup only
+// for a literal, so a name here made these tests ask the real resolver: with no DNS
+// (checks.sh blocks it on macOS) they failed "does not resolve (ENOTFOUND)".
+// Nothing is fetched from this address — stubFetch answers every request.
+const FEED_HOST = '93.184.215.14';
+
 function stubFetch(respond: () => Response) {
   const calls: string[] = [];
   const original = globalThis.fetch;
@@ -30,7 +37,7 @@ test('a refused fetch fails with its HTTP status, not as unreadable XML', async 
   // "Non-whitespace before first tag ... Char: T" on ~1,400 feeds a night.
   const f = stubFetch(() => new Response('Too Many Requests', { status: 429, statusText: 'Too Many Requests' }));
   try {
-    await assert.rejects(parseRSSFeedWithSegments('https://wavlake.com/feed/music/x'), /HTTP 429/);
+    await assert.rejects(parseRSSFeedWithSegments(`https://${FEED_HOST}/feed/music/x`), /HTTP 429/);
   } finally {
     f.restore();
   }
@@ -39,9 +46,9 @@ test('a refused fetch fails with its HTTP status, not as unreadable XML', async 
 test('the feed is fetched once for both its items and its music segments', async () => {
   const f = stubFetch(() => new Response(FEED, { status: 200, headers: { 'content-type': 'application/rss+xml' } }));
   try {
-    const feed = await parseRSSFeedWithSegments('https://example.com/feed.xml');
+    const feed = await parseRSSFeedWithSegments(`https://${FEED_HOST}/feed.xml`);
     assert.equal(feed.items.length, 1);
-    assert.deepEqual(f.calls, ['https://example.com/feed.xml']);
+    assert.deepEqual(f.calls, [`https://${FEED_HOST}/feed.xml`]);
   } finally {
     f.restore();
   }
@@ -57,7 +64,7 @@ test('the feed fetch carries a timeout, so one silent host cannot hold a whole r
     return new Response(FEED, { status: 200 });
   }) as typeof fetch;
   try {
-    await parseRSSFeedWithSegments('https://example.com/feed.xml');
+    await parseRSSFeedWithSegments(`https://${FEED_HOST}/feed.xml`);
     assert.ok(signal instanceof AbortSignal, 'fetchFeedXml passes no AbortSignal');
     assert.equal(signal.aborted, false);
   } finally {
