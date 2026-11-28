@@ -113,8 +113,10 @@ public podping endpoints too), `lib/nostr/**`, `lib/auth/**`, `lib/lightning/**`
 `components/Lightning/**`, `components/Nostr/**`, `middleware.ts`, `next.config.js`, `Dockerfile`, `railway.toml`,
 `package.json`, `.env.example` and `.github/workflows/` — and every `.tsx`, `.css` and image outside `api/` and
 `scripts/` to ui and ux. The block adds what those words miss: the SSRF guard and the external host lists, the admin
-gate's policy, the guards and switches, favorites that end up on the published Nostr list, money in `AudioContext`,
-feed and playlist parsing, the database, `scripts/` (production writes and Podcast Index calls), the Android shell
+gate's policy, the guards and switches, favorites that end up on the published Nostr list, money in `AudioContext`
+and the boost amounts in settings, the `BoostButton` call sites (each passes the splits, `remoteFeedGuid` and
+`persons` that decide what a boost pays and which feed its note names — see *Cross-cutting invariants*), feed and
+playlist parsing, the database, `scripts/` (production writes and Podcast Index calls), the Android shell
 and the gate's own inputs. There is no key that takes a path out of security: a doc named `nostr-*.md` gets
 reviewer-security too. `contexts/**` is out of ui on purpose — the providers render no layout (`AudioContext` only
 its hidden `<audio>` elements), and `AudioContext` (keysend, msat, AutoBoost) and `BatchedFavoritesContext` are money
@@ -137,10 +139,14 @@ characters.
     "contexts/AudioContext.tsx", "contexts/BatchedFavoritesContext.tsx", "hooks/useAutoSyncFavorites.ts",
     "components/favorites/**", "components/UserMenu.tsx", "components/AdminPanel.tsx", "components/admin/**",
     "components/ForeignShellGate.tsx", "components/ServiceWorkerRegistration.tsx", "components/FundingButton.tsx",
-    "components/Settings/DangerSettings.tsx",
+    "components/Settings/DangerSettings.tsx", "components/Settings/UserSettings.tsx",
+    "contexts/UserSettingsContext.tsx",
+    "components/{AlbumCard,BaseMusicTrackCard,MusicTrackDetail,NowPlayingBar,NowPlayingScreen}.tsx",
+    "components/{PlaylistAlbum,PlaylistTemplate,PlaylistTemplateCompact}.tsx",
+    "app/album/[id]/AlbumDetailClient.tsx", "app/favorites/page.tsx",
     "app/admin/**", "app/test-amber/**", "app/layout.tsx",
     "prisma/**", "scripts/**", "android/**", "capacitor.config.ts", "zapstore.yaml", "ecosystem.config.js",
-    ".eslintrc.json", "tsconfig.json", ".gitignore"
+    ".eslintrc.json", "tsconfig.json", ".gitignore", ".dockerignore", ".nixpacksignore"
   ],
   "ui": ["lib/page-background-style.ts", "lib/layout-background.ts", "public/manifest.json"],
   "notUi": ["contexts/**", "components/ServiceWorkerRegistration.tsx", "android/**"]
