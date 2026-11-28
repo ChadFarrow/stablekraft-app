@@ -36,7 +36,8 @@
 #
 # The one allowed skip: lib/feed-fetch.test.ts asks the real resolver for
 # 127.0.0.1.nip.io and skips "no DNS for nip.io here" without DNS. Where DNS is
-# blocked (below) that skip is REQUIRED: if the test ran, a lookup got out.
+# blocked (below), that test must not PASS: if it did, a lookup got out. (A
+# branch older than the test, 2026-11-24, does not have it, and that is fine.)
 #
 # The --max-warnings 38 is a RATCHET, not a target. CI used to run a bare
 # `npx next lint`, which exits 0 no matter how many warnings it prints — so CI
@@ -202,8 +203,8 @@ if (bad.length) { for (const b of bad) console.error(b); process.exit(1); }
 JS
 
 # A node:test run's report: fail on no test, a failure, a cancel or a todo, and
-# on any skip whose reason is not allowed. With DNS blocked, the nip.io skip
-# must be there.
+# on any skip whose reason is not allowed. With DNS blocked, the nip.io test
+# must not pass.
 cat >"$tmp/report.js" <<'JS'
 const fs = require("node:fs");
 const [log, mode, blocked] = process.argv.slice(2);
@@ -225,8 +226,9 @@ for (const s of skips) {
   console.log(`skipped: ${s.name}: ${s.why}${ok ? "" : "  <- not an allowed skip"}`);
   if (!ok) errors.push(`A skip that checks.sh does not allow: ${s.name} (${s.why}). Un-skip it, or say why in checks.sh on main.`);
 }
-if (mode === "test" && blocked === "1" && !skips.some((s) => s.why === NIP_IO)) {
-  errors.push("DNS is blocked, but the nip.io test did not skip: a DNS lookup got out of the sandbox.");
+// A branch from before 2026-11-24 has no nip.io test: then there is nothing to prove.
+if (mode === "test" && blocked === "1" && /^\s*✔ .*\(127\.0\.0\.1\.nip\.io\)/m.test(text)) {
+  errors.push("DNS is blocked, but the nip.io test ran and passed: a DNS lookup got out of the sandbox.");
 }
 console.log(`node:test: ${n.tests ?? "?"} test(s), ${n.fail ?? "?"} failed, ${skips.length} skipped${skips.length ? ` (${skips.map((s) => s.why).join("; ")})` : ""}.`);
 if (errors.length) { for (const e of errors) console.error(e); process.exit(1); }

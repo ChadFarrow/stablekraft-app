@@ -89,8 +89,9 @@ node_modules against the lockfile, the generated Prisma client against `prisma/s
 `test:blob-cache` and `next lint --max-warnings 38 --no-cache`. About 20 s. On macOS it blocks outbound traffic
 **and DNS** with `sandbox-exec`, and it unsets every secret and mode switch, because `.env.local` points at
 production. The test step fails on a test file outside `test:all`'s two globs, on no test, and on any skip but the
-nip.io one in `feed-fetch.test.ts` — which it REQUIRES while DNS is blocked, as proof no lookup got out. A unit test
-that needs DNS is a bug: stub the lookup or use an IP literal (`rss-feed-fetch.test.ts` did, 2026-11-28). It leaves
+nip.io one in `feed-fetch.test.ts`, and that test must not PASS while DNS is blocked: if it did, a lookup got out.
+A unit test that needs DNS is a bug: stub the lookup or use an IP literal (`rss-feed-fetch.test.ts` did,
+2026-11-28). It leaves
 out `next build`, `e2e:*`, the `*.browser-probe.mjs` probes, `check:conformance` (it runs `../PC20-Nostr`) and
 migrations against a shadow database; those stay the builder's rule 10 test. `ci.yml` runs the same file, and its
 `pull_request` has no branch filter, so PRs to `ui-batch` get the check too. A new worktree needs `npm ci`; a
