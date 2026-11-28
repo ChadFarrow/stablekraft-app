@@ -29,8 +29,10 @@ npm run db:studio    # Open Prisma Studio
 npm run deploy       # Build deployment package (local)
 git push origin main # Deploy to production (Railway auto-deploys from git)
 
-npm run typecheck    # tsc --noEmit; CI runs this + test:all + next lint
+npm run typecheck    # tsc --noEmit
 npm run test:all     # everything
+bash checks.sh       # what CI and the review gate run: deps, prisma validate, typecheck, test:all,
+                     # test:blob-cache, lint (--max-warnings 38), offline — see *Review gate*
 
 # Tests — there is NO jest/vitest. The pattern is node:test + tsx.
 # `lib/*.test.ts` does NOT recurse — it misses lib/nostr, lib/caches and lib/downloads.
@@ -78,6 +80,89 @@ curl -s https://stablekraft.app/api/version  # `commit` is the LIVE deploy's SHA
 # The StableKraft card does NOT include the database — it is a separate project (see below).
 ```
 Per-subsystem test commands live in the skill that owns the subsystem — each skill opens with its own.
+
+## Review gate
+
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`; the gate runs the copy on `main`): Node 24,
+node_modules against the lockfile, the generated Prisma client against `prisma/schema.prisma`, `prisma validate`
+(against a dead loopback `DATABASE_URL`), `tsc --noEmit` (tsbuildinfo in a temp folder), `test:all`,
+`test:blob-cache` and `next lint --max-warnings 38 --no-cache`. About 20 s. On macOS it blocks outbound traffic
+**and DNS** with `sandbox-exec`, and it unsets every secret and mode switch, because `.env.local` points at
+production. The test step fails on a test file outside `test:all`'s two globs, on no test, and on any skip but the
+nip.io one in `feed-fetch.test.ts`, and that test must not PASS while DNS is blocked: if it did, a lookup got out.
+A unit test that needs DNS is a bug: stub the lookup or use an IP literal (`rss-feed-fetch.test.ts` did,
+2026-11-28). It leaves
+out `next build`, `e2e:*`, the `*.browser-probe.mjs` probes, `check:conformance` (it runs `../PC20-Nostr`) and
+migrations against a shadow database; those stay the builder's rule 10 test. `ci.yml` runs the same file, and its
+`pull_request` has no branch filter, so PRs to `ui-batch` get the check too. A new worktree needs `npm ci`; a
+schema change needs `npx prisma generate` before the gate.
+
+**A merge to `main` is a production deploy** (Railway builds the Dockerfile from `main`; there is no preview). So the
+approver's escalate list covers this repo's deploy config — `Dockerfile`, `railway.toml`, `next.config.js`,
+`.github/workflows/`, `ecosystem.config.js`, `capacitor.config.ts`, `zapstore.yaml` (the route flags the first four
+as `deploy`; the rest come through the security route below). A `schema` flag means Chad runs `db:migrate` against
+production BEFORE the merge, because Railway runs no migration (issue #122). A `NEXT_PUBLIC_*` value bakes in at
+build time. Every new playlist edits `refresh-playlists.yml` (the nightly list) and adds a page, so a playlist PR
+gets the `deploy` flag and goes to `ui-batch`: Chad decides it.
+
+`route.mjs` reads this block from `main` only, on top of vibe-kit's path-word defaults. Those already send every
+path with a word such as `api`, `feed`, `rss`, `fetch`, `proxy`, `nostr`, `signer`, `auth`, `session`, `lightning`,
+`boost`, `wallet`, `nwc`, `split`, `podping`, `env` or `middleware` to reviewer-security — so `app/api/**` (the four
+public podping endpoints too), `lib/nostr/**`, `lib/auth/**`, `lib/lightning/**`, `lib/feeds/**`,
+`lib/podcast-index-api.ts`, `lib/safe-fetch.ts`, `lib/feed-fetch.ts`, `lib/proxy-host-allowlist.ts`, `lib/cors.ts`,
+`components/Lightning/**`, `components/Nostr/**`, `middleware.ts`, `next.config.js`, `Dockerfile`, `railway.toml`,
+`package.json`, `.env.example` and `.github/workflows/` — and every `.tsx`, `.css` and image outside `api/` and
+`scripts/` to ui and ux. The block adds what those words miss: the SSRF guard and the external host lists, the admin
+gate's policy, the guards and switches, favorites that end up on the published Nostr list, money in `AudioContext`
+and the boost amounts in settings, the `BoostButton` call sites (each passes the splits, `remoteFeedGuid` and
+`persons` that decide what a boost pays and which feed its note names — see *Cross-cutting invariants*), feed and
+playlist parsing, the database, `scripts/` (production writes and Podcast Index calls), the Android shell
+and the gate's own inputs. There is no key that takes a path out of security: a doc named `nostr-*.md` gets
+reviewer-security too. `contexts/**` is out of ui on purpose — the providers render no layout (`AudioContext` only
+its hidden `<audio>` elements), and `AudioContext` (keysend, msat, AutoBoost) and `BatchedFavoritesContext` are money
+and Nostr paths — so a change there merges to `main`, not to `ui-batch`. `android/**` is out of ui because it ships
+in an APK, not in the web deploy. A Podcast Index key in code is a finding: the pair lives in env
+(`PODCAST_INDEX_API_KEY` / `_SECRET`), the key starts with `BHCP6U`, and a review shows at most its first 6
+characters.
+
+```review-routes
+{
+  "security": [
+    "lib/url-security.ts", "lib/url-utils.ts", "lib/host-match.ts", "lib/cdn-utils.ts", "lib/audio-url-utils.ts",
+    "lib/artwork-image-*.ts", "lib/forwarded-framing.ts", "lib/compressed-json.ts", "lib/gif-*.ts",
+    "lib/server-color-utils.ts", "lib/user-agent.js", "lib/decode-entities.ts", "lib/podcast-funding.ts",
+    "lib/admin-route-policy.ts", "lib/admin/**", "lib/rate-limit*.ts", "lib/native-app-identity.ts",
+    "lib/client-log.ts", "lib/monitoring.ts", "lib/prisma.ts",
+    "lib/favorite*.ts", "lib/favorites/**", "lib/catalog/album-shape.ts",
+    "lib/music-track-parser.ts", "lib/music-track-parser/**", "lib/playlist/**", "lib/playlist-*.ts",
+    "lib/album-import.ts", "lib/publisher-*.ts", "lib/data-service.ts",
+    "contexts/AudioContext.tsx", "contexts/BatchedFavoritesContext.tsx", "hooks/useAutoSyncFavorites.ts",
+    "components/favorites/**", "components/UserMenu.tsx", "components/AdminPanel.tsx", "components/admin/**",
+    "components/ForeignShellGate.tsx", "components/ServiceWorkerRegistration.tsx", "components/FundingButton.tsx",
+    "components/Settings/DangerSettings.tsx", "components/Settings/UserSettings.tsx",
+    "contexts/UserSettingsContext.tsx",
+    "components/{AlbumCard,BaseMusicTrackCard,MusicTrackDetail,NowPlayingBar,NowPlayingScreen}.tsx",
+    "components/{PlaylistAlbum,PlaylistTemplate,PlaylistTemplateCompact}.tsx",
+    "app/album/[id]/AlbumDetailClient.tsx", "app/favorites/page.tsx",
+    "app/admin/**", "app/test-amber/**", "app/layout.tsx",
+    "prisma/**", "scripts/**", "android/**", "capacitor.config.ts", "zapstore.yaml", "ecosystem.config.js",
+    ".eslintrc.json", "tsconfig.json", ".gitignore", ".dockerignore", ".nixpacksignore"
+  ],
+  "ui": ["lib/page-background-style.ts", "lib/layout-background.ts", "public/manifest.json"],
+  "notUi": ["contexts/**", "components/ServiceWorkerRegistration.tsx", "android/**"]
+}
+```
+
+**Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin, or adds one where there is none.
+- The kind:10333 merge deletes, re-creates or mislabels another app's favorites: #210, #211, #212, #213, #214, then
+  #227 for the private half. Pins: `lib/nostr/favorites-single-list.test.ts`, `npm run e2e:signers` (rule 10).
+- A second `Feed` row minted for an album that is already here: #251, then #283 on the second mint path. Pin:
+  `lib/feed-mint-lookup.test.ts`.
+- A boost note that names nobody, or names a feed that does not exist: #259, #260, #261 (`Feed.persons` dropped by
+  each copy of the album shape), #264 (the item guid as `feedGuid`). Pins: `lib/feeds/channel-persons.test.ts`,
+  `lib/playlist/db-track.test.ts`.
+- The NWC backup on Nostr: destroyed on disconnect (dd88bb64), never published (3cfd2992), unusable with a remote
+  signer (f830ba59, 490cdb12). Pin: `lib/nostr/nwc-backup.test.ts`.
 
 ## Boundaries
 - Never commit secrets (`.env`, API keys). The production `SESSION_SECRET` and `ADMIN_SECRET` live in Railway

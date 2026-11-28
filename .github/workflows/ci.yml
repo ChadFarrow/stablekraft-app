@@ -1,15 +1,35 @@
 name: CI
 
+# Runs checks.sh, the review gate's checks (vibe-kit skill review-gate): deps,
+# prisma validate, typecheck, test:all, test:blob-cache and lint with the
+# warning ratchet. checks.sh is the one list of what CI checks, so a change to
+# a check is a change to that file.
+#
+# `pull_request` has no branch filter on purpose: it covers PRs to main, to
+# ui-batch (the gate merges a UI PR there, and the push guard keeps the box for
+# an agent's own merge when main has checks and the PR has none) and to a
+# stacked branch.
+#
+# No secrets: the job reads none, and its token can only read the repo. The
+# steps before checks.sh download what it needs (npm, the Prisma engines);
+# checks.sh itself reaches no network service. Railway deploys main after each
+# merge and posts no check on a PR.
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -18,21 +38,8 @@ jobs:
       # and dev-setup and is meant for a developer's machine, not CI.
       - run: npm ci --ignore-scripts
       # Prisma Client must exist before tsc; lib/ imports its generated types,
-      # and postinstall would normally have generated it.
+      # and postinstall would normally have generated it. It also downloads the
+      # engines, which --ignore-scripts skipped.
       - run: npx prisma generate
-      - run: npm run typecheck
-      - run: npm run test:all
-      # --max-warnings is a RATCHET, not a target.
-      #
-      # This step used to be a bare `npx next lint`, which exits 0 no matter how
-      # many warnings it prints — so CI was green with 80 of them and could not
-      # catch a new one. The count is now pinned: any added warning fails the
-      # build, and the number only ever goes down.
-      #
-      # The 38 that remain are all `react-hooks/exhaustive-deps`, and they are
-      # left deliberately. A wrong dependency array is not a style problem — it
-      # is a render loop or a stale closure — and each of the 38 needs its own
-      # judgment about which. They are worth burning down one at a time, with
-      # the app running; they are not worth a bulk edit. Lower this number as
-      # they go.
-      - run: npx next lint --max-warnings 38
+      - name: checks.sh
+        run: bash checks.sh
