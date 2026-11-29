@@ -1,9 +1,19 @@
 const crypto = require('crypto');
 const { USER_AGENT } = require('../../lib/user-agent');
 
-// Use environment variables for API credentials
-const PODCAST_INDEX_API_KEY = process.env.PODCAST_INDEX_API_KEY || 'MV5XQPRMUX3SCTXMGNVG';
-const PODCAST_INDEX_API_SECRET = process.env.PODCAST_INDEX_API_SECRET || 'eX9vbbV2SfgGctENDDjethfnKP2VAwMgYTDkQ9ce';
+// Podcast Index credentials come from the environment only, never from this file:
+//   node --env-file=.env.local scripts/utils/lookup-missing-feed.js
+const PODCAST_INDEX_API_KEY = process.env.PODCAST_INDEX_API_KEY;
+const PODCAST_INDEX_API_SECRET = process.env.PODCAST_INDEX_API_SECRET;
+const missingCredentials = [
+  !PODCAST_INDEX_API_KEY && 'PODCAST_INDEX_API_KEY',
+  !PODCAST_INDEX_API_SECRET && 'PODCAST_INDEX_API_SECRET',
+].filter(Boolean);
+if (missingCredentials.length > 0) {
+  console.error(`❌ Missing ${missingCredentials.join(' and ')}. Set it in the environment, for example:`);
+  console.error('   node --env-file=.env.local scripts/utils/lookup-missing-feed.js');
+  process.exit(1);
+}
 
 // Missing feedGuid from Episode 44
 const missingFeedGuid = 'a2d2e313-9cbd-5169-b89c-ab07b33ecc33';
