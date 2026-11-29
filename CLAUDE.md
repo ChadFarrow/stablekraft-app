@@ -123,7 +123,9 @@ its hidden `<audio>` elements), and `AudioContext` (keysend, msat, AutoBoost) an
 and Nostr paths — so a change there merges to `main`, not to `ui-batch`. `android/**` is out of ui because it ships
 in an APK, not in the web deploy. A Podcast Index key in code is a finding: the pair lives in env
 (`PODCAST_INDEX_API_KEY` / `_SECRET`), the key starts with `BHCP6U`, and a review shows at most its first 6
-characters.
+characters. `lib/podcast-index-key.test.ts` fails on a key-shaped literal, a `process.env.X || '<literal>'`
+fallback, or a whole key or secret handed to `console.*` (three `scripts/utils/` files carried the old `MV5XQP` pair
+as a fallback until 2026-11-29; git history still has it). Its failure names file:line only, never the line.
 
 ```review-routes
 {

@@ -134,7 +134,8 @@ async function main() {
   const itemGuid = "8ec41aed-2072-4562-ad11-2ffa9169d3ab";
   
   console.log('🔧 Testing Podcast Index API lookup...\n');
-  console.log('📋 API Key:', PODCAST_INDEX_API_KEY);
+  // The first 6 characters tell which pair this is; never log the whole key.
+  console.log('📋 API Key:', PODCAST_INDEX_API_KEY ? `${PODCAST_INDEX_API_KEY.slice(0, 6)}…` : 'missing');
   console.log('📋 API Secret length:', PODCAST_INDEX_API_SECRET?.length || 'undefined');
   
   const result = await lookupTrack(feedGuid, itemGuid);
