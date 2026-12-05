@@ -1,0 +1,61 @@
+# Outbound fetches: the SSRF guard, the host lists, feed URLs and the User-Agent
+
+Read before you edit `lib/url-security.ts` (`isSafePublicUrl`, `isPrivateIp`), `lib/safe-fetch.ts`, `lib/feed-fetch.ts` (`fetchFeed`), `lib/proxy-host-allowlist.ts`, `lib/audio-url-utils.ts`, `lib/cdn-utils.ts`, `images.remotePatterns` in `next.config.js`, `/api/proxy-image`, `/api/proxy-audio`, `lib/user-agent.js` or a playlist file in `data/`, or add a server-side HTTP request.
+
+Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
+
+Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.md`.
+
+- **`isSafePublicUrl` answers SSRF, not abuse — and there are THREE external-host lists, not one.**
+  It blocks *private* addresses and permits *every public host*, so it never made the media proxies
+  anything but an open proxy for the internet; `lib/proxy-host-allowlist.ts` is the separate control that
+  binds them to the catalog, and it runs **after**. The lists it must stay in step with are
+  `CORS_PROBLEMATIC_DOMAINS` and `DIRECT_FIRST_DOMAINS` (`lib/audio-url-utils.ts`) and
+  `ALLOWED_IMAGE_DOMAINS` (`lib/cdn-utils.ts`) — seeding from only the first two left two hosts carrying
+  real playlist artwork matching nothing. `next.config.js` `images.remotePatterns` hand-mirrors the third
+  and cannot import it (CommonJS, loaded before the app). Matching is **dot-boundary, never `includes`** —
+  `includes` accepts `wavlake.com.attacker.net`. And the HGH/ITDV playlists hardcode ~1800 media URLs in
+  `data/`, whose source feeds are in `PLAYLIST_SOURCE_FEED_URLS` and therefore *deliberately absent from
+  the catalog*, so the catalog binding does not cover them — `PLAYLIST_MEDIA_HOSTS` and a test over those
+  data files does. The binding is also only as strong as the catalog's door: `POST /api/feeds` is open on the
+  server (the admin gate covers only `PUT`/`PATCH`/`DELETE`; the podping consumer is what limits minting), so
+  anyone can add a host to it → `auth-and-security`.
+- **`/api/proxy-image` answers every refusal with a 200 PLACEHOLDER, so a cover it refused looks like one that
+  loaded.** An empty cover square reads as a feed that did not parse, and Pixel Palace (2026-10-24) was reported
+  as exactly that — the feed had parsed completely. The tells are the `X-Image-Placeholder: true` header and a
+  `⚠️` warn naming the reason, so ask the proxy before the parser:
+  `curl -s -o /dev/null -D - -H 'Sec-Fetch-Dest: image' 'https://stablekraft.app/api/proxy-image?url=<encoded>'`.
+  Send that header: without it an oversized image gets the placeholder by design. That cover was 18 MB, over
+  `MAX_IMAGE_BYTES` (12 MB, #229), as every larger cover had been since August; over the cap an `<img>` now gets a
+  302 to the artist's host (#290). The redirect is gated on `Sec-Fetch-Dest: image` because a host check alone
+  would make it an open redirect, for the reason in the bullet above → `auth-and-security`.
+- **A feed URL is fetched with `fetchFeed` (`lib/feed-fetch.ts`), never a bare `fetch`.** The URL is not ours:
+  `POST /api/feeds`, `refresh-by-url`, `GET /api/music-tracks?feedUrl=` and `GET /api/generate-playlist-rss?feedUrl=`
+  are open, and a feed names further URLs (`remoteItem`, `chapters`). `parseRSSFeed` used a bare `fetch` with an
+  uncapped `text()` until 2026-11-24. `fetchFeed` is `safeFetch` (every redirect hop re-checked) plus a DNS check on
+  every hop — a public name that resolves to a private address (`127.0.0.1.nip.io`) is refused, and so is one that
+  does not resolve — plus ONE deadline over the lookups, the hops and the body (`safeFetch`'s own timer stops at the
+  headers) and a 12 MiB body cap. A refusal throws `FeedFetchError`, as a network failure makes `fetch` throw, so a
+  swap is one line. `isSafePublicUrl` and the DNS check share one address list (`isPrivateIp`), which since the same
+  day also refuses `[::ffff:7f00:1]`, `[::]`, `0/8`, `100.64/10` and `localhost.` for every route that uses the
+  guard. It does not pin the checked address, so DNS rebinding still passes. About 25 older bare feed
+  fetches remain, nearly all behind the admin gate — the list is in the PR that added `fetchFeed`. `next dev` honours
+  `FEED_FETCH_ALLOW_LOOPBACK=1` (set by `npm run e2e:block`) for a loopback literal only; production never does →
+  `auth-and-security`.
+- **Every server-side HTTP request sends ONE User-Agent: `USER_AGENT` from `lib/user-agent.js`,
+  `StableKraft/<major.minor> (+https://stablekraft.app)`.** No email, no browser imitation, no other app's name.
+  (The relay WebSockets that `ws` opens send none; that was not changed.)
+  `safeFetch` and `fetchFeed` add it when a caller sets none (a caller's own wins, under any capitalisation —
+  two spellings make `fetch` send `a, b`); a bare `fetch` must pass it itself. Until 2026-11-27 there were about
+  50 private names, `ITDV-PlaylistMaker/1.0 (+https://example.com)`, other apps' names (DoerfelVerse,
+  PodtardsImageProxy, HGH-Resolver) and two browser strings, and most `fetchFeed` callers sent Node's default
+  `node` — which `feeds.podcastindex.org` answers with **403** (it serves any named client; so does
+  `stats.podcastindex.org`). The Chrome string in `proxy-audio` (2025-11-29, "servers that block obvious
+  proxies") helped no host when 81 audio hosts were probed from a home IP address (not Railway), and `thebearsnare.com` drops the connection for
+  every `Mozilla/5.0` name. The file is **CommonJS on purpose**: plain `node scripts/*.js`, `tsx` and webpack all
+  load it, and a `.ts` cannot be required by plain node. `next.config.js` inlines `NEXT_PUBLIC_APP_VERSION`, so
+  webpack drops its `require('../package.json')` — package.json reaches no bundle, not even the browser chunk
+  `lnurl.ts` pulls it into; check `.next/static` for `podcast-music-site` after touching it. `user-agent.test.ts`
+  fails on any User-Agent written as a string literal in `app/`, `lib/`, `components/`, `contexts/`, `hooks/` or
+  `scripts/`. A literal may come back only for a host a probe showed refusing ours, with the host and the date
+  beside it and the file in the test's `KEEP` → `auth-and-security`.

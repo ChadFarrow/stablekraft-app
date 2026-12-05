@@ -334,7 +334,8 @@ The cross-app favorites wire format is specified in a third, app-neutral repo:
 
 ## Further Documentation
 
-- [`CLAUDE.md`](CLAUDE.md) — project instructions and cross-cutting invariants
+- [`CLAUDE.md`](CLAUDE.md) — project instructions, and the *Read before you edit* table of the area docs that
+  hold the cross-cutting invariants
 - [`.claude/skills/`](.claude/skills/) — 13 per-subsystem deep dives (feed ingestion, catalog
   display, auth, favorites, audio, Android, Lightning, downloads, diagnostics, …)
 - [`docs/`](docs/) — architecture notes and specs
