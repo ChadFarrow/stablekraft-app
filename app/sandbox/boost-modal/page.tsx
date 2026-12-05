@@ -6,7 +6,8 @@ import { BOOST_MODAL_CASES, type BoostModalCase } from './cases';
 // lib/boost-modal-layout.browser-probe.mjs. It renders the real BoostButton with
 // fixed recipients, so the dialog can be measured at a phone width without a
 // database, a feed or a wallet. Every address is under `.invalid`, which no
-// resolver answers, and the probe never connects a wallet: nothing here can pay.
+// resolver answers, the fixture swallows the Send button's click, and the probe
+// never connects a wallet.
 export default async function SandboxBoostModalPage({
   searchParams,
 }: {

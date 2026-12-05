@@ -1283,7 +1283,9 @@ export function BoostButton({
           104px row on a 360px phone. Only the text should grow. Identical at 1x. */}
       {showModal && mounted && typeof window !== 'undefined' && createPortal(
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-[16px]">
-          <div className="bg-gray-900 rounded-xl max-w-md w-full p-[24px] max-h-[90vh] overflow-y-auto">
+          {/* break-words for the whole card: a title, an error or a status line can carry
+              an address or a URL with no break point. It changes nothing that fits. */}
+          <div className="bg-gray-900 rounded-xl max-w-md w-full p-[24px] max-h-[90vh] overflow-y-auto break-words">
             <div className="flex justify-between items-center gap-2 mb-4">
               <h2 className="text-xl font-bold text-white min-w-0">
                 {activeValueSplits && activeValueSplits.length > 0 && customAmount && parseInt(customAmount) > 0
@@ -1292,17 +1294,20 @@ export function BoostButton({
                   ? `Sending ${customAmount} sats ⚡`
                   : 'Send a Boost ⚡'}
               </h2>
+              {/* A 44px target around the 20px glyph, pulled into the corner by the negative
+                  margins so the header keeps its height. px, as the wallet picker's close. */}
               <button
                 aria-label="Close boost dialog"
                 onClick={handleCloseModal}
-                className="text-gray-400 hover:text-white flex-shrink-0"
+                className="text-gray-400 hover:text-white flex-shrink-0 flex items-center justify-center"
+                style={{ width: 44, height: 44, margin: '-10px -10px -10px 0' }}
               >
                 <X size={20} />
               </button>
             </div>
 
             {trackTitle && (
-              <div className="mb-4 p-[12px] bg-gray-800 rounded-lg break-words">
+              <div className="mb-4 p-[12px] bg-gray-800 rounded-lg">
                 <p className="text-sm text-gray-400">Boosting</p>
                 <p className="text-white font-semibold">{trackTitle}</p>
                 {artistName && (
@@ -1486,7 +1491,8 @@ export function BoostButton({
                                   <span className="text-white text-sm font-medium min-w-0">
                                     StableKraft fee
                                   </span>
-                                  <div className="group flex-shrink-0">
+                                  {/* p-[6px] -m-[6px]: a 24px target around the 12px icon, same layout. */}
+                                  <div className="group flex-shrink-0 p-[6px] -m-[6px]">
                                     <Info className="w-3 h-3 text-gray-400 hover:text-gray-300 cursor-help" />
                                     <div className="absolute bottom-full left-0 right-0 mb-2 px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-xs text-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50 shadow-lg">
                                       <p>This small fee is added on top of your boost to help collect metadata for testing and development.</p>

@@ -1,5 +1,6 @@
 'use client';
 
+import type { MouseEvent } from 'react';
 import { BoostButton } from '@/components/Lightning/BoostButton';
 import type { BoostModalCase } from './cases';
 
@@ -38,13 +39,26 @@ const SINGLE: Split[] = [
   { name: 'TheArtistWhoseNameNeverEndsAndHasNoSpaces', address: 'an-extremely-long-wallet-name-for-layout-tests@example.invalid', split: 100, type: 'lnaddress' },
 ];
 
+// The dialog is portaled to <body>, but React events still bubble through the
+// React tree, so a capture handler here sees its clicks first. It swallows the
+// Send button's: with a wallet connected on this origin the dialog opens without
+// the picker, and Send would try the `.invalid` recipients and store metadata at
+// BoostBox on the way. Nothing in this fixture may reach a payment path.
+function blockSend(e: MouseEvent) {
+  const button = (e.target as HTMLElement).closest('button');
+  if (button && /^Send\b/.test(button.textContent?.trim() ?? '')) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
 export default function BoostModalFixture({ variant }: { variant: BoostModalCase }) {
   const valueSplits =
     variant === 'splits' ? REPORTED : variant === 'long' ? LONG : variant === 'single' ? SINGLE : [];
 
   return (
-    <div className="min-h-screen p-4 text-white" data-boost-fixture={variant}>
-      <p className="text-sm text-gray-400">Boost dialog layout fixture: {variant}. Do not connect a wallet here.</p>
+    <div className="min-h-screen p-4 text-white" data-boost-fixture={variant} onClickCapture={blockSend}>
+      <p className="text-sm text-gray-400">Boost dialog layout fixture: {variant}. Send is disabled here.</p>
       {/* autoOpen with no wallet opens the wallet picker first; closing the picker
           opens the boost dialog. */}
       <BoostButton
