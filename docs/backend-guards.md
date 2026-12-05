@@ -1,0 +1,27 @@
+# Who may use this backend: the four guards and the shell gate
+
+Read before you edit `lib/proxy-host-allowlist.ts` (`checkProxyTarget`), `lib/cors.ts`, `lib/rate-limit.ts`, `lib/rate-limit-guard.ts` (`enforceRateLimit`), `lib/native-app-identity.ts`, `components/ForeignShellGate.tsx`, `capacitor.config.ts`, `lib/admin-route-policy.ts` (`isForceRefresh()`) or `middleware.ts`, add a route or a query-param gate, or flip `NEXT_PUBLIC_FOREIGN_SHELL_GATE`, `PROXY_HOST_MODE`, `CORS_MODE` or `RATE_LIMIT_MODE`.
+
+Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
+
+- **Four guards decide who may use this backend, each behind its own switch, and three ship in LOG mode.**
+  `NEXT_PUBLIC_FOREIGN_SHELL_GATE` (defaults to `block`), `PROXY_HOST_MODE`, `CORS_MODE` and
+  `RATE_LIMIT_MODE` (all default to `log`). A log-mode guard must be **indistinguishable from before**, and
+  the way that breaks is latency, not responses: `checkProxyTarget` consults the catalog in log mode too —
+  it has to, to report what it *would* have refused — so a blocking cache there made every proxy request pay
+  for a refresh in the mode that is meant to change nothing. Adding a route means asking which of the four
+  applies: a costly route wants `enforceRateLimit`, a catalog JSON route wants `corsHeaders()`. The
+  `NEXT_PUBLIC_*` pair bakes in at BUILD time; the other three are plain server variables and need no
+  rebuild. Flip them **one at a time**, reading each guard's own log prefix in between → `auth-and-security`.
+- **The Android APK is a WebView pointed at production, so a fork can serve itself off this instance.**
+  `capacitor.config.ts` sets `server.url` and there is no `output: 'export'`. The gate keys on the Android
+  `applicationId`, which a fork cannot keep, and it is **inert on any host but ours** — a fork that
+  self-hosts is meant to work, and does. Every uncertain branch ALLOWS: not native, no Capacitor, no
+  `@capacitor/app`, a rejected or hanging `getInfo()`. Checked 2026-09-06 against the installed
+  `app.unstablekraft`: it runs a complete backend of its own and `stablekraft.app` appears **nowhere** in
+  its APK, so the gate is deterrence against a one-line change, not a live rescue → `auth-and-security`.
+- **A gate and the handler it guards must read the same input through the SAME function.** The admin gate asked
+  `get('refresh') === 'true'` while the playlist handler asked `has('refresh')`, so `?refresh=1` skipped the gate
+  and still rebuilt the playlist from an anonymous GET (#268). Both now call `isForceRefresh()`, and a test fails
+  if a refresh-gated route reads `refresh` any other way. Adding a query-param gate means one shared predicate,
+  never a second expression of it → `auth-and-security`.

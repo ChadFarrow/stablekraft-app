@@ -3,7 +3,8 @@
 Context for an AI assistant working on this repo from a tool that can't read `.claude/`.
 
 > **If your tool *can* read `.claude/`, use those instead.** [`CLAUDE.md`](CLAUDE.md) holds the
-> authoritative project instructions and cross-cutting invariants; `.claude/skills/*/SKILL.md`
+> authoritative project instructions, and its *Read before you edit* table names the area docs under `docs/` that
+> hold the cross-cutting invariants; `.claude/skills/*/SKILL.md`
 > holds 13 per-subsystem deep dives loaded on demand. This file is a short standalone summary that
 > defers to them on every point. It is deliberately not a copy — an earlier 368-line duplicate of
 > CLAUDE.md went three weeks stale and started contradicting it, which is the failure mode this

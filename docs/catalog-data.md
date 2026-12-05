@@ -1,0 +1,53 @@
+# Catalog data: one field, many copies
+
+Read before you add or change a field of `Feed` or `Track` or a `prisma.<model>.create` or `upsert`, or edit `lib/catalog/album-shape.ts`, `/api/albums-fast`, `/api/albums/[slug]`, `app/page.tsx` (`API_VERSION`), `app/album/[id]/AlbumDetailClient.tsx`, `lib/feed-lookup.ts` (`findFeedForRemoteItem`), `feeds/[id]/process-remote-items`, `refresh-by-url`, `lib/favorites/resolve-favorite-rows.ts`, `lib/feeds/image-version-url.ts` or `lib/feeds/podcast-block.ts`.
+
+Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
+
+- **`Feed.image` / `Track.image` may carry OUR version, `?skv=<8 letters>`, which the feed never wrote.** An artist
+  can replace a cover at the same URL and podping from anywhere, so the podping refresh asks the image host and puts
+  its answer in the URL — the only thing every cache (proxy, `/_next/image`, browsers, offline) keys on. Compare a
+  stored image with a feed's only after `stripImageVersion`, and a new path that overwrites an existing image must
+  call `preserveImageVersion` or it strips the version every run → `feed-ingestion`.
+- **Bump `API_VERSION` in `app/page.tsx`** whenever the `/api/albums-fast` response shape changes, or clients keep
+  serving field-missing data out of localStorage indefinitely → `catalog-display`.
+- **The same field is often written or read from N places, and fixing one is the standard bug here.**
+  `/api/albums-fast` has **two** Track selects; `podcastImages` has
+  **three** write paths; the release date has **seven** read paths; `Feed.medium` has **ten** create/upsert paths
+  and the first pass at it caught one; `AlbumDetailClient` duplicates props across its mobile and desktop rows.
+  Adding or fixing a field means finding all of them → the owning skill. `grep -rn "prisma.<model>.create\|upsert"`
+  before believing you have. Watch for **re-key** paths especially — `refresh-by-url` deletes a row and recreates it
+  from a field-by-field copy, so a column missing from that list is silently dropped rather than merely unset.
+  The favorites id ladders were three such copies and are now **one** — `lib/favorites/resolve-favorite-rows.ts`,
+  used by `favorites/albums`, `favorites/tracks` and `favorites/sync-items`. Keep new readers on it: both stored ids
+  are polymorphic (`Feed.id` vs `Feed.guid`; `Track.id` vs `Track.guid` vs `audioUrl`), every rung carries real
+  rows, and a rung present on one path and not another means a favorite that renders on the page and is missing
+  from the published Nostr list → `favorites-cross-app`.
+  **There are two album shapes, not one.** `lib/catalog/album-shape.ts` serves `albums-fast` and `feeds/recent`;
+  `/api/albums/[slug]` — the album page — builds its own, and `app/page.tsx` then copies the albums-fast album field
+  by field. A field added to the shared shape reaches neither. `Feed.persons` was written on every parse (#259, #260)
+  and still reached no album-page boost until #261, because both copies dropped it → `catalog-display`.
+  **Two loops mint Feed rows from `<podcast:remoteItem>`**, `feeds/[id]/process-remote-items` and the publisher step
+  of `refresh-by-url`, and both must ask `findFeedForRemoteItem` (`lib/feed-lookup.ts`): the URL ladder plus the
+  remoteItem's `feedGuid`. #251 put the first on the ladder and missed the second, whose exact `originalUrl` compare
+  minted an empty copy of every album a publisher feed listed under a new host — again on every podping of that
+  publisher (Strange Love, 2026-10-18, #283) → `feed-ingestion`.
+- **A feed's own `<podcast:block>` hides it through `Feed.blocked`, a column of its own — never `markedDead`.**
+  `markedDead` is Chad's manual hide; a feed that drops its block must come back without undoing a hide he set
+  by hand, and one column cannot remember both. The rule (`isBlockedFor`, `lib/feeds/podcast-block.ts`) is the
+  spec's: a `no` naming our slug wins, then a `yes` naming it, then a bare `yes`. Our slug is
+  `STABLEKRAFT_SERVICE_SLUG` (`stablekraft`), which is NOT yet in the namespace's `serviceslugs.txt`, so today only
+  a bare `yes` reaches us. Every parse writes it — `false` as readily as `true` — through `podcastBlockFields`, and
+  `podcast-block.test.ts` fails when a parse-fed feed write omits it, or when a file filters `markedDead: false`
+  without `blocked: false` beside it. Beyond that pairing: the album page never resolves a blocked feed (even as its
+  only match), `POST /api/feeds` answers 403 and mints nothing, and playlists and track search skip its tracks.
+  Paths that create a row from Podcast Index data alone (Step 5b, `import-from-pi`) cannot see the tag; Step 5c's
+  reparse hides it minutes later. The column needs migration `20261121000000_add_blocked_to_feed` **before** the
+  deploy: Prisma selects every scalar, so the new code against a database without the column 500s every feed
+  query → `feed-curation` (for `markedDead`).
+- **`Feed.type` is this app's classification; `Feed.medium` is what the feed declared.** They are not
+  interchangeable and the difference is load-bearing. `type` defaults to `"album"`, so it always has a value and
+  that value is often a guess; `medium` is NULL until a feed actually says, and **nothing may default it**. Only
+  `medium` goes on the cross-app favorites list, where a guess is sticky and no other app will correct it. Use
+  `type` for local behaviour, `medium` for anything published or shown as fact → `favorites-cross-app`,
+  `feed-ingestion`.
