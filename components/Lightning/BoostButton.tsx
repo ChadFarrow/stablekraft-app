@@ -1277,44 +1277,57 @@ export function BoostButton({
         </button>
       )}
 
-      {/* Render modal in portal to ensure it's centered over entire viewport */}
+      {/* Render modal in portal to ensure it's centered over entire viewport.
+          The paddings that frame the split list are px, not rem: Android's font-size
+          setting can scale the root font size, and at 2x rem padding alone left a
+          104px row on a 360px phone. Only the text should grow. Identical at 1x. */}
       {showModal && mounted && typeof window !== 'undefined' && createPortal(
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-gray-900 rounded-xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-xl font-bold text-white">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-[16px]">
+          {/* break-words for the whole card: a title, an error or a status line can carry
+              an address or a URL with no break point. It changes nothing that fits. */}
+          <div className="bg-gray-900 rounded-xl max-w-md w-full p-[24px] max-h-[90vh] overflow-y-auto break-words">
+            <div className="flex justify-between items-center gap-2 mb-4">
+              <h2 className="text-xl font-bold text-white min-w-0">
                 {activeValueSplits && activeValueSplits.length > 0 && customAmount && parseInt(customAmount) > 0
                   ? `Splitting ${customAmount} sats to ${activeValueSplits.length} recipients ⚡`
                   : customAmount && parseInt(customAmount) > 0
                   ? `Sending ${customAmount} sats ⚡`
                   : 'Send a Boost ⚡'}
               </h2>
+              {/* A 44px target around the 20px glyph, pulled into the corner by the negative
+                  margins so the header keeps its height. px, as the wallet picker's close. */}
               <button
                 aria-label="Close boost dialog"
                 onClick={handleCloseModal}
-                className="text-gray-400 hover:text-white"
+                className="text-gray-400 hover:text-white flex-shrink-0 flex items-center justify-center"
+                style={{ width: 44, height: 44, margin: '-10px -10px -10px 0' }}
               >
-                <X className="w-5 h-5" />
+                <X size={20} />
               </button>
             </div>
 
             {trackTitle && (
-              <div className="mb-4 p-3 bg-gray-800 rounded-lg">
+              <div className="mb-4 p-[12px] bg-gray-800 rounded-lg">
                 <p className="text-sm text-gray-400">Boosting</p>
                 <p className="text-white font-semibold">{trackTitle}</p>
                 {artistName && (
                   <p className="text-sm text-gray-400">by {artistName}</p>
                 )}
 
-                {/* Payment Method Indicator */}
+                {/* Payment Method Indicator. Every flex item in it needs min-w-0: with the
+                    default min-width:auto an item can never be narrower than its longest
+                    unbroken line — a Lightning Address — so the split list ran wider than
+                    the dialog, the truncate below it never fired, and the whole dialog
+                    (overflow-y-auto, so x scrolls too) slid sideways on a phone with large
+                    text (reported 2026-12-04, Pixel 4). */}
                 <div className="mt-2 flex items-center gap-2 text-xs">
                   {activeValueSplits && activeValueSplits.length > 0 ? (
-                    <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-2 min-w-0">
                       {/* For single splits, show directly without dropdown */}
                       {activeValueSplits.length === 1 ? (
                         <div className="flex items-center gap-2 text-yellow-400">
                           <Zap className="w-3 h-3 text-yellow-400 flex-shrink-0" />
-                          <span className="flex-1">
+                          <span className="flex-1 min-w-0">
                             {customAmount && parseInt(customAmount) > 0
                               ? `Sending ${customAmount} sats to ${activeValueSplits[0].name || 'recipient'}`
                               : `Value split to ${activeValueSplits[0].name || 'recipient'}`}
@@ -1389,10 +1402,16 @@ export function BoostButton({
                               {showHostHeader && (
                                 <div className="text-xs text-gray-500 uppercase tracking-wider mt-2 mb-0.5 px-1">Show</div>
                               )}
+                              {/* flex-wrap + a basis-32 floor on the name column: when the name and
+                                  the amount cannot share a line (narrow phone, large text), the
+                                  amount drops under the name, still right-aligned, instead of
+                                  squeezing the name to nothing or running past the row.
+                                  `grow shrink basis-32`, never `flex-1 basis-32` — flex-1 sets the
+                                  basis too, and which wins depends on Tailwind's emission order. */}
                               <div
-                                className="bg-gray-800 rounded-lg p-3 flex items-center justify-between gap-2 min-w-0"
+                                className="bg-gray-800 rounded-lg p-[12px] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0"
                               >
-                                <div className="flex items-center gap-2 flex-1 min-w-0 overflow-hidden">
+                                <div className="flex items-center gap-2 grow shrink basis-32 min-w-0 overflow-hidden">
                                   {split.type === 'lnaddress' ? (
                                     <Mail className="w-3 h-3 text-blue-400 flex-shrink-0" />
                                   ) : (
@@ -1445,7 +1464,7 @@ export function BoostButton({
                                     )}
                                   </div>
                                 </div>
-                                <div className="text-right flex-shrink-0 whitespace-nowrap pl-2">
+                                <div className="ml-auto text-right flex-shrink-0 whitespace-nowrap pl-[8px]">
                                   <div className="text-white text-sm font-semibold">
                                     {amount > 0 ? `${amount} sats` : `${totalSplitWeight > 0 ? Math.round((split.split / totalSplitWeight) * 100) : split.split}%`}
                                   </div>
@@ -1460,19 +1479,23 @@ export function BoostButton({
                             );
                           })}
                           {/* StableKraft Platform Fee */}
-                          <div className="bg-gray-800/50 rounded-lg p-3 flex items-center justify-between gap-2 border border-gray-700/50 min-w-0">
-                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                          {/* `relative` here, not on the icon: the tooltip spans this row. It was a
+                              w-48 box centred on the icon, and even while invisible it counts toward
+                              the dialog's scroll width, so on a narrow phone it alone made the
+                              dialog scroll sideways. */}
+                          <div className="relative bg-gray-800/50 rounded-lg p-[12px] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border border-gray-700/50 min-w-0">
+                            <div className="flex items-center gap-2 grow shrink basis-32 min-w-0">
                               <Zap className="w-3 h-3 text-green-400 flex-shrink-0" />
                               <div className="flex flex-col flex-1 min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <span className="text-white text-sm font-medium">
+                                  <span className="text-white text-sm font-medium min-w-0">
                                     StableKraft fee
                                   </span>
-                                  <div className="relative group">
+                                  {/* p-[6px] -m-[6px]: a 24px target around the 12px icon, same layout. */}
+                                  <div className="group flex-shrink-0 p-[6px] -m-[6px]">
                                     <Info className="w-3 h-3 text-gray-400 hover:text-gray-300 cursor-help" />
-                                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-xs text-gray-200 w-48 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50 shadow-lg">
+                                    <div className="absolute bottom-full left-0 right-0 mb-2 px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-xs text-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50 shadow-lg">
                                       <p>This small fee is added on top of your boost to help collect metadata for testing and development.</p>
-                                      <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 border-4 border-transparent border-t-gray-600"></div>
                                     </div>
                                   </div>
                                 </div>
@@ -1481,7 +1504,7 @@ export function BoostButton({
                                 </span>
                               </div>
                             </div>
-                            <div className="text-right flex-shrink-0 whitespace-nowrap pl-2">
+                            <div className="ml-auto text-right flex-shrink-0 whitespace-nowrap pl-[8px]">
                               <div className="text-white text-sm font-semibold">
                                 {LIGHTNING_CONFIG.platform.fee} sats
                               </div>
@@ -1496,11 +1519,11 @@ export function BoostButton({
                     </div>
                   ) : activeLightningAddress && LNURLService.isLightningAddress(activeLightningAddress) ? (
                     <>
-                      <Mail className="w-3 h-3 text-blue-400" />
-                      <span className="text-blue-400">Lightning Address: {activeLightningAddress}</span>
+                      <Mail className="w-3 h-3 text-blue-400 flex-shrink-0" />
+                      <span className="text-blue-400 min-w-0">Lightning Address: {activeLightningAddress}</span>
                     </>
                   ) : (
-                    <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-2 min-w-0">
                       <div className="flex items-center gap-2 text-red-400">
                         <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
                         <span className="flex-1">
@@ -1650,32 +1673,34 @@ export function BoostButton({
               </div>
             )}
 
-            {/* Action Buttons */}
-            <div className="flex gap-3">
+            {/* Action Buttons. flex-wrap: with large text "Send 1000000 sats" and Cancel
+                cannot share a narrow line, and without the wrap they pushed the dialog
+                sideways. At normal sizes they still sit side by side. */}
+            <div className="flex flex-wrap gap-3">
               <button
                 onClick={handleCloseModal}
-                className="flex-1 py-2 px-4 bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors"
+                className="flex-1 py-2 px-[16px] bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors"
               >
                 Cancel
               </button>
               <button
                 onClick={sendBoost}
                 disabled={isSending || !customAmount || parseInt(customAmount) < 1 || !hasValidV4V}
-                className="flex-1 py-2 px-4 bg-yellow-500 hover:bg-yellow-400 disabled:bg-gray-700 disabled:text-gray-500 text-black rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
+                className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 disabled:bg-gray-700 disabled:text-gray-500 text-black rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
               >
                 {isSending ? (
                   <>
-                    <div className="w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
+                    <div className="w-[16px] h-[16px] border-2 border-black/30 border-t-black rounded-full animate-spin" />
                     <span>Sending...</span>
                   </>
                 ) : !hasValidV4V ? (
                   <>
-                    <AlertCircle className="w-4 h-4" />
+                    <AlertCircle size={16} />
                     <span>No V4V Info</span>
                   </>
                 ) : (
                   <>
-                    <Send className="w-4 h-4" />
+                    <Send size={16} />
                     <span>
                       Send {customAmount} sats
                     </span>

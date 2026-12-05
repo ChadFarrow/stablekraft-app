@@ -327,7 +327,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
 
   const modalContent = (
     <div
-      className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
+      className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center px-[16px]"
       style={{
         // Must clear the notch and the Android nav bar. Always var(--sk-safe-*),
         // never bare env(safe-area-inset-*) — Chromium doesn't reliably report
@@ -341,7 +341,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
       }}
     >
       <div
-        className="bg-gray-950 rounded-xl p-6 max-w-md w-full shadow-2xl border border-gray-700 relative max-h-[90vh] overflow-y-auto"
+        className="bg-gray-950 rounded-xl p-[24px] max-w-md w-full shadow-2xl border border-gray-700 relative max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -488,7 +488,9 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
 
             <label
               htmlFor="nwc-uri"
-              className="block text-sm font-medium text-gray-300 mb-2"
+              // break-words: the scheme has no break opportunity, and with large text on a
+              // narrow phone it ran past the card and made the dialog scroll sideways.
+              className="block text-sm font-medium text-gray-300 mb-2 break-words"
             >
               Paste your <code className="text-stablekraft-teal">nostr+walletconnect://</code> string
             </label>
