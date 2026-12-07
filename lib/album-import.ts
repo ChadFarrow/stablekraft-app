@@ -5,6 +5,7 @@ import { calculateTrackOrder } from '@/lib/rss-parser-db';
 import { generateAlbumSlug, normalizeUrl } from '@/lib/url-utils';
 import { isBlacklistedFeedUrl, isHenrikFlymanWavlakeMirror } from '@/lib/feed-exclusions';
 import { syncOldestItemPubdate } from '@/lib/feed-pubdate';
+import { applyFeeRule } from '@/lib/lightning/fee-recipients';
 
 export const PI_API_BASE_URL = 'https://api.podcastindex.org/api/1.0';
 
@@ -169,7 +170,7 @@ export async function mintAlbumFromPiFeed(
       type: piFeed.value.model.type || 'lightning',
       method: piFeed.value.model.method || 'keysend',
       suggested: piFeed.value.model.suggested,
-      recipients: piFeed.value.destinations.map((r: any) => ({
+      recipients: applyFeeRule(piFeed.value.destinations.map((r: any) => ({
         name: r.name,
         type: r.type,
         address: r.address,
@@ -177,7 +178,7 @@ export async function mintAlbumFromPiFeed(
         customKey: r.customKey,
         customValue: r.customValue,
         fee: r.fee || false
-      }))
+      })))
     };
     v4vRecipient = piFeed.value.destinations[0]?.address || null;
   }
@@ -220,7 +221,7 @@ export async function mintAlbumFromPiFeed(
         type: ep.v4vValue.model?.type || 'lightning',
         method: ep.v4vValue.model?.method || 'keysend',
         suggested: ep.v4vValue.model?.suggested,
-        recipients: ep.v4vValue.destinations.map((r: any) => ({
+        recipients: applyFeeRule(ep.v4vValue.destinations.map((r: any) => ({
           name: r.name,
           type: r.type,
           address: r.address,
@@ -228,7 +229,7 @@ export async function mintAlbumFromPiFeed(
           customKey: r.customKey,
           customValue: r.customValue,
           fee: r.fee || false
-        }))
+        })))
       };
       trackV4vRecipient = ep.v4vValue.destinations[0]?.address || null;
     }
