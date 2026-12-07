@@ -45,6 +45,17 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   reparse hides it minutes later. The column needs migration `20261121000000_add_blocked_to_feed` **before** the
   deploy: Prisma selects every scalar, so the new code against a database without the column 500s every feed
   query → `feed-curation` (for `markedDead`).
+- **A hidden feed (`markedDead`) is not fetched by the nightly reparse, and only the opt-in sweep looks at it again**
+  (2026-12-06). `reparseBaseWhere` (`lib/feeds/reparse-plan.ts`) leaves hidden rows out: ~190 hidden RSS Blue feeds
+  answered 410 every night. It does NOT leave out `blocked` rows: the parse is what sees a feed drop its block, so
+  `podcast-block.test.ts` lists the file under `NOT_DISPLAY_FILTERS` with that reason. The dead-feed sweep pages
+  visible rows only, so a feed hidden before the move step existed (#294, 2026-11-01) was never offered its new home:
+  56 RSS Blue albums sat hidden while PI listed them on epochradio.com under the same guid. `POST
+  /api/admin/check-dead-feeds` with `{ hiddenOnly: true }` pages the hidden rows (`deadFeedSweepWhere`) and may only
+  MOVE one (`keepHiddenUnlessMoved`): the same proof as a normal move (own URL 404/410, same channel guid, every
+  stored item guid, not blacklisted, no other row), then `markedDead: false`. Any other verdict leaves the row hidden
+  and lists it under `stillHidden`, so a hide Chad set by hand is never undone on a guess, and a hidden row is never
+  probed for audio. It is not in the weekly workflow or the admin card; run it by hand (`dryRun` first).
 - **`Feed.type` is this app's classification; `Feed.medium` is what the feed declared.** They are not
   interchangeable and the difference is load-bearing. `type` defaults to `"album"`, so it always has a value and
   that value is often a guess; `medium` is NULL until a feed actually says, and **nothing may default it**. Only

@@ -126,3 +126,26 @@ test('the workflow calls again while work remains, and never waits past Railway\
   assert.match(step, /\.remaining/, 'the loop must read `remaining`');
   assert.match(step, /errorSummary/, 'the log must show what failed, not just how many');
 });
+
+// A hidden feed (`markedDead`) is not shown, so the nightly run does not fetch it. Before this,
+// lane 1 fetched ~190 hidden RSS Blue feeds every night, and every one answered 410 (Chad,
+// 2026-12-06: "stop checking the RSS blue feeds that we know fail").
+test('reparseBaseWhere: no type fetches a hidden feed', async () => {
+  const { reparseBaseWhere } = await import('./reparse-plan');
+  for (const type of ['all', 'publisher', 'album', 'music', 'podcast']) {
+    const where = reparseBaseWhere(type);
+    assert.equal(where.markedDead, false, `${type} must skip hidden feeds`);
+    assert.equal(where.status, 'active', `${type} keeps the status filter`);
+    // A blocked feed is still fetched: the parse is what sees it drop the block (Feed.blocked).
+    assert.equal('blocked' in where, false, `${type} must still re-read a blocked feed`);
+  }
+  assert.deepEqual(reparseBaseWhere('all').OR, [{ type: 'publisher' }, { Track: { some: {} } }]);
+  assert.equal(reparseBaseWhere('publisher').type, 'publisher');
+  assert.deepEqual(reparseBaseWhere('album').Track, { some: {} });
+});
+
+test('the route builds its feed filter with reparseBaseWhere', () => {
+  const src = readFileSync(new URL('../../app/api/admin/reparse-feeds/route.ts', import.meta.url), 'utf8');
+  assert.match(src, /const baseWhere = reparseBaseWhere\(type\);/);
+  assert.doesNotMatch(src, /baseWhere = \{/, 'no hand-built filter beside the helper');
+});

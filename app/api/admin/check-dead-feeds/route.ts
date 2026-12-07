@@ -9,8 +9,10 @@ import { safeFetch, readCappedText, MAX_FEED_BYTES, type FetchLike } from '@/lib
 import {
   applyAudioCheck,
   audioVerdict,
+  deadFeedSweepWhere,
   decideDeadFeed,
   isHostMove,
+  keepHiddenUnlessMoved,
   matchTracksByGuid,
   nextPageOffset,
   refreshSaysGone,
@@ -248,6 +250,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const dryRun: boolean = Boolean(body?.dryRun);
+    // Opt-in: check the HIDDEN rows instead, and only move them (keepHiddenUnlessMoved).
+    const hiddenOnly: boolean = body?.hiddenOnly === true;
     const limit: number =
       typeof body?.limit === 'number' && body.limit > 0
         ? Math.min(body.limit, MAX_LIMIT)
@@ -257,7 +261,7 @@ export async function POST(request: NextRequest) {
 
     // --- Step 1: discover candidates via PodcastIndex `dead` flag ------------
     // Stable `id asc` ordering so offset paging is consistent across calls.
-    const where = { status: 'active', markedDead: false, blocked: false } as const;
+    const where = deadFeedSweepWhere(hiddenOnly);
     const totalActive = await prisma.feed.count({ where });
     const feeds: FeedRow[] = await prisma.feed.findMany({
       where,
@@ -312,6 +316,7 @@ export async function POST(request: NextRequest) {
     const needsReview: FlaggedFeed[] = []; // PI dead but URL 200, or new home already a row
     const unconfirmed: FlaggedFeed[] = []; // transient / other errors
     let ignored = 0; // a candidate whose own URL still serves (stale lastError, two hosts)
+    const stillHidden: FlaggedFeed[] = []; // hiddenOnly: a hidden row that did not move
     const audioMovesById = new Map<string, NewHome['audioMoves']>();
 
     for (const { feed, piDead, signals, piUrl } of candidates) {
@@ -328,7 +333,15 @@ export async function POST(request: NextRequest) {
       // Fetch the new home only for a feed whose own URL is confirmed gone.
       const gone = own.status === 404 || own.status === 410;
       const newHome = gone && piUrl ? await checkNewHome(feed, piUrl) : null;
-      let d = decideDeadFeed({ signals, ownStatus: own.status, newHome: newHome?.check });
+      const decided = decideDeadFeed({ signals, ownStatus: own.status, newHome: newHome?.check });
+      if (hiddenOnly) {
+        const kept = keepHiddenUnlessMoved(decided);
+        if (kept.action === 'stayHidden') {
+          stillHidden.push({ ...base, reason: kept.reason });
+          continue;
+        }
+      }
+      let d = decided;
       // The feed is gone; its music may not be. Never hide an album that still plays.
       if (d.action === 'hide') d = applyAudioCheck(d, await checkTrackAudio(feed.id));
       const reason =
@@ -366,6 +379,9 @@ export async function POST(request: NextRequest) {
               where: { id: r.id },
               data: {
                 originalUrl: r.to,
+                // A moved feed plays from its new home, so it is shown: for a hiddenOnly
+                // run this is the point, for a normal run it is already false.
+                markedDead: false,
                 // cdnUrl mirrors originalUrl on every row the import paths write.
                 ...(row.cdnUrl === row.originalUrl ? { cdnUrl: r.to } : {}),
                 lastError: null,
@@ -398,11 +414,13 @@ export async function POST(request: NextRequest) {
     }
 
     // Hidden rows left the `markedDead: false` set this pages over.
-    const nextOffset = nextPageOffset(offset, feeds.length, totalActive, hiddenCount);
+    // A hiddenOnly run's moves leave the markedDead: true set it pages over.
+    const nextOffset = nextPageOffset(offset, feeds.length, totalActive, hiddenOnly ? relocated.length : hiddenCount);
 
     return NextResponse.json({
       success: true,
       dryRun,
+      hiddenOnly,
       totalActive,
       offset,
       checked: feeds.length,
@@ -416,6 +434,7 @@ export async function POST(request: NextRequest) {
       needsReview,
       unconfirmed,
       ignored,
+      ...(hiddenOnly ? { stillHidden } : {}),
       message: dryRun
         ? `Would move ${relocations.length} feed(s) to their new home and hide ${confirmed.length}; ${needsReview.length} need review, ${unconfirmed.length} unconfirmed. (feeds ${offset}–${offset + feeds.length} of ${totalActive})`
         : `Moved ${relocated.length} feed(s) to their new home, hid ${hiddenCount}; ${needsReview.length} need review, ${unconfirmed.length} unconfirmed. (feeds ${offset}–${offset + feeds.length} of ${totalActive})`,

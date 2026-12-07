@@ -112,6 +112,26 @@ export function planWavlakeLane<T extends WavlakeCandidate>(
 }
 
 /** Error class for the run's summary. `HTTP 429` is the one that matters most here. */
+/**
+ * Which feeds a nightly reparse of `type` covers. A hidden feed (`markedDead`) is never
+ * fetched: it is not shown, and the ~190 hidden RSS Blue feeds answered 410 every night
+ * (Chad, 2026-12-06). A publisher needs no tracks (a new one has none); every other type
+ * needs at least one (already parsed). The dead-feed sweep's `hiddenOnly` run is what
+ * still looks at hidden rows, for a feed that moved.
+ */
+export function reparseBaseWhere(type: string): Record<string, any> {
+  if (type === 'publisher') return { status: 'active', markedDead: false, type: 'publisher' };
+  if (type === 'all') {
+    return {
+      status: 'active',
+      markedDead: false,
+      type: { in: ['album', 'music', 'publisher', 'podcast'] },
+      OR: [{ type: 'publisher' }, { Track: { some: {} } }],
+    };
+  }
+  return { status: 'active', markedDead: false, type, Track: { some: {} } };
+}
+
 export function categorizeReparseError(error: string): string {
   const e = error.toLowerCase();
   if (/\bhttp 429\b/.test(e) || e.includes('too many requests')) return 'RATE_LIMITED_429';
