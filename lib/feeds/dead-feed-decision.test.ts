@@ -7,6 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   applyAudioCheck,
@@ -245,4 +246,48 @@ test('applyAudioCheck changes only a hide', () => {
   assert.deepEqual(applyAudioCheck(relocate, plays), relocate);
   const review = { action: 'needsReview' as const, reason: 'x' };
   assert.deepEqual(applyAudioCheck(review, plays), review);
+});
+
+// --- hidden rows (Chad, 2026-12-06) -------------------------------------------------
+// The sweep pages `markedDead: false` only. 56 RSS Blue albums were hidden before the move
+// step existed (#294), and their new homes on epochradio.com were never looked at. The
+// opt-in `hiddenOnly` run pages the hidden rows and may only MOVE one (and show it again).
+
+test('deadFeedSweepWhere: the normal run pages visible feeds, the hiddenOnly run hidden ones', async () => {
+  const { deadFeedSweepWhere } = await import('./dead-feed-decision');
+  assert.deepEqual(deadFeedSweepWhere(false), { status: 'active', markedDead: false, blocked: false });
+  assert.deepEqual(deadFeedSweepWhere(true), { status: 'active', markedDead: true, blocked: false });
+});
+
+test('a hidden row only moves: every other verdict leaves it hidden, with its reason', async () => {
+  const { keepHiddenUnlessMoved } = await import('./dead-feed-decision');
+  const move = decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home() });
+  assert.equal(keepHiddenUnlessMoved(move), move);
+  for (const d of [
+    decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home({ guidMatches: false }) }), // hide
+    decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home({ collidesWith: 'other' }) }), // needsReview
+    decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home({ status: 503 }) }), // unconfirmed
+    decideDeadFeed({ signals: ['refresh-gone'], ownStatus: 200 }), // ignore
+  ]) {
+    assert.notEqual(d.action, 'relocate');
+    const kept = keepHiddenUnlessMoved(d);
+    assert.equal(kept.action, 'stayHidden', `${d.action} must leave the row hidden`);
+    assert.equal(kept.reason, d.reason);
+  }
+});
+
+test('the route: hiddenOnly is opt-in, a move shows the row again, and paging counts what left the set', () => {
+  const src = readFileSync(new URL('../../app/api/admin/check-dead-feeds/route.ts', import.meta.url), 'utf8');
+  assert.match(src, /const hiddenOnly: boolean = body\?\.hiddenOnly === true;/);
+  assert.match(src, /const where = deadFeedSweepWhere\(hiddenOnly\);/);
+  const kept = src.indexOf('keepHiddenUnlessMoved(decided)');
+  assert.ok(kept > 0, 'the route must apply keepHiddenUnlessMoved');
+  assert.ok(kept < src.indexOf('applyAudioCheck(d,'), 'before the audio check: a hidden row is never probed or re-hidden');
+  assert.match(src, /stillHidden\.push\(\{ \.\.\.base, reason: kept\.reason \}\);\s*continue;/, 'a row that did not move is reported and left alone');
+  // Only a hiddenOnly move shows a row: a normal run must not undo a hand hide set while it ran.
+  assert.match(src, /originalUrl: r\.to,[\s\S]{0,300}\.\.\.\(hiddenOnly \? \{ markedDead: false \} : \{\}\),/, 'a hiddenOnly move shows the row; a normal move leaves markedDead alone');
+  const code = src.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n');
+  assert.equal((code.match(/markedDead: false/g) || []).length, 1, 'the move is the only markedDead write');
+  // A hidden run's moves leave the markedDead:true set; a normal run's hides leave the false set.
+  assert.match(src, /nextPageOffset\(offset, feeds\.length, totalActive, hiddenOnly \? relocated\.length : hiddenCount\)/);
 });
