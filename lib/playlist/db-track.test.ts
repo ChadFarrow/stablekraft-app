@@ -67,3 +67,47 @@ test('the rest of the row maps as before', () => {
   assert.equal(track.episodeTitle, 'episode 12');
   assert.deepEqual(track.playlistContext, { episodeTitle: 'episode 12', itemGuid: ITEM_GUID, position: 4 });
 });
+
+// Final review, 2026-12-06: the Wavlake catch-up clears a track's split when its item no
+// longer declares one (the album split applies). Every other boost path falls back to
+// Feed.v4vValue, but a playlist returned the track split alone, so AudioContext's
+// auto-boost found no recipient and paid nobody, silently.
+import { trackSplitOrFeed } from './db-track';
+
+const FEED_SPLIT = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Artist', type: 'lnaddress', address: 'artist@strike.me', split: 90 }] };
+const TRACK_SPLIT = { type: 'lightning', method: 'keysend', recipients: [{ name: 'Track', type: 'node', address: '02abc', split: 100 }] };
+
+test('a track with no split takes its album split', () => {
+  const r = row(FEED_GUID);
+  r.Track.Feed = { ...r.Track.Feed!, v4vValue: FEED_SPLIT, v4vRecipient: 'artist@strike.me' };
+  const track = playlistTrackFromRow(r, 0);
+  assert.deepEqual(track.v4vValue, FEED_SPLIT);
+  assert.equal(track.v4vRecipient, 'artist@strike.me');
+});
+
+test("a track's own split wins over its album split", () => {
+  const r = row(FEED_GUID);
+  r.Track.v4vValue = TRACK_SPLIT;
+  r.Track.v4vRecipient = '02abc';
+  r.Track.Feed = { ...r.Track.Feed!, v4vValue: FEED_SPLIT, v4vRecipient: 'artist@strike.me' };
+  const track = playlistTrackFromRow(r, 0);
+  assert.deepEqual(track.v4vValue, TRACK_SPLIT);
+  assert.equal(track.v4vRecipient, '02abc');
+});
+
+test('no split anywhere stays null', () => {
+  assert.deepEqual(trackSplitOrFeed({ v4vValue: null, v4vRecipient: null, Feed: null }), { v4vValue: null, v4vRecipient: null });
+});
+
+test('both playlist paths select the album split and fall back to it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./resolver.ts', import.meta.url), 'utf8');
+  const feedSelects = src.match(/Feed: \{\s*select: \{[^}]*\}/g) || [];
+  assert.ok(feedSelects.length >= 2, 'two Feed selects');
+  for (const s of feedSelects) {
+    assert.match(s, /v4vValue: true/, 'Feed select carries v4vValue');
+    assert.match(s, /v4vRecipient: true/, 'Feed select carries v4vRecipient');
+  }
+  assert.match(src, /\.\.\.trackSplitOrFeed\(track\)/, 'the fresh resolve uses the fallback');
+  assert.doesNotMatch(src, /v4vValue: track\.v4vValue as V4VValue/, 'no bare track split left');
+});

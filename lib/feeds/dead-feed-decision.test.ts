@@ -7,6 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   applyAudioCheck,
@@ -245,4 +246,90 @@ test('applyAudioCheck changes only a hide', () => {
   assert.deepEqual(applyAudioCheck(relocate, plays), relocate);
   const review = { action: 'needsReview' as const, reason: 'x' };
   assert.deepEqual(applyAudioCheck(review, plays), review);
+});
+
+// ── The Wavlake hold (Chad, 2026-12-06): a Wavlake feed that is turned off is not taken
+//    down right away while Wavlake migrates; it may come back. ─────────────────────────
+
+import { applyWavlakeHold, WAVLAKE_HIDE_HOLD_UNTIL } from './dead-feed-decision';
+
+const WL = 'https://wavlake.com/feed/music/56e3cc4c-101a-4fc9-ad37-db1be1627c97';
+const hide = { action: 'hide' as const, reason: 'HTTP 404' };
+
+test('a Wavlake hide waits for review during the hold', () => {
+  assert.equal(WAVLAKE_HIDE_HOLD_UNTIL, '2027-03-01');
+  const d = applyWavlakeHold(hide, WL, new Date('2026-12-07T00:00:00Z'));
+  assert.equal(d.action, 'needsReview');
+  assert.match(d.reason, /HTTP 404; Wavlake migration hold until 2027-03-01/);
+});
+
+test('the hold covers the new Wavlake hosts too', () => {
+  const d = applyWavlakeHold(hide, 'https://feeds.wavlake.com/v1/album/naddr1qq', new Date('2026-12-07T00:00:00Z'));
+  assert.equal(d.action, 'needsReview');
+});
+
+test('after the hold a Wavlake feed hides as before', () => {
+  assert.deepEqual(applyWavlakeHold(hide, WL, new Date('2027-03-02T00:00:00Z')), hide);
+});
+
+test('a feed on another host hides as before, during the hold', () => {
+  assert.deepEqual(applyWavlakeHold(hide, 'https://feeds.rssblue.com/x', new Date('2026-12-07T00:00:00Z')), hide);
+  assert.deepEqual(applyWavlakeHold(hide, 'https://wavlake.com.evil.net/x', new Date('2026-12-07T00:00:00Z')), hide);
+});
+
+test('the hold changes no other action', () => {
+  const relocate = { action: 'relocate' as const, to: 'https://x.example/f', reason: 'moved' };
+  assert.deepEqual(applyWavlakeHold(relocate, WL, new Date('2026-12-07T00:00:00Z')), relocate);
+});
+
+test('the route holds a Wavlake hide before it probes the audio', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../app/api/admin/check-dead-feeds/route.ts', import.meta.url), 'utf8');
+  const hold = src.indexOf('applyWavlakeHold(d, feed.originalUrl');
+  const audio = src.indexOf('applyAudioCheck(d,');
+  assert.ok(hold > 0 && hold < audio, 'hold first: a held feed needs no audio probe');
+});
+
+// --- hidden rows (Chad, 2026-12-06) -------------------------------------------------
+// The sweep pages `markedDead: false` only. 56 RSS Blue albums were hidden before the move
+// step existed (#294), and their new homes on epochradio.com were never looked at. The
+// opt-in `hiddenOnly` run pages the hidden rows and may only MOVE one (and show it again).
+
+test('deadFeedSweepWhere: the normal run pages visible feeds, the hiddenOnly run hidden ones', async () => {
+  const { deadFeedSweepWhere } = await import('./dead-feed-decision');
+  assert.deepEqual(deadFeedSweepWhere(false), { status: 'active', markedDead: false, blocked: false });
+  assert.deepEqual(deadFeedSweepWhere(true), { status: 'active', markedDead: true, blocked: false });
+});
+
+test('a hidden row only moves: every other verdict leaves it hidden, with its reason', async () => {
+  const { keepHiddenUnlessMoved } = await import('./dead-feed-decision');
+  const move = decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home() });
+  assert.equal(keepHiddenUnlessMoved(move), move);
+  for (const d of [
+    decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home({ guidMatches: false }) }), // hide
+    decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home({ collidesWith: 'other' }) }), // needsReview
+    decideDeadFeed({ signals: ['moved'], ownStatus: 410, newHome: home({ status: 503 }) }), // unconfirmed
+    decideDeadFeed({ signals: ['refresh-gone'], ownStatus: 200 }), // ignore
+  ]) {
+    assert.notEqual(d.action, 'relocate');
+    const kept = keepHiddenUnlessMoved(d);
+    assert.equal(kept.action, 'stayHidden', `${d.action} must leave the row hidden`);
+    assert.equal(kept.reason, d.reason);
+  }
+});
+
+test('the route: hiddenOnly is opt-in, a move shows the row again, and paging counts what left the set', () => {
+  const src = readFileSync(new URL('../../app/api/admin/check-dead-feeds/route.ts', import.meta.url), 'utf8');
+  assert.match(src, /const hiddenOnly: boolean = body\?\.hiddenOnly === true;/);
+  assert.match(src, /const where = deadFeedSweepWhere\(hiddenOnly\);/);
+  const kept = src.indexOf('keepHiddenUnlessMoved(decided)');
+  assert.ok(kept > 0, 'the route must apply keepHiddenUnlessMoved');
+  assert.ok(kept < src.indexOf('applyAudioCheck(d,'), 'before the audio check: a hidden row is never probed or re-hidden');
+  assert.match(src, /stillHidden\.push\(\{ \.\.\.base, reason: kept\.reason \}\);\s*continue;/, 'a row that did not move is reported and left alone');
+  // Only a hiddenOnly move shows a row: a normal run must not undo a hand hide set while it ran.
+  assert.match(src, /originalUrl: r\.to,[\s\S]{0,300}\.\.\.\(hiddenOnly \? \{ markedDead: false \} : \{\}\),/, 'a hiddenOnly move shows the row; a normal move leaves markedDead alone');
+  const code = src.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n');
+  assert.equal((code.match(/markedDead: false/g) || []).length, 1, 'the move is the only markedDead write');
+  // A hidden run's moves leave the markedDead:true set; a normal run's hides leave the false set.
+  assert.match(src, /nextPageOffset\(offset, feeds\.length, totalActive, hiddenOnly \? relocated\.length : hiddenCount\)/);
 });

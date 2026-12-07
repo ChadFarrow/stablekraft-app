@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseRSSFeedWithSegments, calculateTrackOrder, ParsedItem, detectTrackMediaType, applyParsedItemFields } from '@/lib/rss-parser-db';
+import { parseRSSFeedWithSegments, calculateTrackOrder, ParsedItem, detectTrackMediaType, applyParsedItemFields, staleValueResetFor } from '@/lib/rss-parser-db';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
 import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { preserveImageVersion } from '@/lib/feeds/image-version-url';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
 import { getPodcastIndexLastUpdateByGuid } from '@/lib/podcast-index-api';
+import { nightlyPiCache } from '@/lib/feeds/pi-lastupdate-cache';
+import { reportMovedFeed } from '@/lib/feeds/moved-feed-url';
 import {
   BUDGET_SECONDS_DEFAULT,
   WAVLAKE_LOOKBACK_DAYS_DEFAULT,
@@ -14,6 +16,7 @@ import {
   categorizeReparseError,
   isWavlakeFeedUrl,
   planWavlakeLane,
+  reparseBaseWhere,
 } from '@/lib/feeds/reparse-plan';
 
 /**
@@ -56,22 +59,10 @@ export async function POST(request: NextRequest) {
     const dueByAge = { OR: [{ lastFetched: null }, { lastFetched: { lt: cutoffTime } }] };
     const onWavlake = { originalUrl: { contains: 'wavlake.com', mode: 'insensitive' as const } };
 
-    // Which feeds this type covers. For publisher feeds, include even those without
-    // tracks (newly added); album/music feeds need at least one track (already parsed).
-    let baseWhere: any;
-    if (type === 'publisher') {
-      baseWhere = { status: 'active', type: 'publisher' };
-    } else if (type === 'all') {
-      baseWhere = {
-        status: 'active',
-        type: { in: ['album', 'music', 'publisher', 'podcast'] },
-        OR: [{ type: 'publisher' }, { Track: { some: {} } }],
-      };
-    } else {
-      baseWhere = { status: 'active', type, Track: { some: {} } };
-    }
+    // Which feeds this type covers; never a hidden one (lib/feeds/reparse-plan.ts).
+    const baseWhere = reparseBaseWhere(type);
 
-    const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true } as const;
+    const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true, guid: true } as const;
 
     // Lane 1 — every host but Wavlake: due by age, oldest first, in parallel batches.
     // The SQL filter is a coarse substring; isWavlakeFeedUrl is the real (dot-boundary) test.
@@ -97,12 +88,50 @@ export async function POST(request: NextRequest) {
 
     console.log(`📋 Found ${hostFeeds.length} non-Wavlake feeds due, ${wavlakeCandidates.length} Wavlake candidates`);
 
+    // Lane 2's plan needs PI's `lastUpdateTime` for every Wavlake guid: ~140 calls of 25
+    // and ~60 s. It runs BEFORE lane 1, so its time counts against `budgetSeconds` and
+    // a call cannot pass Railway's 300 s cut, and once a night: the later calls of the
+    // same run reuse it (lib/feeds/pi-lastupdate-cache.ts).
+    const wavlake = {
+      mode: wavlakeMode,
+      candidates: wavlakeCandidates.length,
+      due: 0,
+      processed: 0,
+      failed: 0,
+      remaining: 0,
+      noGuid: 0,
+      notInPI: 0,
+      piFound: 0,
+      piError: undefined as string | undefined,
+    };
+    let piLastUpdate: Map<string, number> | null = null;
+    if (wavlakeMode === 'changed' && wavlakeCandidates.length > 0) {
+      // Half the budget at most: one slow chunk can still add its 30 s timeout, and
+      // lane 1 must keep its share. Past the deadline the lookup throws -> piError.
+      const piDeadlineAt = startTime + Math.floor(budgetMs / 2);
+      try {
+        piLastUpdate = await nightlyPiCache.get(
+          wavlakeCandidates.map((f) => f.guid || '').filter(Boolean),
+          (guids) => getPodcastIndexLastUpdateByGuid(guids, { deadlineAt: piDeadlineAt }),
+          Date.now()
+        );
+        wavlake.piFound = piLastUpdate.size;
+      } catch (piErr) {
+        // Never fall back to fetching Wavlake blind: that is the burst it refuses.
+        wavlake.piError = piErr instanceof Error ? piErr.message : String(piErr);
+        console.warn(`⚠️ Wavlake lane skipped — Podcast Index lookup failed: ${wavlake.piError}`);
+      }
+    }
+
     // Process stats
     const stats = {
       feedsProcessed: 0,
       newTracksAdded: 0,
       tracksUpdated: 0,
-      feedsFailed: 0
+      feedsFailed: 0,
+      // Wavlake feeds that redirect to the URL their own self link names (lib/feeds/moved-feed-url.ts).
+      // Reported only: storing the new URL waits for Chad.
+      wouldMove: 0
     };
     const errors: Array<{ feedId: string; title: string; url: string; error: string; errorType: string }> = [];
     const errorCounts: Record<string, number> = {};
@@ -111,6 +140,7 @@ export async function POST(request: NextRequest) {
         stats.feedsProcessed++;
         stats.newTracksAdded += result.newTracks;
         stats.tracksUpdated += result.updatedTracks;
+        if (result.wouldMove) stats.wouldMove++;
       } else {
         stats.feedsFailed++;
         const errorType = categorizeReparseError(result.error);
@@ -133,46 +163,21 @@ export async function POST(request: NextRequest) {
     }
     const hostsRemaining = Math.max(hostFeeds.length, hostsDueTotal) - hostsDone;
 
-    // Lane 2: one PI call, then the due Wavlake feeds one at a time.
-    const wavlake = {
-      mode: wavlakeMode,
-      candidates: wavlakeCandidates.length,
-      due: 0,
-      processed: 0,
-      failed: 0,
-      remaining: 0,
-      noGuid: 0,
-      notInPI: 0,
-      piError: undefined as string | undefined,
-    };
-    // The PI lookup runs even when lane 1 spent the budget: it is one quick call, and
-    // without it `remaining` would read 0 and the workflow would stop before Wavlake.
-    if (wavlakeMode === 'changed' && wavlakeCandidates.length > 0) {
-      let piLastUpdate: Map<string, number> | null = null;
-      try {
-        piLastUpdate = await getPodcastIndexLastUpdateByGuid(
-          wavlakeCandidates.map((f) => f.guid || '').filter(Boolean)
-        );
-      } catch (piErr) {
-        // Never fall back to fetching Wavlake blind: that is the burst it refuses.
-        wavlake.piError = piErr instanceof Error ? piErr.message : String(piErr);
-        console.warn(`⚠️ Wavlake lane skipped — Podcast Index lookup failed: ${wavlake.piError}`);
+    // Lane 2: the due Wavlake feeds one at a time, planned from the PI answer above.
+    if (piLastUpdate) {
+      const plan = planWavlakeLane(wavlakeCandidates, piLastUpdate, Date.now(), cutoffTime.getTime(), lookbackMs);
+      wavlake.due = plan.due.length;
+      wavlake.noGuid = plan.noGuid;
+      wavlake.notInPI = plan.notInPI;
+      for (let i = 0; i < plan.due.length; i++) {
+        if (!budgetLeft()) break;
+        const result = await reparseSingleFeed(plan.due[i]);
+        record(result);
+        wavlake.processed++;
+        if (!result.success) wavlake.failed++;
+        if (i < plan.due.length - 1) await delay(wavlakeSpacingMs);
       }
-      if (piLastUpdate) {
-        const plan = planWavlakeLane(wavlakeCandidates, piLastUpdate, Date.now(), cutoffTime.getTime(), lookbackMs);
-        wavlake.due = plan.due.length;
-        wavlake.noGuid = plan.noGuid;
-        wavlake.notInPI = plan.notInPI;
-        for (let i = 0; i < plan.due.length; i++) {
-          if (!budgetLeft()) break;
-          const result = await reparseSingleFeed(plan.due[i]);
-          record(result);
-          wavlake.processed++;
-          if (!result.success) wavlake.failed++;
-          if (i < plan.due.length - 1) await delay(wavlakeSpacingMs);
-        }
-        wavlake.remaining = wavlake.due - wavlake.processed;
-      }
+      wavlake.remaining = wavlake.due - wavlake.processed;
     }
 
     const remaining = hostsRemaining + wavlake.remaining;
@@ -222,8 +227,10 @@ async function reparseSingleFeed(feed: {
   originalUrl: string;
   type: string | null;
   image: string | null;
+  guid: string | null;
 }): Promise<{
   success: boolean;
+  wouldMove?: boolean;
   feedId: string;
   title: string;
   url: string;
@@ -256,6 +263,9 @@ async function reparseSingleFeed(feed: {
       };
     }
 
+    // Before the update writes the parsed guid: compare the feed's guid with the row's as stored.
+    const moved = await reportMovedFeed(prisma, feed, parsedFeed);
+
     // Update feed metadata
     await prisma.feed.update({
       where: { id: feed.id },
@@ -286,7 +296,7 @@ async function reparseSingleFeed(feed: {
     // Get existing tracks to update their order
     const existingTracks = await prisma.track.findMany({
       where: { feedId: feed.id },
-      select: { id: true, guid: true, title: true, audioUrl: true }
+      select: { id: true, guid: true, title: true, audioUrl: true, v4vValue: true }
     });
 
     const existingGuids = new Set(existingTracks.map(t => t.guid).filter(Boolean));
@@ -337,7 +347,16 @@ async function reparseSingleFeed(feed: {
         };
 
         // Update v4v data, chapters, VTS, and media metadata from the parsed feed item
-        applyParsedItemFields(updateData, matchedItem);
+        // A Wavlake feed that moved its split from each item to the channel: the track's old
+        // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
+        applyParsedItemFields(updateData, matchedItem, {
+          resetStaleValue: staleValueResetFor(
+            parsedFeed,
+            feed.originalUrl,
+            track.v4vValue,
+            `${feed.id}/${track.guid || track.id}`
+          ),
+        });
         if (matchedItem) {
           if (matchedItem.mimeType) {
             updateData.mimeType = matchedItem.mimeType;
@@ -449,6 +468,7 @@ async function reparseSingleFeed(feed: {
       url: feedUrl,
       newTracks: newTracksAdded,
       updatedTracks: tracksUpdated,
+      wouldMove: Boolean(moved),
       error: ''
     };
 

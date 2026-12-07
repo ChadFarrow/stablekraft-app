@@ -451,26 +451,82 @@ export async function generatePodcastIndexHeaders(): Promise<Record<string, stri
 }
 
 /**
+ * `podcasts/batch/byguid` answers at most this many feeds per call, however many
+ * guids it is sent and whatever `max` says (measured 2026-12-06: 50, 200 and 1,000
+ * guids each came back as 25, with `allFound: false`).
+ */
+export const PI_BATCH_BYGUID_MAX = 25;
+
+/** Pause between two batch calls — the value `check-dead-feeds` runs in production. */
+const PI_BATCH_SPACING_MS = 250;
+
+/** The longest `Retry-After` honoured before the one retry. */
+const PI_BATCH_RETRY_CAP_MS = 10000;
+
+export interface PodcastIndexBatchDeps {
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  spacingMs?: number;
+  /**
+   * Epoch ms after which no new request starts; the lookup throws instead. One request
+   * already sent may still take its own 30 s timeout, so leave room for that.
+   */
+  deadlineAt?: number;
+  now?: () => number;
+}
+
+/**
  * Podcast Index's `lastUpdateTime` (unix seconds — the last time PI saw the feed's
  * content change) for each `podcast:guid` it knows, keyed by the lower-cased guid.
- * One POST to `podcasts/batch/byguid` per 1,000 guids (3,500 in one call answered in
- * under 0.3 s on 2026-11-01). A guid PI does not know is simply absent.
+ * One POST to `podcasts/batch/byguid` per 25 guids (`PI_BATCH_BYGUID_MAX`), 250 ms
+ * apart. Until 2026-12-06 this sent 1,000 per call: the call answered fast, but with
+ * 25 feeds, so ~3,200 of ~3,300 Wavlake feeds read as "not in PI" and the nightly
+ * Wavlake lane fetched nothing from 2026-11-01. A guid PI does not know is absent.
  *
- * Throws on any failed call: the nightly reparse then skips its Wavlake lane for the
- * night rather than guessing — a guess here means fetching Wavlake blind, which is
- * the burst it refuses.
+ * A 429 or 5xx is retried once, after `Retry-After` (at most 10 s). Any other failure,
+ * or a second one, throws: the nightly reparse then skips its Wavlake lane rather
+ * than guessing — a guess here means fetching Wavlake blind, which is the burst it
+ * refuses.
+ *
+ * `deadlineAt` bounds the whole lookup: no request starts after it (a retry included),
+ * and the lookup throws. The nightly reparse runs this before its first lane, so without
+ * a bound a slow PI could hold the call past Railway's 300 s cut and lose the night.
  */
-export async function getPodcastIndexLastUpdateByGuid(guids: string[]): Promise<Map<string, number>> {
+export async function getPodcastIndexLastUpdateByGuid(
+  guids: string[],
+  deps: PodcastIndexBatchDeps = {}
+): Promise<Map<string, number>> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const spacingMs = deps.spacingMs ?? PI_BATCH_SPACING_MS;
+  const now = deps.now ?? Date.now;
+  const checkDeadline = (done: number, total: number) => {
+    if (deps.deadlineAt !== undefined && now() >= deps.deadlineAt) {
+      throw new Error(`Podcast Index batch/byguid: deadline passed after ${done} of ${total} chunks`);
+    }
+  };
   const unique = [...new Set(guids.map((g) => g.trim().toLowerCase()).filter(Boolean))];
   const out = new Map<string, number>();
-  for (let i = 0; i < unique.length; i += 1000) {
-    const chunk = unique.slice(i, i + 1000);
-    const response = await fetch('https://api.podcastindex.org/api/1.0/podcasts/batch/byguid', {
+  const post = async (chunk: string[]) =>
+    fetchImpl('https://api.podcastindex.org/api/1.0/podcasts/batch/byguid', {
       method: 'POST',
       headers: await generatePodcastIndexHeaders(),
       body: JSON.stringify(chunk),
       signal: AbortSignal.timeout(30000),
     });
+  const totalChunks = Math.ceil(unique.length / PI_BATCH_BYGUID_MAX);
+  for (let i = 0; i < unique.length; i += PI_BATCH_BYGUID_MAX) {
+    if (i > 0) await sleep(spacingMs);
+    checkDeadline(i / PI_BATCH_BYGUID_MAX, totalChunks);
+    const chunk = unique.slice(i, i + PI_BATCH_BYGUID_MAX);
+    let response = await post(chunk);
+    if (response.status === 429 || response.status >= 500) {
+      const retryAfterSec = Number(response.headers.get('retry-after'));
+      const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 2000;
+      await sleep(Math.min(waitMs, PI_BATCH_RETRY_CAP_MS));
+      checkDeadline(i / PI_BATCH_BYGUID_MAX, totalChunks);
+      response = await post(chunk);
+    }
     if (!response.ok) throw new Error(`Podcast Index batch/byguid: HTTP ${response.status}`);
     const data = await response.json();
     // A list with no match answers 200 with status "false" and no `feeds`.
@@ -480,6 +536,7 @@ export async function getPodcastIndexLastUpdateByGuid(guids: string[]): Promise<
       if (guid && Number.isFinite(t) && t > 0) out.set(guid, t);
     }
   }
+  console.warn(`PI batch/byguid: asked ${unique.length}, found ${out.size}`);
   return out;
 }
 

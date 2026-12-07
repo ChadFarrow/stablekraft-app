@@ -32,6 +32,33 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   remoteItem's `feedGuid`. #251 put the first on the ladder and missed the second, whose exact `originalUrl` compare
   minted an empty copy of every album a publisher feed listed under a new host — again on every podping of that
   publisher (Strange Love, 2026-10-18, #283) → `feed-ingestion`.
+  **The URL ladder has a fourth rung, `wavlake-naddr`** (2026-12-06). Wavlake moved its album feeds to
+  `feeds.wavlake.com/v1/album/naddr1…`: a NIP-19 address whose identifier is the album UUID of the old
+  `wavlake.com/feed/music/<uuid>` URL that rows store. The new URL shows no UUID, so the uuid-in-URL rung misses it,
+  and the UUID is not the feed's `podcast:guid`, so `Feed.guid` cannot answer either. `wavlakeNaddrAlbumId`
+  (`lib/feeds/wavlake-naddr.ts`) decodes it; the rung matches a Wavlake `originalUrl` that contains it, and
+  `isBlacklistedFeedUrl`/`isPlaylistSourceFeedUrl` decode it too, so a blacklisted album stays out under its new
+  URL. Pinned by `lib/feeds/wavlake-naddr.test.ts`.
+  **`v4vValue` has fourteen write paths, and a fee row is not always a fee on top** (2026-12-07). Four value parsers
+  in `rss-parser-db.ts` dropped every `fee="true"` row ("Podcastindex.org fee injection"), and ten Podcast Index
+  import copies stored them as they came. Wavlake's naddr feeds put the fee INSIDE the block (artist 90,
+  `wavlake@wavlake.com` 10 fee="true", sum 100), so the artist got 100% and Wavlake nothing. Chad's rule: a block
+  that adds up to 100 pays its fee row as a normal split; any other fee row stays unpaid. All fourteen paths go
+  through `lib/lightning/fee-recipients.ts` (`payableRecipients` where fee rows were dropped, `applyFeeRule` where
+  they were stored), and `fee-recipients.test.ts` fails on a path that does its own fee filter. Podcast Index adds
+  its own 1% to the Wavlake block (sum 101), so the rule fires on the RSS parse, not on the PI import. Known gap: the
+  manual `scripts/` (`backfill-v4v-data.ts`, `refresh-all-feed-v4v.ts`, `reimport-stay-awhile.ts` copy
+  `fee: r.fee || false`; `refresh-all-feed-v4v-podcastindex.ts` filters fee rows itself) do not use the rule, and
+  `tsconfig.json` leaves `scripts/` out of the typecheck → `lightning-boost`.
+- **`refresh-by-url` reads the row's stored URL; the caller's URL only finds the row** (2026-12-06). The lookup
+  ladder finds the row (exact, loose or uuid-in-URL), then `refreshFetchUrl` (`lib/feeds/refresh-target.ts`) fetches
+  `Feed.originalUrl`, as the nightly reparse does. A feed that moved is moved by the dead-feed sweep, with proof; the
+  route warns `[refresh-by-url] <id>: named by <host>, reading its stored <host>` when the two hosts differ. `feedId`
+  (mint or re-key a row) and `type` are admin options: without an admin session (`isAuthenticatedAdmin`, never
+  `checkAdminAuth` alone, which fails open) either one answers 401, so `adminFetch` signs in again (`sendsAdminOnlyOptions`). Before the change, 32
+  visible rows had a stored URL that answered 404/410 (25 on Wavlake): the only rows where reading the caller's URL
+  could have mattered. Since 2026-12-06 UpBeats and the other Podhome feeds are stored on their `serve.podhome.fm`
+  URL, so their podpings match exactly. Pins: `lib/feeds/refresh-target.test.ts` → `feed-ingestion`.
 - **A feed's own `<podcast:block>` hides it through `Feed.blocked`, a column of its own — never `markedDead`.**
   `markedDead` is Chad's manual hide; a feed that drops its block must come back without undoing a hide he set
   by hand, and one column cannot remember both. The rule (`isBlockedFor`, `lib/feeds/podcast-block.ts`) is the
@@ -45,9 +72,30 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   reparse hides it minutes later. The column needs migration `20261121000000_add_blocked_to_feed` **before** the
   deploy: Prisma selects every scalar, so the new code against a database without the column 500s every feed
   query → `feed-curation` (for `markedDead`).
+- **A hidden feed (`markedDead`) that is gone is not fetched by the nightly reparse, and only the opt-in sweep looks
+  at it again** (2026-12-06). `reparseBaseWhere` (`lib/feeds/reparse-plan.ts`) leaves out a hidden row whose
+  `lastError` holds `HTTP 404` or `HTTP 410` (`GONE_ERROR_MARKERS`, the same two as `refreshSaysGone`, held together by
+  a test): ~190 hidden RSS Blue feeds answered 410 every night. A hidden row that still answers is fetched, because
+  the parse is what writes `Feed.blocked`, and a hidden row still shows by album link and in playlists. The filter is
+  an OR, never a NOT: SQL's NOT over a NULL `lastError` is NULL and would drop a hidden row that never failed. It does
+  NOT leave out `blocked` rows: the parse is what sees a feed drop its block, so `podcast-block.test.ts` lists the
+  file under `NOT_DISPLAY_FILTERS` with that reason. The dead-feed sweep pages
+  visible rows only, so a feed hidden before the move step existed (#294, 2026-11-01) was never offered its new home:
+  56 RSS Blue albums sat hidden while PI listed them on epochradio.com under the same guid. `POST
+  /api/admin/check-dead-feeds` with `{ hiddenOnly: true }` pages the hidden rows (`deadFeedSweepWhere`) and may only
+  MOVE one (`keepHiddenUnlessMoved`): the same proof as a normal move (own URL 404/410, same channel guid, every
+  stored item guid, not blacklisted, no other row), then `markedDead: false`. Any other verdict leaves the row hidden
+  and lists it under `stillHidden`, so a hide Chad set by hand is never undone on a guess, and a hidden row is never
+  probed for audio. It is not in the weekly workflow or the admin card; run it by hand (`dryRun` first).
 - **`Feed.type` is this app's classification; `Feed.medium` is what the feed declared.** They are not
   interchangeable and the difference is load-bearing. `type` defaults to `"album"`, so it always has a value and
   that value is often a guess; `medium` is NULL until a feed actually says, and **nothing may default it**. Only
   `medium` goes on the cross-app favorites list, where a guess is sticky and no other app will correct it. Use
   `type` for local behaviour, `medium` for anything published or shown as fact → `favorites-cross-app`,
   `feed-ingestion`.
+- **The weekly dead-feed sweep hides no Wavlake feed until `WAVLAKE_HIDE_HOLD_UNTIL` (2027-03-01)**
+  (`applyWavlakeHold`, `lib/feeds/dead-feed-decision.ts`). Chad, 2026-12-06: Wavlake is migrating, so a Wavlake
+  feed that is turned off is not taken down right away; it may come back. A hide becomes `needsReview` with the
+  reason "Wavlake migration hold until …", before the audio probe, so a held feed costs no probe. Once the nightly
+  Wavlake lane runs again (2026-12-06 fix), its 404s reach `lastError`, which is a sweep signal: without the hold,
+  those albums would start to go. Chad can move the date → `feed-curation`.

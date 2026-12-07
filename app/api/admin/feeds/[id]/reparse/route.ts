@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseRSSFeedWithSegments, calculateTrackOrder, applyParsedItemFields, detectTrackMediaType } from '@/lib/rss-parser-db';
+import { parseRSSFeedWithSegments, calculateTrackOrder, applyParsedItemFields, detectTrackMediaType, staleValueResetFor } from '@/lib/rss-parser-db';
 import { syncOldestItemPubdate } from '@/lib/feed-pubdate';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
 import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { resolveImageUrls } from '@/lib/feeds/image-version';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
+import { reportMovedFeed } from '@/lib/feeds/moved-feed-url';
 
 /**
  * POST /api/admin/feeds/[id]/reparse
@@ -22,7 +23,7 @@ export async function POST(
     // Find the feed
     const feed = await prisma.feed.findUnique({
       where: { id },
-      select: { id: true, originalUrl: true, title: true, image: true }
+      select: { id: true, originalUrl: true, title: true, image: true, guid: true }
     });
 
     if (!feed) {
@@ -50,11 +51,14 @@ export async function POST(
       }, { status: 400 });
     }
 
+    // Reported only (lib/feeds/moved-feed-url.ts): storing the new URL waits for Chad.
+    const moved = await reportMovedFeed(prisma, feed, parsedFeed);
+
     try {
       // Get existing tracks to update their order (and their stored image URLs)
       const existingTracks = await prisma.track.findMany({
         where: { feedId: feed.id },
-        select: { id: true, guid: true, title: true, audioUrl: true, image: true }
+        select: { id: true, guid: true, title: true, audioUrl: true, image: true, v4vValue: true }
       });
 
       // An image can change at the SAME URL: ask the host and carry the answer
@@ -147,7 +151,16 @@ export async function POST(
           };
 
           // Update v4v data, chapters, and VTS from the parsed feed item
-          applyParsedItemFields(updateData, matchedItem);
+          // A Wavlake feed that moved its split from each item to the channel: the track's old
+          // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
+          applyParsedItemFields(updateData, matchedItem, {
+            resetStaleValue: staleValueResetFor(
+              parsedFeed,
+              feed.originalUrl,
+              track.v4vValue,
+              `${feed.id}/${track.guid || track.id}`
+            ),
+          });
           if (matchedItem?.v4vRecipient) v4vUpdatedCount++;
 
           updatePromises.push(
@@ -288,6 +301,7 @@ export async function POST(
         feed: updatedFeed,
         newTracks: newItems.length,
         totalTracks: updatedFeed?._count.Track || 0,
+        wouldMove: moved ? { to: moved.to, heldBy: moved.heldBy } : undefined,
         updatedTracks: updatePromises.length,
         v4vUpdated: v4vUpdatedCount
       });
