@@ -59,3 +59,11 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   fails on any User-Agent written as a string literal in `app/`, `lib/`, `components/`, `contexts/`, `hooks/` or
   `scripts/`. A literal may come back only for a host a probe showed refusing ours, with the host and the date
   beside it and the file in the test's `KEEP` → `auth-and-security`.
+- **Podcast Index `podcasts/batch/byguid` answers at most 25 feeds per call** (`PI_BATCH_BYGUID_MAX`,
+  `lib/podcast-index-api.ts`). A call with 50, 200 or 1,000 guids answers fast, with 25 feeds and
+  `allFound: false`; `max=` changes nothing (measured 2026-12-06). The nightly Wavlake lane sent 1,000 per call
+  from 2026-11-01, so ~3,200 Wavlake feeds read as "not in PI" and none was refreshed for five weeks, while the
+  Actions log showed a quick, successful lookup. A fast answer from a batch endpoint is not proof that it
+  answered everything: compare the count you got with the count you asked for. `getPodcastIndexLastUpdateByGuid`
+  logs both (`PI batch/byguid: asked N, found M`) and paces 250 ms per call; the nightly route asks once a night
+  (`lib/feeds/pi-lastupdate-cache.ts`). Pinned by `lib/podcast-index-batch.test.ts`.

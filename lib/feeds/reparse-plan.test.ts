@@ -116,6 +116,15 @@ test('the route keeps Wavlake out of the parallel batches and honours the time b
   assert.equal(/function categorizeError\(/.test(src), false, 'one classifier, in reparse-plan.ts');
 });
 
+test('the route asks Podcast Index once a night, before lane 1, so the ~60 s counts against the budget', () => {
+  const src = readFileSync(new URL('../../app/api/admin/reparse-feeds/route.ts', import.meta.url), 'utf8');
+  const lookup = src.indexOf('nightlyPiCache.get(');
+  const lane1 = src.indexOf('// Lane 1: batches');
+  assert.ok(lookup > 0, 'the lookup must go through nightlyPiCache (lib/feeds/pi-lastupdate-cache.ts)');
+  assert.ok(lookup < lane1, 'the lookup must run before lane 1: after it, a spent budget would let a call pass 300 s');
+  assert.match(src, /piFound: 0/, 'the answer must report how many guids PI knew');
+});
+
 test('the workflow calls again while work remains, and never waits past Railway\'s 300 s', () => {
   const wf = readFileSync(new URL('../../.github/workflows/refresh-playlists.yml', import.meta.url), 'utf8');
   const step = wf.slice(wf.indexOf('Step 2: Reparse ALL music feeds'), wf.indexOf('Step 2b:'));

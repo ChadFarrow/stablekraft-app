@@ -7,6 +7,7 @@ import { podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { preserveImageVersion } from '@/lib/feeds/image-version-url';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
 import { getPodcastIndexLastUpdateByGuid } from '@/lib/podcast-index-api';
+import { nightlyPiCache } from '@/lib/feeds/pi-lastupdate-cache';
 import {
   BUDGET_SECONDS_DEFAULT,
   WAVLAKE_LOOKBACK_DAYS_DEFAULT,
@@ -97,6 +98,38 @@ export async function POST(request: NextRequest) {
 
     console.log(`📋 Found ${hostFeeds.length} non-Wavlake feeds due, ${wavlakeCandidates.length} Wavlake candidates`);
 
+    // Lane 2's plan needs PI's `lastUpdateTime` for every Wavlake guid: ~140 calls of 25
+    // and ~60 s. It runs BEFORE lane 1, so its time counts against `budgetSeconds` and
+    // a call cannot pass Railway's 300 s cut, and once a night: the later calls of the
+    // same run reuse it (lib/feeds/pi-lastupdate-cache.ts).
+    const wavlake = {
+      mode: wavlakeMode,
+      candidates: wavlakeCandidates.length,
+      due: 0,
+      processed: 0,
+      failed: 0,
+      remaining: 0,
+      noGuid: 0,
+      notInPI: 0,
+      piFound: 0,
+      piError: undefined as string | undefined,
+    };
+    let piLastUpdate: Map<string, number> | null = null;
+    if (wavlakeMode === 'changed' && wavlakeCandidates.length > 0) {
+      try {
+        piLastUpdate = await nightlyPiCache.get(
+          wavlakeCandidates.map((f) => f.guid || '').filter(Boolean),
+          (guids) => getPodcastIndexLastUpdateByGuid(guids),
+          Date.now()
+        );
+        wavlake.piFound = piLastUpdate.size;
+      } catch (piErr) {
+        // Never fall back to fetching Wavlake blind: that is the burst it refuses.
+        wavlake.piError = piErr instanceof Error ? piErr.message : String(piErr);
+        console.warn(`⚠️ Wavlake lane skipped — Podcast Index lookup failed: ${wavlake.piError}`);
+      }
+    }
+
     // Process stats
     const stats = {
       feedsProcessed: 0,
@@ -133,46 +166,21 @@ export async function POST(request: NextRequest) {
     }
     const hostsRemaining = Math.max(hostFeeds.length, hostsDueTotal) - hostsDone;
 
-    // Lane 2: one PI call, then the due Wavlake feeds one at a time.
-    const wavlake = {
-      mode: wavlakeMode,
-      candidates: wavlakeCandidates.length,
-      due: 0,
-      processed: 0,
-      failed: 0,
-      remaining: 0,
-      noGuid: 0,
-      notInPI: 0,
-      piError: undefined as string | undefined,
-    };
-    // The PI lookup runs even when lane 1 spent the budget: it is one quick call, and
-    // without it `remaining` would read 0 and the workflow would stop before Wavlake.
-    if (wavlakeMode === 'changed' && wavlakeCandidates.length > 0) {
-      let piLastUpdate: Map<string, number> | null = null;
-      try {
-        piLastUpdate = await getPodcastIndexLastUpdateByGuid(
-          wavlakeCandidates.map((f) => f.guid || '').filter(Boolean)
-        );
-      } catch (piErr) {
-        // Never fall back to fetching Wavlake blind: that is the burst it refuses.
-        wavlake.piError = piErr instanceof Error ? piErr.message : String(piErr);
-        console.warn(`⚠️ Wavlake lane skipped — Podcast Index lookup failed: ${wavlake.piError}`);
+    // Lane 2: the due Wavlake feeds one at a time, planned from the PI answer above.
+    if (piLastUpdate) {
+      const plan = planWavlakeLane(wavlakeCandidates, piLastUpdate, Date.now(), cutoffTime.getTime(), lookbackMs);
+      wavlake.due = plan.due.length;
+      wavlake.noGuid = plan.noGuid;
+      wavlake.notInPI = plan.notInPI;
+      for (let i = 0; i < plan.due.length; i++) {
+        if (!budgetLeft()) break;
+        const result = await reparseSingleFeed(plan.due[i]);
+        record(result);
+        wavlake.processed++;
+        if (!result.success) wavlake.failed++;
+        if (i < plan.due.length - 1) await delay(wavlakeSpacingMs);
       }
-      if (piLastUpdate) {
-        const plan = planWavlakeLane(wavlakeCandidates, piLastUpdate, Date.now(), cutoffTime.getTime(), lookbackMs);
-        wavlake.due = plan.due.length;
-        wavlake.noGuid = plan.noGuid;
-        wavlake.notInPI = plan.notInPI;
-        for (let i = 0; i < plan.due.length; i++) {
-          if (!budgetLeft()) break;
-          const result = await reparseSingleFeed(plan.due[i]);
-          record(result);
-          wavlake.processed++;
-          if (!result.success) wavlake.failed++;
-          if (i < plan.due.length - 1) await delay(wavlakeSpacingMs);
-        }
-        wavlake.remaining = wavlake.due - wavlake.processed;
-      }
+      wavlake.remaining = wavlake.due - wavlake.processed;
     }
 
     const remaining = hostsRemaining + wavlake.remaining;
