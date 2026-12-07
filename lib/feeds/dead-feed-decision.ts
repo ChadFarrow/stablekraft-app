@@ -276,6 +276,25 @@ export function applyAudioCheck(d: DeadFeedAction, a: AudioVerdict): DeadFeedAct
 }
 
 /**
+ * The rows one sweep run pages over. The normal run checks visible feeds. The opt-in
+ * `hiddenOnly` run checks hidden ones, for a feed that moved after it was hidden: 56 RSS Blue
+ * albums were hidden before the move step existed (#294), and the normal run never looks at
+ * a hidden row again.
+ */
+export function deadFeedSweepWhere(hiddenOnly: boolean) {
+  return { status: 'active', markedDead: hiddenOnly, blocked: false } as const;
+}
+
+/**
+ * A hidden row may only MOVE. Every other verdict leaves it as it is: it is already hidden,
+ * and a human hid some of these rows for reasons the sweep cannot see. Applied before the
+ * audio check, so a hidden row is never probed or hidden again.
+ */
+export function keepHiddenUnlessMoved(d: DeadFeedAction): DeadFeedAction | { action: 'stayHidden'; reason: string } {
+  return d.action === 'relocate' ? d : { action: 'stayHidden', reason: d.reason };
+}
+
+/**
  * The next page's offset. A non-dry run that HID feeds removed them from the
  * `markedDead: false` set it pages over, so every later row moved up by that many;
  * advancing by the full page would skip exactly as many feeds unchecked.

@@ -16,6 +16,7 @@ import {
   categorizeReparseError,
   isWavlakeFeedUrl,
   planWavlakeLane,
+  reparseBaseWhere,
 } from '@/lib/feeds/reparse-plan';
 
 /**
@@ -58,20 +59,8 @@ export async function POST(request: NextRequest) {
     const dueByAge = { OR: [{ lastFetched: null }, { lastFetched: { lt: cutoffTime } }] };
     const onWavlake = { originalUrl: { contains: 'wavlake.com', mode: 'insensitive' as const } };
 
-    // Which feeds this type covers. For publisher feeds, include even those without
-    // tracks (newly added); album/music feeds need at least one track (already parsed).
-    let baseWhere: any;
-    if (type === 'publisher') {
-      baseWhere = { status: 'active', type: 'publisher' };
-    } else if (type === 'all') {
-      baseWhere = {
-        status: 'active',
-        type: { in: ['album', 'music', 'publisher', 'podcast'] },
-        OR: [{ type: 'publisher' }, { Track: { some: {} } }],
-      };
-    } else {
-      baseWhere = { status: 'active', type, Track: { some: {} } };
-    }
+    // Which feeds this type covers; never a hidden one (lib/feeds/reparse-plan.ts).
+    const baseWhere = reparseBaseWhere(type);
 
     const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true, guid: true } as const;
 

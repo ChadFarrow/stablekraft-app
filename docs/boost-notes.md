@@ -28,8 +28,8 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   and a title miss reads as no split. It also needs a split on the CHANNEL (`channelDeclaresValue`, items cut out:
   `parsedFeed.v4vValue` is the first `<podcast:value>` anywhere, an item's when the channel has none, and the final
   review found that reading it would hand one track's boosts to another track's split), content fetched from a
-  wavlake.com host and, after redirects, answered by one (in `refresh-by-url` the URL asked is the caller's, not the
-  row's), and a stored value with no `itemGuid`/`feedGuid`/`remoteStartTime`. The three reparse paths build it
+  wavlake.com host and, after redirects, answered by one (the URL each path fetches: `refresh-by-url` reads the
+  row's stored URL since #331, `refreshFetchUrl`), and a stored value with no `itemGuid`/`feedGuid`/`remoteStartTime`. The three reparse paths build it
   with one helper, `staleValueResetFor`, so those checks cannot drift between them. It writes `Prisma.DbNull` (a
   bare `null` is refused for a `Json?` column) and logs `[value-reset]`. Every boost site then pays the album's
   split: the album page, Now Playing and AutoBoost fall back in code, the playlist rows' manual boost through

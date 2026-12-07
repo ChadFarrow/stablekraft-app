@@ -15,6 +15,8 @@ import { checkAdminAuth } from '@/lib/admin-auth';
 import { resolveImageUrls } from '@/lib/feeds/image-version';
 import { RefreshCoalescer } from '@/lib/feeds/refresh-coalescer';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
+import { refreshFetchUrl, sendsAdminOnlyOptions } from '@/lib/feeds/refresh-target';
+import { hostOf } from '@/lib/feeds/dead-feed-decision';
 import type { Feed } from '@prisma/client';
 import { isListMedium } from '@/lib/playlist/musicl-feed';
 
@@ -275,6 +277,17 @@ export async function POST(request: NextRequest) {
     const customFeedId = body.feedId;
     const customType = body.type;
 
+    // feedId mints or re-keys a row and type reclassifies it: admin options only (the admin
+    // panel's test-feed buttons, through adminFetch). The podping consumer sends neither.
+    // isAuthenticatedAdmin, not checkAdminAuth alone, which fails open with no secret set.
+    // 401, not 403: adminFetch signs in again on a 401 only (lib/admin-fetch.ts).
+    if (sendsAdminOnlyOptions(body) && !(await isAuthenticatedAdmin(request))) {
+      return NextResponse.json(
+        { error: 'feedId and type need an admin session' },
+        { status: 401 }
+      );
+    }
+
     if (!originalUrl) {
       return NextResponse.json(
         { error: 'originalUrl or url is required' },
@@ -301,13 +314,17 @@ export async function POST(request: NextRequest) {
     let feed = match
       ? await prisma.feed.findUnique({ where: { id: match.id } })
       : null;
+    if (feed && hostOf(resolvedUrl) !== hostOf(feed.originalUrl)) {
+      // The refresh reads the stored URL (refreshFetchUrl), so a feed that moved is not
+      // followed here: the dead-feed sweep moves it with proof. This line is the sign of one.
+      console.warn(`[refresh-by-url] ${feed.id}: named by ${hostOf(resolvedUrl)}, reading its stored ${hostOf(feed.originalUrl)}`);
+    }
 
     // Guard: if URL + UUID lookup both missed, only allow creation when the
-    // caller explicitly provided customFeedId. This closes a loophole where any
-    // unauthenticated POST to /api/feeds/refresh-by-url could mint a new Feed row
-    // (e.g., a rogue podping consumer bypassing /api/feeds/exists). Callers
-    // without customFeedId (podping consumer, admin "reparse by URL" form) get
-    // 404 and must use POST /api/feeds explicitly to create new feeds.
+    // caller explicitly provided customFeedId — which only an admin may send (the
+    // sendsAdminOnlyOptions gate above). Callers without customFeedId (podping
+    // consumer, admin "reparse by URL" form) get 404 and must use POST /api/feeds
+    // explicitly to create new feeds.
     if (!feed && !customFeedId) {
       return NextResponse.json(
         { error: 'Feed not found for originalUrl; refresh-by-url does not mint new feeds without an explicit feedId. Use POST /api/feeds to add a new feed.' },
@@ -349,7 +366,9 @@ export async function POST(request: NextRequest) {
 
 /** The refresh itself, for an existing feed or (with customFeedId) a new one. */
 async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
-  const { resolvedUrl, normalizedResolvedUrl, customFeedId, customType } = ctx;
+  const { normalizedResolvedUrl, customFeedId, customType } = ctx;
+  // The caller's URL only found the row; a known row is read from its own stored URL.
+  const resolvedUrl = refreshFetchUrl(ctx.feed, ctx.resolvedUrl);
   let feed = ctx.feed;
 
   // Parse the RSS feed first (needed whether feed exists or not)
@@ -707,7 +726,7 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
         // Apply chapters and VTS fields
         // A Wavlake feed that moved its split from each item to the channel: the track's old
         // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
-        // resolvedUrl: the URL fetched here, a caller's, not always the stored one.
+        // resolvedUrl: the URL fetched here, the row's stored one (refreshFetchUrl, #331).
         applyParsedItemFields(updateData, matchedItem, {
           resetStaleValue: staleValueResetFor(
             parsedFeed,

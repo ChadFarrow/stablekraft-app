@@ -39,6 +39,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   (`lib/feeds/wavlake-naddr.ts`) decodes it; the rung matches a Wavlake `originalUrl` that contains it, and
   `isBlacklistedFeedUrl`/`isPlaylistSourceFeedUrl` decode it too, so a blacklisted album stays out under its new
   URL. Pinned by `lib/feeds/wavlake-naddr.test.ts`.
+- **`refresh-by-url` reads the row's stored URL; the caller's URL only finds the row** (2026-12-06). The lookup
+  ladder finds the row (exact, loose or uuid-in-URL), then `refreshFetchUrl` (`lib/feeds/refresh-target.ts`) fetches
+  `Feed.originalUrl`, as the nightly reparse does. A feed that moved is moved by the dead-feed sweep, with proof; the
+  route warns `[refresh-by-url] <id>: named by <host>, reading its stored <host>` when the two hosts differ. `feedId`
+  (mint or re-key a row) and `type` are admin options: without an admin session (`isAuthenticatedAdmin`, never
+  `checkAdminAuth` alone, which fails open) either one answers 401, so `adminFetch` signs in again (`sendsAdminOnlyOptions`). Before the change, 32
+  visible rows had a stored URL that answered 404/410 (25 on Wavlake): the only rows where reading the caller's URL
+  could have mattered. Since 2026-12-06 UpBeats and the other Podhome feeds are stored on their `serve.podhome.fm`
+  URL, so their podpings match exactly. Pins: `lib/feeds/refresh-target.test.ts` → `feed-ingestion`.
 - **A feed's own `<podcast:block>` hides it through `Feed.blocked`, a column of its own — never `markedDead`.**
   `markedDead` is Chad's manual hide; a feed that drops its block must come back without undoing a hide he set
   by hand, and one column cannot remember both. The rule (`isBlockedFor`, `lib/feeds/podcast-block.ts`) is the
@@ -52,6 +61,21 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   reparse hides it minutes later. The column needs migration `20261121000000_add_blocked_to_feed` **before** the
   deploy: Prisma selects every scalar, so the new code against a database without the column 500s every feed
   query → `feed-curation` (for `markedDead`).
+- **A hidden feed (`markedDead`) that is gone is not fetched by the nightly reparse, and only the opt-in sweep looks
+  at it again** (2026-12-06). `reparseBaseWhere` (`lib/feeds/reparse-plan.ts`) leaves out a hidden row whose
+  `lastError` holds `HTTP 404` or `HTTP 410` (`GONE_ERROR_MARKERS`, the same two as `refreshSaysGone`, held together by
+  a test): ~190 hidden RSS Blue feeds answered 410 every night. A hidden row that still answers is fetched, because
+  the parse is what writes `Feed.blocked`, and a hidden row still shows by album link and in playlists. The filter is
+  an OR, never a NOT: SQL's NOT over a NULL `lastError` is NULL and would drop a hidden row that never failed. It does
+  NOT leave out `blocked` rows: the parse is what sees a feed drop its block, so `podcast-block.test.ts` lists the
+  file under `NOT_DISPLAY_FILTERS` with that reason. The dead-feed sweep pages
+  visible rows only, so a feed hidden before the move step existed (#294, 2026-11-01) was never offered its new home:
+  56 RSS Blue albums sat hidden while PI listed them on epochradio.com under the same guid. `POST
+  /api/admin/check-dead-feeds` with `{ hiddenOnly: true }` pages the hidden rows (`deadFeedSweepWhere`) and may only
+  MOVE one (`keepHiddenUnlessMoved`): the same proof as a normal move (own URL 404/410, same channel guid, every
+  stored item guid, not blacklisted, no other row), then `markedDead: false`. Any other verdict leaves the row hidden
+  and lists it under `stillHidden`, so a hide Chad set by hand is never undone on a guess, and a hidden row is never
+  probed for audio. It is not in the weekly workflow or the admin card; run it by hand (`dryRun` first).
 - **`Feed.type` is this app's classification; `Feed.medium` is what the feed declared.** They are not
   interchangeable and the difference is load-bearing. `type` defaults to `"album"`, so it always has a value and
   that value is often a guess; `medium` is NULL until a feed actually says, and **nothing may default it**. Only

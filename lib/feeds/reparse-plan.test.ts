@@ -135,3 +135,46 @@ test('the workflow calls again while work remains, and never waits past Railway\
   assert.match(step, /\.remaining/, 'the loop must read `remaining`');
   assert.match(step, /errorSummary/, 'the log must show what failed, not just how many');
 });
+
+// A hidden feed (`markedDead`) whose last refresh said 404/410 is not fetched. Before this,
+// lane 1 fetched ~190 hidden RSS Blue feeds every night, and every one answered 410 (Chad,
+// 2026-12-06: "stop checking the RSS blue feeds that we know fail"). A hidden feed that still
+// answers is fetched: the parse is what writes Feed.blocked.
+test('reparseBaseWhere: skips a hidden feed only when its last refresh said gone', async () => {
+  const { reparseBaseWhere } = await import('./reparse-plan');
+  for (const type of ['all', 'publisher', 'album', 'music', 'podcast']) {
+    const where = reparseBaseWhere(type);
+    assert.equal('markedDead' in where, false, `${type} must not skip every hidden feed`);
+    assert.deepEqual(where.AND, [{
+      OR: [
+        { markedDead: false },
+        { lastError: null },
+        { NOT: { OR: [{ lastError: { contains: 'HTTP 404' } }, { lastError: { contains: 'HTTP 410' } }] } },
+      ],
+    }], `${type} skips hidden-and-gone rows, NULL-safe`);
+    assert.equal(where.status, 'active', `${type} keeps the status filter`);
+    // A blocked feed is still fetched: the parse is what sees it drop the block (Feed.blocked).
+    assert.equal('blocked' in where, false, `${type} must still re-read a blocked feed`);
+  }
+  assert.deepEqual(reparseBaseWhere('all').OR, [{ type: 'publisher' }, { Track: { some: {} } }]);
+  assert.equal(reparseBaseWhere('publisher').type, 'publisher');
+  assert.deepEqual(reparseBaseWhere('album').Track, { some: {} });
+});
+
+// The nightly skip and the dead-feed sweep must agree on "gone": the skip reads
+// GONE_ERROR_MARKERS with SQL LIKE, the sweep reads refreshSaysGone's regex.
+test('GONE_ERROR_MARKERS says gone for exactly the statuses refreshSaysGone does', async () => {
+  const { GONE_ERROR_MARKERS } = await import('./reparse-plan');
+  const { refreshSaysGone } = await import('./dead-feed-decision');
+  for (let status = 100; status <= 599; status++) {
+    const lastError = `Failed to parse RSS feed: HTTP ${status} Some Reason`;
+    const bySkip = GONE_ERROR_MARKERS.some((marker) => lastError.includes(marker));
+    assert.equal(bySkip, refreshSaysGone(lastError), `HTTP ${status}`);
+  }
+});
+
+test('the route builds its feed filter with reparseBaseWhere', () => {
+  const src = readFileSync(new URL('../../app/api/admin/reparse-feeds/route.ts', import.meta.url), 'utf8');
+  assert.match(src, /const baseWhere = reparseBaseWhere\(type\);/);
+  assert.doesNotMatch(src, /baseWhere = \{/, 'no hand-built filter beside the helper');
+});
