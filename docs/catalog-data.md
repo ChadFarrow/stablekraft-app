@@ -32,6 +32,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   remoteItem's `feedGuid`. #251 put the first on the ladder and missed the second, whose exact `originalUrl` compare
   minted an empty copy of every album a publisher feed listed under a new host — again on every podping of that
   publisher (Strange Love, 2026-10-18, #283) → `feed-ingestion`.
+- **`refresh-by-url` reads the row's stored URL; the caller's URL only finds the row** (2026-12-06). The lookup
+  ladder finds the row (exact, loose or uuid-in-URL), then `refreshFetchUrl` (`lib/feeds/refresh-target.ts`) fetches
+  `Feed.originalUrl`, as the nightly reparse does. A feed that moved is moved by the dead-feed sweep, with proof; the
+  route warns `[refresh-by-url] <id>: named by <host>, reading its stored <host>` when the two hosts differ. `feedId`
+  (mint or re-key a row) and `type` are admin options: without an admin session (`isAuthenticatedAdmin`, never
+  `checkAdminAuth` alone, which fails open) either one answers 403 (`sendsAdminOnlyOptions`). Before the change, 32
+  visible rows had a stored URL that answered 404/410 (25 on Wavlake): the only rows where reading the caller's URL
+  could have mattered. Since 2026-12-06 UpBeats and the other Podhome feeds are stored on their `serve.podhome.fm`
+  URL, so their podpings match exactly. Pins: `lib/feeds/refresh-target.test.ts` → `feed-ingestion`.
 - **A feed's own `<podcast:block>` hides it through `Feed.blocked`, a column of its own — never `markedDead`.**
   `markedDead` is Chad's manual hide; a feed that drops its block must come back without undoing a hide he set
   by hand, and one column cannot remember both. The rule (`isBlockedFor`, `lib/feeds/podcast-block.ts`) is the
