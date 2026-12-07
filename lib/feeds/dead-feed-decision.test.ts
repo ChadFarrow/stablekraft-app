@@ -246,3 +246,45 @@ test('applyAudioCheck changes only a hide', () => {
   const review = { action: 'needsReview' as const, reason: 'x' };
   assert.deepEqual(applyAudioCheck(review, plays), review);
 });
+
+// ── The Wavlake hold (Chad, 2026-12-06): a Wavlake feed that is turned off is not taken
+//    down right away while Wavlake migrates; it may come back. ─────────────────────────
+
+import { applyWavlakeHold, WAVLAKE_HIDE_HOLD_UNTIL } from './dead-feed-decision';
+
+const WL = 'https://wavlake.com/feed/music/56e3cc4c-101a-4fc9-ad37-db1be1627c97';
+const hide = { action: 'hide' as const, reason: 'HTTP 404' };
+
+test('a Wavlake hide waits for review during the hold', () => {
+  assert.equal(WAVLAKE_HIDE_HOLD_UNTIL, '2027-03-01');
+  const d = applyWavlakeHold(hide, WL, new Date('2026-12-07T00:00:00Z'));
+  assert.equal(d.action, 'needsReview');
+  assert.match(d.reason, /HTTP 404; Wavlake migration hold until 2027-03-01/);
+});
+
+test('the hold covers the new Wavlake hosts too', () => {
+  const d = applyWavlakeHold(hide, 'https://feeds.wavlake.com/v1/album/naddr1qq', new Date('2026-12-07T00:00:00Z'));
+  assert.equal(d.action, 'needsReview');
+});
+
+test('after the hold a Wavlake feed hides as before', () => {
+  assert.deepEqual(applyWavlakeHold(hide, WL, new Date('2027-03-02T00:00:00Z')), hide);
+});
+
+test('a feed on another host hides as before, during the hold', () => {
+  assert.deepEqual(applyWavlakeHold(hide, 'https://feeds.rssblue.com/x', new Date('2026-12-07T00:00:00Z')), hide);
+  assert.deepEqual(applyWavlakeHold(hide, 'https://wavlake.com.evil.net/x', new Date('2026-12-07T00:00:00Z')), hide);
+});
+
+test('the hold changes no other action', () => {
+  const relocate = { action: 'relocate' as const, to: 'https://x.example/f', reason: 'moved' };
+  assert.deepEqual(applyWavlakeHold(relocate, WL, new Date('2026-12-07T00:00:00Z')), relocate);
+});
+
+test('the route holds a Wavlake hide before it probes the audio', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../app/api/admin/check-dead-feeds/route.ts', import.meta.url), 'utf8');
+  const hold = src.indexOf('applyWavlakeHold(d, feed.originalUrl');
+  const audio = src.indexOf('applyAudioCheck(d,');
+  assert.ok(hold > 0 && hold < audio, 'hold first: a held feed needs no audio probe');
+});

@@ -58,3 +58,9 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `medium` goes on the cross-app favorites list, where a guess is sticky and no other app will correct it. Use
   `type` for local behaviour, `medium` for anything published or shown as fact → `favorites-cross-app`,
   `feed-ingestion`.
+- **The weekly dead-feed sweep hides no Wavlake feed until `WAVLAKE_HIDE_HOLD_UNTIL` (2027-03-01)**
+  (`applyWavlakeHold`, `lib/feeds/dead-feed-decision.ts`). Chad, 2026-12-06: Wavlake is migrating, so a Wavlake
+  feed that is turned off is not taken down right away; it may come back. A hide becomes `needsReview` with the
+  reason "Wavlake migration hold until …", before the audio probe, so a held feed costs no probe. Once the nightly
+  Wavlake lane runs again (2026-12-06 fix), its 404s reach `lastError`, which is a sweep signal: without the hold,
+  those albums would start to go. Chad can move the date → `feed-curation`.
