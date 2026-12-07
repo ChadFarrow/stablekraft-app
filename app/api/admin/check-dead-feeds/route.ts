@@ -379,9 +379,9 @@ export async function POST(request: NextRequest) {
               where: { id: r.id },
               data: {
                 originalUrl: r.to,
-                // A moved feed plays from its new home, so it is shown: for a hiddenOnly
-                // run this is the point, for a normal run it is already false.
-                markedDead: false,
+                // A hiddenOnly move shows the row again: it plays from its new home. A normal
+                // move leaves markedDead alone, so a hand hide set while it ran stays.
+                ...(hiddenOnly ? { markedDead: false } : {}),
                 // cdnUrl mirrors originalUrl on every row the import paths write.
                 ...(row.cdnUrl === row.originalUrl ? { cdnUrl: r.to } : {}),
                 lastError: null,

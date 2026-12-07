@@ -111,7 +111,6 @@ export function planWavlakeLane<T extends WavlakeCandidate>(
   return { due: due.map((d) => d.c), noGuid, notInPI };
 }
 
-/** Error class for the run's summary. `HTTP 429` is the one that matters most here. */
 /**
  * Which feeds a nightly reparse of `type` covers. A hidden feed (`markedDead`) is never
  * fetched: it is not shown, and the ~190 hidden RSS Blue feeds answered 410 every night
@@ -132,6 +131,7 @@ export function reparseBaseWhere(type: string): Record<string, any> {
   return { status: 'active', markedDead: false, type, Track: { some: {} } };
 }
 
+/** Error class for the run's summary. `HTTP 429` is the one that matters most here. */
 export function categorizeReparseError(error: string): string {
   const e = error.toLowerCase();
   if (/\bhttp 429\b/.test(e) || e.includes('too many requests')) return 'RATE_LIMITED_429';

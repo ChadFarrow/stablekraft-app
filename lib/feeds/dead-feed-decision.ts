@@ -275,11 +275,6 @@ export function applyAudioCheck(d: DeadFeedAction, a: AudioVerdict): DeadFeedAct
 }
 
 /**
- * The next page's offset. A non-dry run that HID feeds removed them from the
- * `markedDead: false` set it pages over, so every later row moved up by that many;
- * advancing by the full page would skip exactly as many feeds unchecked.
- */
-/**
  * The rows one sweep run pages over. The normal run checks visible feeds. The opt-in
  * `hiddenOnly` run checks hidden ones, for a feed that moved after it was hidden: 56 RSS Blue
  * albums were hidden before the move step existed (#294), and the normal run never looks at
@@ -298,6 +293,11 @@ export function keepHiddenUnlessMoved(d: DeadFeedAction): DeadFeedAction | { act
   return d.action === 'relocate' ? d : { action: 'stayHidden', reason: d.reason };
 }
 
+/**
+ * The next page's offset. A non-dry run that HID feeds removed them from the
+ * `markedDead: false` set it pages over, so every later row moved up by that many;
+ * advancing by the full page would skip exactly as many feeds unchecked.
+ */
 export function nextPageOffset(
   offset: number,
   pageSize: number,

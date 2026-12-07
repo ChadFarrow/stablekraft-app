@@ -284,7 +284,10 @@ test('the route: hiddenOnly is opt-in, a move shows the row again, and paging co
   assert.ok(kept > 0, 'the route must apply keepHiddenUnlessMoved');
   assert.ok(kept < src.indexOf('applyAudioCheck(d,'), 'before the audio check: a hidden row is never probed or re-hidden');
   assert.match(src, /stillHidden\.push\(\{ \.\.\.base, reason: kept\.reason \}\);\s*continue;/, 'a row that did not move is reported and left alone');
-  assert.match(src, /originalUrl: r\.to,[\s\S]{0,200}markedDead: false,/, 'a moved feed plays from its new home, so it is shown');
+  // Only a hiddenOnly move shows a row: a normal run must not undo a hand hide set while it ran.
+  assert.match(src, /originalUrl: r\.to,[\s\S]{0,300}\.\.\.\(hiddenOnly \? \{ markedDead: false \} : \{\}\),/, 'a hiddenOnly move shows the row; a normal move leaves markedDead alone');
+  const code = src.split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n');
+  assert.equal((code.match(/markedDead: false/g) || []).length, 1, 'the move is the only markedDead write');
   // A hidden run's moves leave the markedDead:true set; a normal run's hides leave the false set.
   assert.match(src, /nextPageOffset\(offset, feeds\.length, totalActive, hiddenOnly \? relocated\.length : hiddenCount\)/);
 });

@@ -257,27 +257,28 @@ test('the import path writes it on both halves of its upsert', () => {
 
 // --- the read side: every surface that hides markedDead hides blocked too ----------
 
-// Files whose `markedDead: false` is not a DISPLAY filter, each with its reason. Its own test
-// pins the reason, so the exemption cannot outlive it.
-const NOT_DISPLAY_FILTERS = new Map([
+// Files with `markedDead: false` that is not a DISPLAY filter: how many such uses each may have,
+// and why. Each use is pinned by its own test. A count, not a pass: a display filter added to one
+// of these files later is still caught.
+const NOT_DISPLAY_FILTERS = new Map<string, number>([
   // A fetch filter: the nightly skips Chad's hides but must still re-read a blocked feed, because
   // the parse is what sees a feed drop its block (reparse-plan.test.ts: never filters `blocked`).
-  ['lib/feeds/reparse-plan.ts', 'fetch filter'],
+  ['lib/feeds/reparse-plan.ts', 3], // its three type branches
   // A write: a moved feed is shown again. The sweep's filter is deadFeedSweepWhere, which keeps
   // `blocked: false` (dead-feed-decision.test.ts).
-  ['app/api/admin/check-dead-feeds/route.ts', 'write on a move'],
+  ['app/api/admin/check-dead-feeds/route.ts', 1],
 ]);
 
 test('every `markedDead: false` filter has a `blocked: false` beside it', () => {
   const gaps: string[] = [];
   for (const file of [...tsFiles(join(root, 'app')), ...tsFiles(join(root, 'lib'))]) {
-    if (NOT_DISPLAY_FILTERS.has(file.replace(root + '/', ''))) continue;
     // Code only: a comment that names the filter is not a filter.
     const source = readFileSync(file, 'utf8')
       .split('\n')
       .filter(line => !/^\s*(\/\/|\/\*|\*)/.test(line))
       .join('\n');
-    const prismaDead = (source.match(/\bmarkedDead: false\b/g) || []).length;
+    const prismaDead =
+      (source.match(/\bmarkedDead: false\b/g) || []).length - (NOT_DISPLAY_FILTERS.get(file.replace(root + '/', '')) ?? 0);
     const prismaBlocked = (source.match(/\bblocked: false\b/g) || []).length;
     const sqlDead = (source.match(/"markedDead" = false/g) || []).length;
     const sqlBlocked = (source.match(/"blocked" = false/g) || []).length;
