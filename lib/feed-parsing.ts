@@ -17,6 +17,7 @@ import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { isBlockedFor, podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { preserveImageVersion } from '@/lib/feeds/image-version-url';
 import { USER_AGENT } from './user-agent';
+import { applyFeeRule } from '@/lib/lightning/fee-recipients';
 
 const PODCAST_INDEX_API_KEY = process.env.PODCAST_INDEX_API_KEY;
 const PODCAST_INDEX_API_SECRET = process.env.PODCAST_INDEX_API_SECRET;
@@ -234,7 +235,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
         type: parsedV4V.channelValue.type,
         method: parsedV4V.channelValue.method,
         suggested: parsedV4V.channelValue.suggested,
-        recipients: parsedV4V.channelValue.recipients.map((r: any) => ({
+        recipients: applyFeeRule(parsedV4V.channelValue.recipients.map((r: any) => ({
           name: r.name,
           type: r.type,
           address: r.address,
@@ -242,7 +243,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
           customKey: r.customKey,
           customValue: r.customValue,
           fee: r.fee || false
-        }))
+        })))
       };
       feedV4vRecipient = parsedV4V.channelValue.recipients[0]?.address || null;
       console.log(`📊 Storing channel-level v4v data on feed ${feedId}: ${parsedV4V.channelValue.recipients.length} recipients`);
@@ -377,7 +378,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
             type: episode.v4vValue.model?.type || 'lightning',
             method: episode.v4vValue.model?.method || 'keysend',
             suggested: episode.v4vValue.model?.suggested,
-            recipients: episode.v4vValue.destinations.map((r: any) => ({
+            recipients: applyFeeRule(episode.v4vValue.destinations.map((r: any) => ({
               name: r.name,
               type: r.type,
               address: r.address,
@@ -385,7 +386,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
               customKey: r.customKey,
               customValue: r.customValue,
               fee: r.fee || false
-            }))
+            })))
           };
           // Extract lightning address from first recipient
           v4vRecipient = episode.v4vValue.destinations[0]?.address || null;
@@ -405,7 +406,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
               type: itemV4V.type,
               method: itemV4V.method,
               suggested: itemV4V.suggested,
-              recipients: itemV4V.recipients.map((r: any) => ({
+              recipients: applyFeeRule(itemV4V.recipients.map((r: any) => ({
                 name: r.name,
                 type: r.type,
                 address: r.address,
@@ -413,7 +414,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
                 customKey: r.customKey,
                 customValue: r.customValue,
                 fee: r.fee || false
-              }))
+              })))
             };
             // Extract lightning address from first recipient
             v4vRecipient = itemV4V.recipients[0]?.address || null;

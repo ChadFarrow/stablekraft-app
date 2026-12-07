@@ -7,6 +7,7 @@ import { calculateTrackOrder, parsePodcastBlocksFromXML } from '@/lib/rss-parser
 import { isBlockedFor, podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { preserveImageVersion } from '@/lib/feeds/image-version-url';
 import { USER_AGENT } from '@/lib/user-agent';
+import { applyFeeRule } from '@/lib/lightning/fee-recipients';
 
 const PODCAST_INDEX_API_KEY = process.env.PODCAST_INDEX_API_KEY;
 const PODCAST_INDEX_API_SECRET = process.env.PODCAST_INDEX_API_SECRET;
@@ -159,7 +160,7 @@ async function importFeedToDatabase(feedData: any, episodes: any[], xmlText?: st
         type: parsedV4V.channelValue.type,
         method: parsedV4V.channelValue.method,
         suggested: parsedV4V.channelValue.suggested,
-        recipients: parsedV4V.channelValue.recipients.map(r => ({
+        recipients: applyFeeRule(parsedV4V.channelValue.recipients.map(r => ({
           name: r.name,
           type: r.type,
           address: r.address,
@@ -167,7 +168,7 @@ async function importFeedToDatabase(feedData: any, episodes: any[], xmlText?: st
           customKey: r.customKey,
           customValue: r.customValue,
           fee: r.fee || false
-        }))
+        })))
       };
       feedV4vRecipient = parsedV4V.channelValue.recipients[0]?.address || null;
     }
@@ -221,7 +222,7 @@ async function importFeedToDatabase(feedData: any, episodes: any[], xmlText?: st
             type: episode.v4vValue.model?.type || 'lightning',
             method: episode.v4vValue.model?.method || 'keysend',
             suggested: episode.v4vValue.model?.suggested,
-            recipients: episode.v4vValue.destinations.map((r: any) => ({
+            recipients: applyFeeRule(episode.v4vValue.destinations.map((r: any) => ({
               name: r.name,
               type: r.type,
               address: r.address,
@@ -229,7 +230,7 @@ async function importFeedToDatabase(feedData: any, episodes: any[], xmlText?: st
               customKey: r.customKey,
               customValue: r.customValue,
               fee: r.fee || false
-            }))
+            })))
           };
           v4vRecipient = episode.v4vValue.destinations[0]?.address || null;
         } else if (parsedV4V && episode.guid) {
@@ -239,7 +240,7 @@ async function importFeedToDatabase(feedData: any, episodes: any[], xmlText?: st
               type: itemV4V.type,
               method: itemV4V.method,
               suggested: itemV4V.suggested,
-              recipients: itemV4V.recipients.map(r => ({
+              recipients: applyFeeRule(itemV4V.recipients.map(r => ({
                 name: r.name,
                 type: r.type,
                 address: r.address,
@@ -247,7 +248,7 @@ async function importFeedToDatabase(feedData: any, episodes: any[], xmlText?: st
                 customKey: r.customKey,
                 customValue: r.customValue,
                 fee: r.fee || false
-              }))
+              })))
             };
             v4vRecipient = itemV4V.recipients[0]?.address || null;
           }

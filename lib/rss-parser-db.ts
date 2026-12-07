@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { channelDeclaresValue, findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
 import { hostMatches } from './host-match';
 import { parseAtomSelfLink } from './feeds/moved-feed-url';
+import { payableRecipients } from './lightning/fee-recipients';
 import { XMLParser } from 'fast-xml-parser';
 import { validateDuration } from './duration-validation';
 import { PodcastImage, pickSquareArtwork, pickCanvasBackground } from './podcast-images';
@@ -792,8 +793,9 @@ export function parseV4VFromXML(xmlText: string): { recipient: string | null; va
     }
 
     if (recipients.length > 0) {
-      // Filter out fee recipients (Podcastindex.org fee injection)
-      const nonFeeRecipients = recipients.filter(r => !r.fee);
+      // A fee row is paid only inside a block whose splits add up to 100 (Wavlake: artist 90 +
+      // wavlake 10 fee). Any other fee row is not paid (lib/lightning/fee-recipients.ts).
+      const nonFeeRecipients = payableRecipients(recipients);
 
       // Use the recipient with the highest split percentage (usually the artist/main recipient)
       const sorted = [...nonFeeRecipients].sort((a, b) => (b.split || 0) - (a.split || 0));
@@ -1154,8 +1156,9 @@ export function parseItemV4VFromXML(xmlText: string, itemTitle: string): { recip
     }
 
     if (recipients.length > 0) {
-      // Filter out fee recipients (Podcastindex.org fee injection)
-      const nonFeeRecipients = recipients.filter(r => !r.fee);
+      // A fee row is paid only inside a block whose splits add up to 100 (Wavlake: artist 90 +
+      // wavlake 10 fee). Any other fee row is not paid (lib/lightning/fee-recipients.ts).
+      const nonFeeRecipients = payableRecipients(recipients);
 
       // Use the recipient with the highest split percentage (usually the artist/main recipient)
       const sorted = [...nonFeeRecipients].sort((a, b) => (b.split || 0) - (a.split || 0));
@@ -1525,12 +1528,9 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
                 parsedItem.v4vValue = {
                   type: (valueData.$?.type || valueData.type || 'lightning'),
                   method: (valueData.$?.method || valueData.method || 'keysend'),
-                  recipients: recipients
-                    .filter(r => {
-                      const rData = r.$ || r;
-                      // Filter out fee recipients (Podcastindex.org fee injection)
-                      return rData.fee !== 'true' && rData.fee !== true;
-                    })
+                  // A fee row is paid only inside a block whose splits add up to 100
+                  // (lib/lightning/fee-recipients.ts); any other fee row is not paid.
+                  recipients: payableRecipients(recipients
                     .map(r => {
                       const rData = r.$ || r;
                       // Handle nested <key> and <value> elements (some feeds use these instead of attributes)
@@ -1560,7 +1560,7 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
                         customKey: customKey || undefined,
                         customValue: customValue || undefined
                       };
-                    })
+                    }))
                 };
                 console.log('✅ DEBUG: Set v4vRecipient to:', parsedItem.v4vRecipient);
                 console.log('✅ DEBUG: Filtered out fee recipients, remaining:', parsedItem.v4vValue.recipients.length);
@@ -1697,12 +1697,9 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
               feedV4vValue = {
                 type: (valueData.$?.type || valueData.type || 'lightning'),
                 method: (valueData.$?.method || valueData.method || 'keysend'),
-                recipients: recipients
-                  .filter(r => {
-                    const rData = r.$ || r;
-                    // Filter out fee recipients (Podcastindex.org fee injection)
-                    return rData.fee !== 'true' && rData.fee !== true;
-                  })
+                // A fee row is paid only inside a block whose splits add up to 100
+                // (lib/lightning/fee-recipients.ts); any other fee row is not paid.
+                recipients: payableRecipients(recipients
                   .map(r => {
                     const rData = r.$ || r;
                     return {
@@ -1712,7 +1709,7 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
                       split: parseInt(rData.split, 10) || 100,
                       fee: rData.fee === 'true' || rData.fee === true
                     };
-                  })
+                  }))
               };
               console.log('✅ DEBUG: Set feed v4vRecipient to:', feedV4vRecipient);
               console.log('✅ DEBUG: Filtered out fee recipients, remaining:', feedV4vValue.recipients.length);
