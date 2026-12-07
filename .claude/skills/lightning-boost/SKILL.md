@@ -15,6 +15,7 @@ npx tsx --test lib/lightning/sender-name.test.ts    # boost sender name: npub/au
 npx tsx --test lib/nostr/boost-note.test.ts         # i/k identifier pairs; who the note names
 npx tsx --test lib/feeds/channel-persons.test.ts    # Feed.persons written on every parse AND read by every boost path
 npx tsx --test lib/playlist/db-track.test.ts        # playlist feedGuid is the FEED guid, never the item guid
+npx tsx --test lib/lightning/fee-recipients.test.ts # which fee="true" rows are paid; every parse path uses the rule
 ```
 
 ---
@@ -93,6 +94,11 @@ LNURL payments use [BoostBox](https://tardbox.com) for Podcasting 2.0 boost meta
 - **A node recipient's `customKey`/`customValue` is the only thing telling a shared node which account to credit, and five separate places used to drop it.** `sendKeysend` only promotes records found under `helipadMetadata.customRecords` into TLV entries, and nothing was putting them there for `type="node"` — so Fountain keysends landed on their shared node with no `906608` record at all. `payKeysend` now merges them in. The fields must survive every hop: `v4v-utils.ts` (`getV4VRecipients`, `formatValueSplitsForBoost`), `BoostButton.tsx` (both the prop type *and* its own `/api/tracks` fetch), `/api/lightning/value-splits`, and both auto-boost mappers. This is the "same field written from N places" trap — `grep -n "customKey" lib components app hooks contexts` before believing you have them all.
 - **Auto-boost's single-recipient branch no longer calls `sendKeysend` directly.** Both copies (`AudioContext.tsx`, `useAutoBoost.ts`) build a one-element `ValueRecipient` via `getPrimaryRecipientObject()` and go through `sendMultiRecipientPayment`, so the Fountain rule and the routing-TLV merge apply there too. `getPrimaryRecipient` returns a bare string and loses `type`/`customKey`/`customValue` — use the object accessor for anything that pays.
 - **The Post-to-Nostr row renders whether or not you're signed in** — disabled, with "Sign in with Nostr to post your boosts." While it was hidden for signed-out users its absence read as a missing feature rather than an unmet prerequisite. The send path stays gated on `isNostrAuthenticated && nostrUser && postToNostr`, so a stale `true` in localStorage can't post for a signed-out user.
+
+---
+
+## Fee rows (`lib/lightning/fee-recipients.ts`, #334)
+A `fee="true"` recipient inside a value block whose splits add up to exactly 100 is stored as `fee: false` and paid as a normal split, whoever it names (Chad, 2026-12-07: "every host"): Wavlake's naddr feeds (artist 90 + `wavlake@wavlake.com` 10), Fountain's `boostbot@fountain.fm` 1, op3.dev 1, and "99 + a Podcast Index 1% row". For a block of 100 that gives the same amounts as the spec's fee-off-the-top math. Any other fee row (the Podcast Index 1% on top of 100, Podcast Index's own 1% added to a Wavlake block, sum 101) stays `fee: true`, and every boost reader drops it, as before. The four RSS value parsers use `payableRecipients`, the ten Podcast Index import copies `applyFeeRule`; `fee-recipients.test.ts` fails on a parse path that filters fee rows itself. `/api/lightning/value-splits` (VTS, remote items) sets `fee: false` on every row and so pays the 1% on top too: an old mismatch, Chad's call. The manual `scripts/` keep their own fee handling → `docs/catalog-data.md`.
 
 ---
 
