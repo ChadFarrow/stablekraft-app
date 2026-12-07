@@ -32,6 +32,14 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   remoteItem's `feedGuid`. #251 put the first on the ladder and missed the second, whose exact `originalUrl` compare
   minted an empty copy of every album a publisher feed listed under a new host — again on every podping of that
   publisher (Strange Love, 2026-10-18, #283) → `feed-ingestion`.
+  **`v4vValue` has fourteen write paths, and a fee row is not always a fee on top** (2026-12-07). Four value parsers
+  in `rss-parser-db.ts` dropped every `fee="true"` row ("Podcastindex.org fee injection"), and ten Podcast Index
+  import copies stored them as they came. Wavlake's naddr feeds put the fee INSIDE the block (artist 90,
+  `wavlake@wavlake.com` 10 fee="true", sum 100), so the artist got 100% and Wavlake nothing. Chad's rule: a block
+  that adds up to 100 pays its fee row as a normal split; any other fee row stays unpaid. All fourteen paths go
+  through `lib/lightning/fee-recipients.ts` (`payableRecipients` where fee rows were dropped, `applyFeeRule` where
+  they were stored), and `fee-recipients.test.ts` fails on a path that does its own fee filter. Podcast Index adds
+  its own 1% to the Wavlake block (sum 101), so the rule fires on the RSS parse, not on the PI import → `lightning-boost`.
 - **`refresh-by-url` reads the row's stored URL; the caller's URL only finds the row** (2026-12-06). The lookup
   ladder finds the row (exact, loose or uuid-in-URL), then `refreshFetchUrl` (`lib/feeds/refresh-target.ts`) fetches
   `Feed.originalUrl`, as the nightly reparse does. A feed that moved is moved by the dead-feed sweep, with proof; the
