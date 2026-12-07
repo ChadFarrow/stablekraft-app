@@ -280,10 +280,11 @@ export async function POST(request: NextRequest) {
     // feedId mints or re-keys a row and type reclassifies it: admin options only (the admin
     // panel's test-feed buttons, through adminFetch). The podping consumer sends neither.
     // isAuthenticatedAdmin, not checkAdminAuth alone, which fails open with no secret set.
+    // 401, not 403: adminFetch signs in again on a 401 only (lib/admin-fetch.ts).
     if (sendsAdminOnlyOptions(body) && !(await isAuthenticatedAdmin(request))) {
       return NextResponse.json(
         { error: 'feedId and type need an admin session' },
-        { status: 403 }
+        { status: 401 }
       );
     }
 

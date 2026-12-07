@@ -47,7 +47,8 @@ test('the route refuses admin-only options from a non-admin before it looks anyt
   const gate = code.indexOf('sendsAdminOnlyOptions(body) && !(await isAuthenticatedAdmin(request))');
   assert.ok(gate > 0, 'POST must gate feedId/type on isAuthenticatedAdmin (secret set AND matched)');
   const after = code.slice(gate, gate + 300);
-  assert.match(after, /status: 403/, 'a refused option answers 403, never a silent ignore');
+  // 401, not 403: adminFetch signs in again on a 401 only, so an expired admin session recovers.
+  assert.match(after, /status: 401/, 'a refused option answers 401, never a silent ignore');
   assert.ok(gate < code.indexOf('findFeedIdByUrl('), 'the gate runs before the lookup');
 });
 
