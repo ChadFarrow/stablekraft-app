@@ -2204,6 +2204,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // a second time, and a late attempt cannot start the audio we just said cannot play.
     ++playbackSessionRef.current;
     cancelPendingAutoSkip();
+    // Stopped on purpose, as at the end of an album: the foreground-return net resumes any
+    // element that is paused && src && !userInitiatedPause, and would retry the dead file on the
+    // next app switch.
+    userInitiatedPauseRef.current = true;
+    try { getActiveAudioEl()?.pause(); } catch { /* best effort */ }
+    try { getIdleAudioEl()?.pause(); } catch { /* best effort */ }
     setIsPlaying(false);
     setIsLoading(false);
     toast.error(

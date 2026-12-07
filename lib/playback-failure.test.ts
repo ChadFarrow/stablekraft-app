@@ -99,6 +99,11 @@ test('every failed-track skip counts toward the same stop, and the skip flag nev
   assert.ok(counter.length > 200, 'countFailedTrack not found');
   assert.match(counter, /\+\+playbackSessionRef\.current;/, 'the stop must end the play session');
   assert.match(counter, /cancelPendingAutoSkip\(\)/, 'the stop must cancel a pending skip');
+  // A stop is "stopped on purpose", as at the end of an album: else the foreground-return net
+  // (paused && src && !userInitiatedPause) resumes the dead file on the next app switch.
+  assert.match(counter, /userInitiatedPauseRef\.current = true;/, 'the stop must not be resumed by the foreground-return net');
+  assert.match(counter, /getActiveAudioEl\(\)\?\.pause\(\)/, 'the stop must pause the active element');
+  assert.match(counter, /getIdleAudioEl\(\)\?\.pause\(\)/, 'the stop must pause the idle element');
   const playNext = src.slice(src.indexOf('const playNextTrack = useCallback'), src.indexOf('const playPreviousTrack = useCallback'));
   assert.ok(playNext.length > 1000, 'playNextTrack not found');
   assert.match(playNext, /consecutiveUnplayableRef\.current = 0/, 'the end of the album must clear the failure count');
