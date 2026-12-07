@@ -28,6 +28,7 @@ import { primaryPlaybackKey } from '@/lib/downloads/playback-key';
 import { PodcastChapter } from '@/lib/podcast-types';
 import { shouldShowAndroidBatteryHint, ANDROID_BATTERY_HINT_DISMISSED_KEY } from '@/lib/android-battery-hint';
 import { resolveAlbumRewindIndex } from '@/lib/album-rewind';
+import { afterUnplayableTrack, classifyPlaybackFailure } from '@/lib/playback-failure';
 import {
   PLAYBACK_STATE_KEY,
   PLAYBACK_POSITION_KEY,
@@ -355,6 +356,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   const albumsLoadedRef = useRef(false);
   const isRetryingRef = useRef(false);
   const skipAutoSkipRef = useRef(false); // Prevent auto-skip when failure is handled programmatically
+  // Error names of the attempts of the current playAlbum session, to tell a dead file from an
+  // autoplay block (lib/playback-failure.ts), and the dead tracks skipped in a row.
+  const playbackErrorsRef = useRef<{ session: number; names: string[] }>({ session: 0, names: [] });
+  const consecutiveUnplayableRef = useRef(0);
+  const skippingUnplayableRef = useRef(false); // the next playAlbum is our own skip, not a new start
   const playbackSessionRef = useRef(0); // Session ID to cancel stale playback attempts
   const autoSkipTimeoutRef = useRef<NodeJS.Timeout | null>(null); // Track pending auto-skip to cancel on manual skip
   const isAutoTransitioningRef = useRef(false); // Track when transitioning from ended track (for iOS)
@@ -2152,6 +2158,47 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
   };
 
+  // Record why one playback attempt of the current playAlbum session failed. Other sessions
+  // (shuffle, playTrack, a newer playAlbum) do not match and are ignored.
+  const recordPlaybackError = (sessionId: number | undefined, error: unknown) => {
+    if (sessionId === undefined || playbackErrorsRef.current.session !== sessionId) return;
+    const name = error instanceof DOMException || error instanceof Error ? error.name : 'Unknown';
+    playbackErrorsRef.current.names.push(name);
+  };
+
+  // A track whose file is gone (every attempt said NotSupportedError): go to the next track on
+  // purpose. Before this the player advanced only when a media `error` event happened to start
+  // handleError's 300 ms auto-skip; on the full-load path (isRetryingRef) and in a background tab
+  // (the code path of a locked phone) none did, so a dead playlist item stopped the music, and a
+  // tap on a dead track did nothing. lib/playback-failure.ts holds the rules and their tests.
+  const skipUnplayableTrack = (album: RSSAlbum, track: RSSAlbum['tracks'][number], sessionId: number, userTapped: boolean) => {
+    consecutiveUnplayableRef.current += 1;
+    const step = afterUnplayableTrack(consecutiveUnplayableRef.current, album.tracks?.length ?? 0);
+    console.warn(`⏭️ Unplayable track (${consecutiveUnplayableRef.current} in a row): ${track?.title}`);
+    if (step === 'stop') {
+      consecutiveUnplayableRef.current = 0;
+      setIsPlaying(false);
+      setIsLoading(false);
+      toast.error(
+        (album.tracks?.length ?? 0) <= 1 ? "This track can't be played right now." : "None of these tracks can be played right now.",
+        { duration: 4000 }
+      );
+      return;
+    }
+    if (userTapped) {
+      toast.info("This track can't be played right now. Playing the next one.", { duration: 3000 });
+    }
+    cancelPendingAutoSkip();
+    autoSkipTimeoutRef.current = setTimeout(() => {
+      autoSkipTimeoutRef.current = null;
+      if (playbackSessionRef.current !== sessionId || !playNextTrackRef.current) return;
+      skippingUnplayableRef.current = true;
+      // The transition path (ping-pong / seamless) is the one that works in the background.
+      isAutoTransitioningRef.current = true;
+      playNextTrackRef.current();
+    }, 300);
+  };
+
   // Helper function to attempt media playback with fallback URLs
   const attemptAudioPlayback = async (originalUrl: string, context = 'playback', sessionId?: number, mediaType?: string): Promise<boolean> => {
     console.log('🎵 Attempting audio playback:', { originalUrl, context, mediaType });
@@ -2284,6 +2331,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           return true;
         }
       } catch (attemptError) {
+        recordPlaybackError(sessionId, attemptError);
         const errorMessage = attemptError instanceof Error ? attemptError.message : String(attemptError);
         const errorName = attemptError instanceof DOMException ? attemptError.name : 'Unknown';
 
@@ -2400,6 +2448,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         }
         return true;
       } catch (error) {
+        recordPlaybackError(sessionId, error);
         // Safe stopgap: a backgrounded play() can reject with NotAllowedError.
         // Retry ONCE without another load() (a second load() only makes it worse).
         // This is a cheap safety layer, not the primary Android fix (ping-pong).
@@ -2617,6 +2666,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         console.log(`✅ Ping-pong transition succeeded (${isBlob ? 'blob' : isProxied ? 'proxy' : 'direct'}): ${track.title}`);
         return true;
       } catch (err) {
+        recordPlaybackError(sessionId, err);
         console.warn(`⚠️ Ping-pong attempt ${i + 1}/${sources.length} failed: ${err}`);
         // Try next source; on total failure, caller falls through to seamless/full.
       }
@@ -3602,6 +3652,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Increment session ID to cancel any stale playback attempts
     const sessionId = ++playbackSessionRef.current;
+    playbackErrorsRef.current = { session: sessionId, names: [] };
+    // Our own skip past a dead track keeps the count; anything else is a new start.
+    const isUnplayableSkip = skippingUnplayableRef.current;
+    skippingUnplayableRef.current = false;
+    if (!isUnplayableSkip) consecutiveUnplayableRef.current = 0;
     // Cancel any pending auto-skip from previous track failures
     cancelPendingAutoSkip();
     // Reset stall detection counters for new track
@@ -3671,6 +3726,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         if (pingPongSuccess) {
           isAutoTransitioningRef.current = false;
           if (playbackSessionRef.current !== sessionId) return false;
+          consecutiveUnplayableRef.current = 0;
           console.log('✅ Android ping-pong track transition successful');
           return true;
         }
@@ -3687,6 +3743,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           return false;
         }
         setIsLoading(false); // Clear loading on success
+        consecutiveUnplayableRef.current = 0;
         updateMediaSession(album, track);
         console.log('✅ Seamless track transition successful');
         return true;
@@ -3695,6 +3752,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // playShuffledTrack: .pause()/.removeAttribute('src')/.load() destroys the iOS session.
       // Track is loaded with the new src; foreground-return handler will call resume().
       if (document.visibilityState !== 'visible') {
+        // A dead file is not an autoplay block: waiting for the foreground would stop the
+        // music at every dead playlist item while the screen is locked. Skip it.
+        if (playbackSessionRef.current === sessionId && classifyPlaybackFailure(playbackErrorsRef.current.names) === 'unplayable') {
+          isAutoTransitioningRef.current = false;
+          skipUnplayableTrack(album, track, sessionId, false);
+          return false;
+        }
         console.log('📱 Background seamless failed — leaving track loaded for foreground resume');
         isAutoTransitioningRef.current = false;
         return false;
@@ -3719,12 +3783,20 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     setIsLoading(false);
 
     if (success) {
+      consecutiveUnplayableRef.current = 0;
       // Update media session for lockscreen display
       updateMediaSession(album, track);
 
       console.log('✅ Playback started successfully');
       return true;
     } else {
+      // A dead file (403/404/410 at the host): say so on a tap, and go to the next track.
+      // The phone toast below is for an autoplay block only; on a dead file it asked for a
+      // second tap that could never work.
+      if (classifyPlaybackFailure(playbackErrorsRef.current.names) === 'unplayable') {
+        skipUnplayableTrack(album, track, sessionId, !isTrackTransition && !isUnplayableSkip);
+        return false;
+      }
       // Only show retry message if it's a browser autoplay restriction
       const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
       if (isMobile) {
