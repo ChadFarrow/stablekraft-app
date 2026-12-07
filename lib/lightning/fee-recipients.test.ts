@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { applyFeeRule, isFeeRecipient, payableRecipients } from './fee-recipients';
 import { ValueSplitsService } from './value-splits';
+import { parseItemV4VFromXML, parseRSSFeed, parseV4VFromXML } from '../rss-parser-db';
 
 type Row = { name: string; type: string; address: string; split?: unknown; fee?: unknown };
 const artist: Row = { name: 'Artist', type: 'lnaddress', address: 'artist@example.com', split: 90 };
@@ -124,4 +125,64 @@ test('every parse path applies the one fee rule', () => {
     assert.ok(copies > 0, `${p}: the fee mapping moved; update this test`);
     assert.ok(rules >= copies, `${p}: ${copies} fee mappings, ${rules} applyFeeRule calls`);
   }
+});
+
+// --- through the real parsers (review of #334: the helper tests alone never drove a parse) -----
+
+const NS = 'xmlns:podcast="https://podcastindex.org/namespace/1.0"';
+const WAVLAKE_BLOCK = `<podcast:value type="lightning" method="keysend">
+      <podcast:valueRecipient name="Artist" type="lnaddress" address="artist@example.com" split="90"></podcast:valueRecipient>
+      <podcast:valueRecipient name="Wavlake" type="lnaddress" address="wavlake@wavlake.com" split="10" fee="true"></podcast:valueRecipient>
+    </podcast:value>`;
+const ON_TOP_BLOCK = `<podcast:value type="lightning" method="keysend">
+      <podcast:valueRecipient name="Artist" type="node" address="02aaaa" split="100"/>
+      <podcast:valueRecipient name="Podcastindex.org" type="lnaddress" address="podcastindex@getalby.com" split="1" fee="true"/>
+    </podcast:value>`;
+// The shape of a Wavlake naddr album (Splinters, 2026-12-07): one channel block, items with
+// none, plus a second item that carries its own block to reach the item-level parsers.
+const feedXml = (channelBlock: string, itemBlock: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" ${NS}>
+  <channel>
+    <title>Splinters</title>
+    <podcast:guid>164d8428-8ade-5317-b001-3aab2fbefd75</podcast:guid>
+    <podcast:medium>music</podcast:medium>
+    ${channelBlock}
+    <item>
+      <title>Track one</title>
+      <guid isPermaLink="false">item-1</guid>
+      <enclosure url="https://example.com/one.mp3" type="audio/mpeg" length="1"/>
+    </item>
+    <item>
+      <title>Track two</title>
+      <guid isPermaLink="false">item-2</guid>
+      <enclosure url="https://example.com/two.mp3" type="audio/mpeg" length="1"/>
+      ${itemBlock}
+    </item>
+  </channel>
+</rss>`;
+
+const rows = (recipients: any[] | undefined) => (recipients || []).map((r) => [r.address, Number(r.split), !!r.fee]);
+const PAID_90_10 = [['artist@example.com', 90, false], ['wavlake@wavlake.com', 10, false]];
+
+test('parseV4VFromXML pays the Wavlake fee row inside a block of 100, and not a fee on top', () => {
+  assert.deepEqual(rows(parseV4VFromXML(feedXml(WAVLAKE_BLOCK, '')).value?.recipients), PAID_90_10);
+  assert.deepEqual(rows(parseV4VFromXML(feedXml(ON_TOP_BLOCK, '')).value?.recipients), [['02aaaa', 100, false]]);
+});
+
+test('parseItemV4VFromXML does the same for an item block', () => {
+  assert.deepEqual(rows(parseItemV4VFromXML(feedXml('', WAVLAKE_BLOCK), 'Track two').value?.recipients), PAID_90_10);
+  assert.deepEqual(rows(parseItemV4VFromXML(feedXml('', ON_TOP_BLOCK), 'Track two').value?.recipients), [['02aaaa', 100, false]]);
+});
+
+test('parseRSSFeed stores the 90/10 split on the feed and on an item, and a fee on top stays out', async () => {
+  const url = 'https://feeds.example.com/v1/album/splinters';
+  const paid = await parseRSSFeed(url, feedXml(WAVLAKE_BLOCK, WAVLAKE_BLOCK));
+  assert.deepEqual(rows(paid.v4vValue?.recipients), PAID_90_10);
+  const two = paid.items.find((i: any) => i.title === 'Track two');
+  assert.deepEqual(rows(two?.v4vValue?.recipients), PAID_90_10);
+
+  const onTop = await parseRSSFeed(url, feedXml(ON_TOP_BLOCK, ON_TOP_BLOCK));
+  assert.deepEqual(rows(onTop.v4vValue?.recipients), [['02aaaa', 100, false]]);
+  const twoOnTop = onTop.items.find((i: any) => i.title === 'Track two');
+  assert.deepEqual(rows(twoOnTop?.v4vValue?.recipients), [['02aaaa', 100, false]]);
 });
