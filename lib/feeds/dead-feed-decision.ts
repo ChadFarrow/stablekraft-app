@@ -29,6 +29,7 @@
 
 import { isBlacklistedFeedUrl } from '../feed-exclusions';
 import { normalizeUrl } from '../url-utils';
+import { hostMatches } from '../host-match';
 
 export type DeadFeedSignal = 'pi-dead' | 'refresh-gone' | 'moved';
 
@@ -306,4 +307,30 @@ export function nextPageOffset(
 ): number | null {
   if (offset + pageSize >= totalBefore) return null;
   return offset + pageSize - hiddenThisPage;
+}
+
+/**
+ * Until this day (UTC), the sweep hides no Wavlake feed: a hide becomes `needsReview`.
+ * Chad, 2026-12-06: Wavlake is migrating (new naddr URLs, artists who may stop publishing
+ * RSS), so a Wavlake feed that is turned off is not taken down right away; it may come
+ * back. The date is the agent's proposal; Chad can move it.
+ */
+export const WAVLAKE_HIDE_HOLD_UNTIL = '2027-03-01';
+
+/**
+ * Turn a `hide` of a Wavlake feed into `needsReview` while the hold lasts. Runs before the
+ * audio probe, so a held feed costs no probe. Every other action, host and date passes
+ * through unchanged.
+ */
+export function applyWavlakeHold(d: DeadFeedAction, feedUrl: string, now: Date): DeadFeedAction {
+  if (d.action !== 'hide') return d;
+  if (now.getTime() >= Date.parse(`${WAVLAKE_HIDE_HOLD_UNTIL}T00:00:00Z`)) return d;
+  let onWavlake = false;
+  try {
+    onWavlake = hostMatches(new URL(feedUrl).hostname, ['wavlake.com']);
+  } catch {
+    onWavlake = false;
+  }
+  if (!onWavlake) return d;
+  return { action: 'needsReview', reason: `${d.reason}; Wavlake migration hold until ${WAVLAKE_HIDE_HOLD_UNTIL}` };
 }

@@ -32,6 +32,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   remoteItem's `feedGuid`. #251 put the first on the ladder and missed the second, whose exact `originalUrl` compare
   minted an empty copy of every album a publisher feed listed under a new host — again on every podping of that
   publisher (Strange Love, 2026-10-18, #283) → `feed-ingestion`.
+  **The URL ladder has a fourth rung, `wavlake-naddr`** (2026-12-06). Wavlake moved its album feeds to
+  `feeds.wavlake.com/v1/album/naddr1…`: a NIP-19 address whose identifier is the album UUID of the old
+  `wavlake.com/feed/music/<uuid>` URL that rows store. The new URL shows no UUID, so the uuid-in-URL rung misses it,
+  and the UUID is not the feed's `podcast:guid`, so `Feed.guid` cannot answer either. `wavlakeNaddrAlbumId`
+  (`lib/feeds/wavlake-naddr.ts`) decodes it; the rung matches a Wavlake `originalUrl` that contains it, and
+  `isBlacklistedFeedUrl`/`isPlaylistSourceFeedUrl` decode it too, so a blacklisted album stays out under its new
+  URL. Pinned by `lib/feeds/wavlake-naddr.test.ts`.
   **`v4vValue` has fourteen write paths, and a fee row is not always a fee on top** (2026-12-07). Four value parsers
   in `rss-parser-db.ts` dropped every `fee="true"` row ("Podcastindex.org fee injection"), and ten Podcast Index
   import copies stored them as they came. Wavlake's naddr feeds put the fee INSIDE the block (artist 90,
@@ -86,3 +93,9 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `medium` goes on the cross-app favorites list, where a guess is sticky and no other app will correct it. Use
   `type` for local behaviour, `medium` for anything published or shown as fact → `favorites-cross-app`,
   `feed-ingestion`.
+- **The weekly dead-feed sweep hides no Wavlake feed until `WAVLAKE_HIDE_HOLD_UNTIL` (2027-03-01)**
+  (`applyWavlakeHold`, `lib/feeds/dead-feed-decision.ts`). Chad, 2026-12-06: Wavlake is migrating, so a Wavlake
+  feed that is turned off is not taken down right away; it may come back. A hide becomes `needsReview` with the
+  reason "Wavlake migration hold until …", before the audio probe, so a held feed costs no probe. Once the nightly
+  Wavlake lane runs again (2026-12-06 fix), its 404s reach `lastError`, which is a sweep signal: without the hold,
+  those albums would start to go. Chad can move the date → `feed-curation`.

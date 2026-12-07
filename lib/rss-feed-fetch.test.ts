@@ -71,3 +71,23 @@ test('the feed fetch carries a timeout, so one silent host cannot hold a whole r
     globalThis.fetch = original;
   }
 });
+
+test('the parsed feed carries the URL it was served from and its own self link', async () => {
+  const moved = `https://${FEED_HOST}/v1/album/new`;
+  const withSelf = FEED.replace('<title>Album</title>', `<title>Album</title>\n<atom:link xmlns:atom="http://www.w3.org/2005/Atom" href="${moved}" rel="self" type="application/rss+xml"/>`);
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    calls.push(String(input));
+    return String(input).endsWith('/old')
+      ? new Response(null, { status: 302, headers: { location: moved } })
+      : new Response(withSelf, { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+  }) as typeof fetch;
+  try {
+    const feed = await parseRSSFeedWithSegments(`https://${FEED_HOST}/old`);
+    assert.equal(feed.finalUrl, moved);
+    assert.equal(feed.selfUrl, moved);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

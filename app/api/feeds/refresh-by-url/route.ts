@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseRSSFeedWithSegments, calculateTrackOrder, detectTrackMediaType, applyParsedItemFields } from '@/lib/rss-parser-db';
+import { parseRSSFeedWithSegments, calculateTrackOrder, detectTrackMediaType, applyParsedItemFields, staleValueResetFor } from '@/lib/rss-parser-db';
 import { fetchFeed } from '@/lib/feed-fetch';
 import { resolvePodcastIndexUrl } from '@/lib/podcast-index-api';
 import { normalizeUrl } from '@/lib/url-utils';
@@ -600,7 +600,7 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
     // Get existing tracks to update their order (and their stored image URLs)
     const existingTracks = await prisma.track.findMany({
       where: { feedId: feed.id },
-      select: { id: true, guid: true, title: true, audioUrl: true, image: true }
+      select: { id: true, guid: true, title: true, audioUrl: true, image: true, v4vValue: true }
     });
 
     // An artist can replace an image at the SAME URL and podping from anywhere.
@@ -724,7 +724,17 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
         };
 
         // Apply chapters and VTS fields
-        applyParsedItemFields(updateData, matchedItem);
+        // A Wavlake feed that moved its split from each item to the channel: the track's old
+        // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
+        // resolvedUrl: the URL fetched here, the row's stored one (refreshFetchUrl, #331).
+        applyParsedItemFields(updateData, matchedItem, {
+          resetStaleValue: staleValueResetFor(
+            parsedFeed,
+            resolvedUrl,
+            track.v4vValue,
+            `${feed.id}/${track.guid || track.id}`
+          ),
+        });
 
         if (matchedItem.v4vRecipient) {
           v4vUpdatedCount++;

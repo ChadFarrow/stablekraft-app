@@ -210,6 +210,7 @@ test('fetchFeed follows public redirects (plain http allowed) and returns the fe
   assert.equal(res.status, 200);
   assert.equal(await res.text(), rss);
   assert.equal(calls.length, 3);
+  assert.equal(res.finalUrl, 'https://www.pub.example/rss', 'the caller learns where the feed lives now');
 });
 
 test('fetchFeed keeps a non-2xx status for the caller (the HTTP 404 text dead-feed checks read)', async () => {

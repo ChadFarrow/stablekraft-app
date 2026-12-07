@@ -9,6 +9,7 @@ import { safeFetch, readCappedText, MAX_FEED_BYTES, type FetchLike } from '@/lib
 import {
   applyAudioCheck,
   audioVerdict,
+  applyWavlakeHold,
   deadFeedSweepWhere,
   decideDeadFeed,
   isHostMove,
@@ -342,6 +343,8 @@ export async function POST(request: NextRequest) {
         }
       }
       let d = decided;
+      // Wavlake is migrating: hold its hides for review until WAVLAKE_HIDE_HOLD_UNTIL (no audio probe).
+      d = applyWavlakeHold(d, feed.originalUrl, new Date());
       // The feed is gone; its music may not be. Never hide an album that still plays.
       if (d.action === 'hide') d = applyAudioCheck(d, await checkTrackAudio(feed.id));
       const reason =

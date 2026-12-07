@@ -1,5 +1,8 @@
 import Parser from 'rss-parser';
-import { findItemBlockByTitle } from './feeds/item-block';
+import { Prisma } from '@prisma/client';
+import { channelDeclaresValue, findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
+import { hostMatches } from './host-match';
+import { parseAtomSelfLink } from './feeds/moved-feed-url';
 import { payableRecipients } from './lightning/fee-recipients';
 import { XMLParser } from 'fast-xml-parser';
 import { validateDuration } from './duration-validation';
@@ -107,6 +110,15 @@ export interface ParsedFeed {
   podcastCategories?: string[];
   explicit: boolean;
   podcastGuid?: string;
+  /** The URL the feed was served from after redirects (parseRSSFeedWithSegments only). */
+  finalUrl?: string;
+  /** The channel's own `<atom:link rel="self">` (parseRSSFeedWithSegments only). */
+  selfUrl?: string;
+  /**
+   * The channel itself carries a `<podcast:value>` (parseRSSFeedWithSegments only). Not the
+   * same as `v4vValue` being set: that comes from the first value tag anywhere, an item's too.
+   */
+  channelDeclaresValue?: boolean;
   medium?: string;
   /**
    * The channel's `<podcast:block>` keeps StableKraft from showing this feed
@@ -153,6 +165,11 @@ export interface AlternateEnclosure {
 
 export interface ParsedItem {
   guid?: string;
+  /**
+   * False only when the raw XML proves this item (found by guid) has no `<podcast:value>`
+   * of its own — see `itemDeclaresValue` in lib/feeds/item-block.ts. Undefined = not proven.
+   */
+  declaresValue?: boolean;
   title: string;
   subtitle?: string;
   description?: string;
@@ -270,10 +287,85 @@ export async function fetchChapters(
  * Apply v4v, chapter, and VTS fields from a parsed RSS item to a Prisma update object.
  * Shared by single-feed and bulk reparse routes.
  */
-export function applyParsedItemFields(updateData: any, matchedItem: ParsedItem | null): void {
+export interface StaleValueReset {
+  /**
+   * The URL the parsed XML was fetched from (not merely the row's URL: refresh-by-url fetches
+   * the caller's). The reset applies only to content from a wavlake.com host, for now.
+   */
+  feedUrl: string;
+  /** Where the fetch ended after redirects; when set, it must be on Wavlake too. */
+  finalUrl?: string;
+  /** The parsed channel carries a split, so the album's split pays once the track's goes. */
+  channelHasValue: boolean;
+  /** The track's `v4vValue` as stored now. */
+  storedValue: unknown;
+  /** For the log line: which track. */
+  label?: string;
+}
+
+/** A stored `v4vValue` that carries remote-item data (a playlist or VTS track) is never reset. */
+function carriesRemoteItem(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return v.itemGuid != null || v.feedGuid != null || v.remoteStartTime != null;
+}
+
+/**
+ * True when a reparse should clear the track's stored split: the item PROVABLY declares no
+ * `<podcast:value>` (`declaresValue === false`, found by guid), the channel declares one, the
+ * feed is on Wavlake, and the stored value is a plain split. Wavlake's naddr feeds (2026-12)
+ * moved the split from each item to the channel; without this the old item split (Wavlake's
+ * keysend node) stayed on every track and every boost path, which prefers a track's split
+ * to its album's, kept paying it.
+ */
+function shouldResetStaleValue(matchedItem: ParsedItem, reset: StaleValueReset | undefined): boolean {
+  if (!reset || matchedItem.declaresValue !== false || matchedItem.v4vValue) return false;
+  if (!reset.channelHasValue || reset.storedValue == null || carriesRemoteItem(reset.storedValue)) return false;
+  const onWavlake = (u: string) => {
+    try {
+      return hostMatches(new URL(u).hostname, ['wavlake.com']);
+    } catch {
+      return false;
+    }
+  };
+  // The XML must come from Wavlake: the URL asked AND, after redirects, the URL that answered.
+  return onWavlake(reset.feedUrl) && (reset.finalUrl === undefined || onWavlake(reset.finalUrl));
+}
+
+/**
+ * The stale-split reset for one track, built from the parsed feed. The three reparse paths
+ * call this, so the channel check (`channelDeclaresValue`, never `v4vValue`) and the final
+ * URL cannot drift apart between them. `fetchedUrl` is the URL this request fetched.
+ */
+export function staleValueResetFor(
+  parsedFeed: Pick<ParsedFeed, 'v4vValue' | 'channelDeclaresValue' | 'finalUrl'>,
+  fetchedUrl: string,
+  storedValue: unknown,
+  label?: string
+): StaleValueReset {
+  return {
+    feedUrl: fetchedUrl,
+    finalUrl: parsedFeed.finalUrl,
+    channelHasValue: parsedFeed.channelDeclaresValue === true && Boolean(parsedFeed.v4vValue?.recipients?.length),
+    storedValue,
+    label,
+  };
+}
+
+export function applyParsedItemFields(
+  updateData: any,
+  matchedItem: ParsedItem | null,
+  opts: { resetStaleValue?: StaleValueReset } = {}
+): void {
   if (!matchedItem) return;
   if (matchedItem.v4vRecipient) updateData.v4vRecipient = matchedItem.v4vRecipient;
   if (matchedItem.v4vValue) updateData.v4vValue = matchedItem.v4vValue;
+  if (shouldResetStaleValue(matchedItem, opts.resetStaleValue)) {
+    // Prisma.DbNull, never a bare null: Prisma rejects null for a Json? column at run time.
+    updateData.v4vValue = Prisma.DbNull;
+    updateData.v4vRecipient = null;
+    console.warn(`[value-reset] ${opts.resetStaleValue!.label || matchedItem.guid || matchedItem.title}: item has no split, album split applies`);
+  }
   if (matchedItem.chaptersUrl) updateData.chaptersUrl = matchedItem.chaptersUrl;
   if (matchedItem.chapters) updateData.chapters = matchedItem.chapters;
   if (matchedItem.valueTimeSplits) updateData.valueTimeSplits = matchedItem.valueTimeSplits;
@@ -1218,12 +1310,16 @@ function parseKeywords(keywords: string | undefined): string[] {
  */
 export { FEED_FETCH_TIMEOUT_MS };
 
-async function fetchFeedXml(feedUrl: string): Promise<string> {
+async function fetchFeedXmlWithUrl(feedUrl: string): Promise<{ xml: string; finalUrl: string }> {
   const response = await fetchFeed(feedUrl, { timeoutMs: FEED_FETCH_TIMEOUT_MS });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
   }
-  return response.text();
+  return { xml: await response.text(), finalUrl: response.finalUrl };
+}
+
+async function fetchFeedXml(feedUrl: string): Promise<string> {
+  return (await fetchFeedXmlWithUrl(feedUrl)).xml;
 }
 
 export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promise<ParsedFeed> {
@@ -1374,6 +1470,7 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
         // Parse V4V (Value for Value) information if present
         // First try to parse from the raw XML for this specific item
         const itemV4vData = parseItemV4VFromXML(xmlText, item.title || '');
+        parsedItem.declaresValue = itemDeclaresValue(xmlText, item.guid);
 
         if (itemV4vData.valueTimeSplits.length > 0) {
           parsedItem.valueTimeSplits = itemV4vData.valueTimeSplits;
@@ -1747,14 +1844,19 @@ export async function parseRSSFeedWithSegments(feedUrl: string): Promise<ParsedF
   // One fetch for both passes: each used to fetch the feed itself, which doubled the
   // requests a nightly reparse sends to a host that rate-limits (Wavlake).
   let xmlText: string;
+  let finalUrl: string;
   try {
-    xmlText = await fetchFeedXml(feedUrl);
+    ({ xml: xmlText, finalUrl } = await fetchFeedXmlWithUrl(feedUrl));
   } catch (error) {
     throw new Error(`Failed to parse RSS feed: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 
   // First try regular RSS parsing
   const feed = await parseRSSFeed(feedUrl, xmlText);
+  // Where the feed lives now, by the redirects and by its own word (lib/feeds/moved-feed-url.ts).
+  feed.finalUrl = finalUrl;
+  feed.selfUrl = parseAtomSelfLink(xmlText) || undefined;
+  feed.channelDeclaresValue = channelDeclaresValue(xmlText);
 
   // Then try to extract any music segments
   const segments = await parseMusicSegments(feedUrl, xmlText);

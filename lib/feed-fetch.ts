@@ -157,7 +157,10 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
  * Fetch a feed URL through the guard. See the module comment.
  * Throws FeedFetchError when the URL, a redirect, a DNS answer or the size is refused.
  */
-export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promise<Response> {
+/** A feed response, plus the URL it was served from after any redirects (the input when none). */
+export type FeedResponse = Response & { finalUrl: string };
+
+export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promise<FeedResponse> {
   const {
     timeoutMs = FEED_FETCH_TIMEOUT_MS,
     maxBytes = MAX_FEED_BYTES,
@@ -178,6 +181,7 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
     });
 
   let response: Response;
+  let finalUrl = url;
   if (loopbackEscapeAllowed(url, env)) {
     try {
       // The loopback escape skips safeFetch, so it adds the User-Agent itself.
@@ -211,6 +215,7 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
       throw new FeedFetchError(why);
     }
     response = got.response;
+    finalUrl = got.finalUrl.toString();
   }
 
   if (declaredLengthExceeds(response, maxBytes)) {
@@ -221,9 +226,12 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
 
   const body =
     response.body && !NULL_BODY_STATUSES.has(response.status) ? capBody(response.body, maxBytes, url) : null;
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return Object.assign(
+    new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+    { finalUrl }
+  );
 }
