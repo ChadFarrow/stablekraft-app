@@ -43,10 +43,31 @@ test('a fee on top of 100 is still not paid (today\'s behaviour: the 1% Podcast 
   assert.deepEqual(paid.map((r) => r.address), ['artist@example.com']);
 });
 
-test('Podcast Index adds its own 1% to the Wavlake block: 101, so the fee rows are not paid', () => {
-  // What podcasts/byguid answered for a migrated Wavlake album on 2026-12-07. No subset math:
-  // this case stays as before and is on Chad's note.
+test('Podcast Index adds its own 1% to the Wavlake block (101): Wavlake is paid, Podcast Index is not', () => {
+  // What podcasts/byguid answered for a migrated Wavlake album on 2026-12-07. Chad, 2026-12-07:
+  // the Podcast Index 1% is not paid; go with what the feed says, and the feed's block is 90 + 10.
   const paid = payableRecipients([artist, wavlakeFee, piFee]);
+  assert.deepEqual(paid.map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 90, undefined],
+    ['wavlake@wavlake.com', 10, false],
+  ]);
+  const stored = applyFeeRule([artist, wavlakeFee, piFee]);
+  assert.deepEqual(stored.map((r) => [r.address, r.fee]), [
+    ['artist@example.com', undefined],
+    ['wavlake@wavlake.com', false],
+    ['podcastindex@getalby.com', true],
+  ]);
+});
+
+test('only Podcast Index\'s own address is set aside: another 1% fee row on top of the same block is not', () => {
+  const otherFee: Row = { name: 'Podcastindex.org', type: 'lnaddress', address: 'someone@example.com', split: 1, fee: true };
+  const paid = payableRecipients([artist, wavlakeFee, otherFee]);
+  assert.deepEqual(paid.map((r) => r.address), ['artist@example.com']);
+});
+
+test('a host fee on top of 100 next to the Podcast Index 1% is still not paid (blubrry 3, one stored track)', () => {
+  const blubrry: Row = { name: 'blubrry', type: 'lnaddress', address: 'blubrry@getalby.com', split: 3, fee: true };
+  const paid = payableRecipients([{ ...artist, split: 100 }, blubrry, piFee]);
   assert.deepEqual(paid.map((r) => r.address), ['artist@example.com']);
 });
 

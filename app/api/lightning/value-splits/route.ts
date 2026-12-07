@@ -2,30 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createErrorLogger } from '@/lib/error-utils';
 import { prisma } from '@/lib/prisma';
 import { podcastIndexAPI } from '@/lib/podcast-index-api';
+import { detectRecipientType, valueSplitRecipients } from '@/lib/lightning/value-split-recipients';
 
 const logger = createErrorLogger('ValueSplitsAPI');
-
-/** Detect recipient type from address format rather than trusting stored metadata */
-function detectRecipientType(address: string): 'node' | 'lnaddress' {
-  if (address.includes('@')) return 'lnaddress';
-  if (/^[0-9a-fA-F]{66}$/.test(address)) return 'node';
-  return 'node';
-}
-
-/** Map raw V4V recipients to a normalized response format */
-function mapRecipients(recipients: any[], fallbackName: string) {
-  return recipients.map((r: any) => ({
-    name: r.name || fallbackName,
-    type: detectRecipientType(r.address || ''),
-    address: r.address || '',
-    split: parseInt(r.split) || 100,
-    fee: false,
-    // Routing TLV — the receiving node needs this to know which account to credit, and it is
-    // what identifies a Fountain recipient published as a plain node entry.
-    customKey: r.customKey ?? undefined,
-    customValue: r.customValue ?? undefined
-  }));
-}
 
 function successResponse(recipients: any[], artistName: string) {
   return NextResponse.json({
@@ -99,9 +78,10 @@ export async function GET(request: NextRequest) {
             const trackV4V = typeof matchingTrack.v4vValue === 'string'
               ? JSON.parse(matchingTrack.v4vValue)
               : matchingTrack.v4vValue;
-            if (trackV4V.recipients?.length > 0) {
-              const fallbackName = matchingFeed?.artist || 'Unknown';
-              const recipients = mapRecipients(trackV4V.recipients, fallbackName);
+            // Only the rows the fee rule pays (no Podcast Index 1% on top); none left: next source.
+            const fallbackName = matchingFeed?.artist || 'Unknown';
+            const recipients = valueSplitRecipients(trackV4V.recipients, fallbackName);
+            if (recipients.length > 0) {
               logger.info('Found track-specific value splits', { itemGuid, recipientsCount: recipients.length });
               return successResponse(recipients, matchingTrack?.artist || fallbackName);
             }
@@ -138,9 +118,9 @@ export async function GET(request: NextRequest) {
         const feedV4V = typeof matchingFeed.v4vValue === 'string'
           ? JSON.parse(matchingFeed.v4vValue)
           : matchingFeed.v4vValue;
-        if (feedV4V.recipients?.length > 0) {
-          const fallbackName = matchingFeed.artist || 'Unknown';
-          const recipients = mapRecipients(feedV4V.recipients, fallbackName);
+        const fallbackName = matchingFeed.artist || 'Unknown';
+        const recipients = valueSplitRecipients(feedV4V.recipients, fallbackName);
+        if (recipients.length > 0) {
           logger.info('Found feed-level value splits', { feedGuid: matchingFeed.id, recipientsCount: recipients.length });
           return successResponse(recipients, matchingTrack?.artist || fallbackName);
         }
@@ -167,11 +147,12 @@ export async function GET(request: NextRequest) {
     if (feedGuid && itemGuid) {
       try {
         const episode = await podcastIndexAPI.getEpisodeByGuid(feedGuid, itemGuid);
-        if (episode && episode.value?.destinations?.length > 0) {
-          const fallbackName = episode.feedTitle || 'Unknown';
-          const recipients = mapRecipients(episode.value.destinations, fallbackName);
+        const fallbackName = episode?.feedTitle || 'Unknown';
+        // Podcast Index adds its own 1% row here; the fee rule sets it aside (Chad, 2026-12-07).
+        const recipients = valueSplitRecipients(episode?.value?.destinations, fallbackName);
+        if (recipients.length > 0) {
           logger.info('Found value splits via Podcast Index API', { feedGuid, itemGuid, recipientsCount: recipients.length });
-          return successResponse(recipients, episode.feedTitle || fallbackName);
+          return successResponse(recipients, episode?.feedTitle || fallbackName);
         }
       } catch (piError) {
         logger.warn('Podcast Index API fallback failed', { feedGuid, itemGuid, error: (piError as Error).message });

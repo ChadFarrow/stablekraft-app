@@ -45,8 +45,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `wavlake@wavlake.com` 10 fee="true", sum 100), so the artist got 100% and Wavlake nothing. Chad's rule: a block
   that adds up to 100 pays its fee row as a normal split; any other fee row stays unpaid. All fourteen paths go
   through `lib/lightning/fee-recipients.ts` (`payableRecipients` where fee rows were dropped, `applyFeeRule` where
-  they were stored), and `fee-recipients.test.ts` fails on a path that does its own fee filter. Podcast Index adds
-  its own 1% to the Wavlake block (sum 101), so the rule fires on the RSS parse, not on the PI import. Known gap: the
+  they were stored), and `fee-recipients.test.ts` fails on a path that does its own fee filter. Podcast Index's API
+  adds its own 1% row (`podcastindex@getalby.com`, fee="true") to every block it serves, so Wavlake's 90 + 10 comes
+  back as 101. Chad, 2026-12-07: the Podcast Index 1% is not paid; go with what the feed says. So the rule sets that
+  row aside when the other rows add up to exactly 100 ("99 + Podcast Index 1" stays a block of 100 and is paid).
+  **A reader can undo the rule:** `/api/lightning/value-splits` (VTS segments, remote items) set `fee: false` on every
+  row it read, so a VTS boost paid the 1% that 194 stored tracks carry on top of 100 while album and track boosts
+  dropped it. It now answers `valueSplitRecipients` (`lib/lightning/value-split-recipients.ts`), the rows of the rule;
+  `value-split-recipients.test.ts` fails on a route that maps rows itself. The 2-sat StableKraft fee is a separate
+  payment from `BoostButton` and is not a row of any block. Known gap: the
   manual `scripts/` (`backfill-v4v-data.ts`, `refresh-all-feed-v4v.ts`, `reimport-stay-awhile.ts` copy
   `fee: r.fee || false`; `refresh-all-feed-v4v-podcastindex.ts` filters fee rows itself) do not use the rule, and
   `tsconfig.json` leaves `scripts/` out of the typecheck → `lightning-boost`.
