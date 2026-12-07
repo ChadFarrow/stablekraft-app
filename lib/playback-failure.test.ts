@@ -38,6 +38,12 @@ test('after a dead track the player skips, until every track of the list has fai
   assert.equal(afterUnplayableTrack(11, 10), 'stop');
 });
 
+test('with repeat-one on, a dead track stops at once: the repeat would only retry the same file', () => {
+  // Before: a 300-track playlist with repeat-one retried the same dead URL 300 times.
+  assert.equal(afterUnplayableTrack(1, 300, true), 'stop');
+  assert.equal(afterUnplayableTrack(1, 300, false), 'skip');
+});
+
 test('a one-track list has nothing to skip to', () => {
   assert.equal(afterUnplayableTrack(1, 1), 'stop');
   assert.equal(afterUnplayableTrack(1, 0), 'stop');
@@ -64,7 +70,36 @@ test('AudioContext skips an unplayable track on purpose, and keeps the phone toa
   for (const fn of ['const attemptAudioPlayback', 'const attemptSeamlessPlayback', 'const attemptPingPongPlayback']) {
     const start = src.indexOf(fn);
     assert.ok(start > 0, `${fn} not found`);
-    const body = src.slice(start, start + 9000);
+    const end = src.indexOf('\n  const ', start + 1);
+    const body = src.slice(start, end > start ? end : undefined);
     assert.match(body, /recordPlaybackError\(/, `${fn} does not record its error names`);
   }
+});
+
+// Review of #333, round 1: the skip flag stayed set when playNextTrack did not reach playAlbum
+// (a dead LAST track with repeat off, the offline gate), so the next tap kept a stale count and
+// showed no toast; and the older error-event skip in handleError reset the count, so an all-dead
+// list could still loop in the foreground.
+test('every failed-track skip counts toward the same stop, and the skip flag never outlives its skip', () => {
+  const src = readFileSync(new URL('../contexts/AudioContext.tsx', import.meta.url), 'utf8');
+  assert.match(
+    src,
+    /\.finally\(\(\) => \{\s*skippingUnplayableRef\.current = false;/,
+    'the skip flag must be cleared when the skip\'s playNextTrack ends'
+  );
+  const handleError = src.slice(src.indexOf('const handleError = (event: Event)'), src.indexOf('// iOS-specific: Handle stalled event'));
+  assert.ok(handleError.length > 500, 'handleError not found');
+  assert.match(handleError, /countFailedTrack\(/, 'the error-event skip does not count toward the stop');
+  const skip = src.slice(src.indexOf('const skipUnplayableTrack'), src.indexOf('const attemptAudioPlayback'));
+  assert.match(skip, /playbackSessionRef\.current !== sessionId\) return/, 'a stale playAlbum must not count or cancel the new session\'s skip');
+  // The stop ends the play session, like cueTrackPaused: else the other skip (a pending
+  // handleError timer, or playAlbum's own failure exit) counts the same track again and the
+  // stop toasts twice (seen in the browser with repeat-one, 2026-12-07).
+  const counter = src.slice(src.indexOf('const countFailedTrack'), src.indexOf('const skipToNextAfterFailure'));
+  assert.ok(counter.length > 200, 'countFailedTrack not found');
+  assert.match(counter, /\+\+playbackSessionRef\.current;/, 'the stop must end the play session');
+  assert.match(counter, /cancelPendingAutoSkip\(\)/, 'the stop must cancel a pending skip');
+  const playNext = src.slice(src.indexOf('const playNextTrack = useCallback'), src.indexOf('const playPreviousTrack = useCallback'));
+  assert.ok(playNext.length > 1000, 'playNextTrack not found');
+  assert.match(playNext, /consecutiveUnplayableRef\.current = 0/, 'the end of the album must clear the failure count');
 });

@@ -2172,19 +2172,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // (the code path of a locked phone) none did, so a dead playlist item stopped the music, and a
   // tap on a dead track did nothing. lib/playback-failure.ts holds the rules and their tests.
   const skipUnplayableTrack = (album: RSSAlbum, track: RSSAlbum['tracks'][number], sessionId: number, userTapped: boolean) => {
-    consecutiveUnplayableRef.current += 1;
-    const step = afterUnplayableTrack(consecutiveUnplayableRef.current, album.tracks?.length ?? 0);
-    console.warn(`⏭️ Unplayable track (${consecutiveUnplayableRef.current} in a row): ${track?.title}`);
-    if (step === 'stop') {
-      consecutiveUnplayableRef.current = 0;
-      setIsPlaying(false);
-      setIsLoading(false);
-      toast.error(
-        (album.tracks?.length ?? 0) <= 1 ? "This track can't be played right now." : "None of these tracks can be played right now.",
-        { duration: 4000 }
-      );
-      return;
-    }
+    // A playAlbum that a newer one replaced must not count, toast, or cancel the newer one's skip.
+    if (playbackSessionRef.current !== sessionId) return;
+    if (countFailedTrack(album.tracks?.length ?? 0, track?.title) === 'stop') return;
     if (userTapped) {
       toast.info("This track can't be played right now. Playing the next one.", { duration: 3000 });
     }
@@ -2192,11 +2182,45 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     autoSkipTimeoutRef.current = setTimeout(() => {
       autoSkipTimeoutRef.current = null;
       if (playbackSessionRef.current !== sessionId || !playNextTrackRef.current) return;
-      skippingUnplayableRef.current = true;
       // The transition path (ping-pong / seamless) is the one that works in the background.
       isAutoTransitioningRef.current = true;
-      playNextTrackRef.current();
+      skipToNextAfterFailure();
     }, 300);
+  };
+
+  // One failed track toward "every track of the list failed in a row" (lib/playback-failure.ts).
+  // Both skips use it: the player's own skip above, and handleError's skip on a media `error`
+  // event, which otherwise reset the count and let an all-dead list loop in the foreground.
+  // On 'stop' the player has stopped and said so.
+  const countFailedTrack = (trackCount: number, title?: string): 'skip' | 'stop' => {
+    consecutiveUnplayableRef.current += 1;
+    const repeatOne = repeatMode === 'one';
+    const step = afterUnplayableTrack(consecutiveUnplayableRef.current, trackCount, repeatOne);
+    console.warn(`⏭️ Unplayable track (${consecutiveUnplayableRef.current} in a row): ${title}`);
+    if (step === 'skip') return 'skip';
+    consecutiveUnplayableRef.current = 0;
+    // End the play session, as cueTrackPaused does: the other skip (a pending handleError timer,
+    // or playAlbum's own failure exit) then sees a newer session and does not count this track
+    // a second time, and a late attempt cannot start the audio we just said cannot play.
+    ++playbackSessionRef.current;
+    cancelPendingAutoSkip();
+    setIsPlaying(false);
+    setIsLoading(false);
+    toast.error(
+      trackCount <= 1 || repeatOne ? "This track can't be played right now." : "None of these tracks can be played right now.",
+      { duration: 4000 }
+    );
+    return 'stop';
+  };
+
+  // playNextTrack after a failed track. The flag tells the playAlbum it reaches that this is a
+  // skip, not a new start, so it keeps the count. It is cleared when playNextTrack ends, because
+  // playNextTrack does not always reach playAlbum (the end of the album, the offline gate).
+  const skipToNextAfterFailure = () => {
+    skippingUnplayableRef.current = true;
+    Promise.resolve(playNextTrackRef.current?.()).finally(() => {
+      skippingUnplayableRef.current = false;
+    });
   };
 
   // Helper function to attempt media playback with fallback URLs
@@ -3189,7 +3213,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           autoSkipTimeoutRef.current = null;
           // Only auto-skip if no new session started (i.e., user hasn't manually skipped)
           if (playbackSessionRef.current === currentSession && playNextTrackRef.current) {
-            playNextTrackRef.current();
+            // Shuffle has its own skip and keeps its old behaviour.
+            if (isShuffleMode) {
+              playNextTrackRef.current();
+            } else if (countFailedTrack(currentPlayingAlbum?.tracks?.length ?? 0, currentPlayingAlbum?.tracks?.[currentTrackIndex]?.title) === 'skip') {
+              skipToNextAfterFailure();
+            }
           } else {
             console.log(`⏭️ Skipping auto-skip: session changed from ${currentSession} to ${playbackSessionRef.current}`);
           }
@@ -4525,6 +4554,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           // the same defect as the album case below.
           console.log('⏹️ Shuffle: End of playlist reached, stopping playback');
           albumCompleteRef.current = true;
+          consecutiveUnplayableRef.current = 0;
           isAutoTransitioningRef.current = false;
           trackEndProcessedRef.current = false;
           userInitiatedPauseRef.current = true;
@@ -4607,6 +4637,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
         // Refs first — all of these must land before the await below.
         albumCompleteRef.current = true;
+        consecutiveUnplayableRef.current = 0; // a dead last track ends here, not in playAlbum
         // handleEnded set this true; only playAlbum ever clears it, so without this
         // the next user-initiated play is forced down the seamless/ping-pong path,
         // which assumes the current element is still playing.
@@ -4812,6 +4843,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Stop any current playback
     stop();
     albumCompleteRef.current = false; // after stop(), which sets it — playback is restarting
+    consecutiveUnplayableRef.current = 0;
     
     // Set user interaction flag
     setHasUserInteracted(true);

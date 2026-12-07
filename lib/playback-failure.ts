@@ -30,10 +30,11 @@ export function classifyPlaybackFailure(errorNames: readonly string[]): Playback
 
 /**
  * After an unplayable track: skip to the next one, or stop because every track of the list has
- * now failed in a row (`consecutiveFailures` counts this one). The stop keeps repeat-all,
- * repeat-one and the end-of-album wrap from retrying a dead list forever.
+ * now failed in a row (`consecutiveFailures` counts this one). The stop keeps repeat-all and the
+ * end-of-album wrap from retrying a dead list forever. With repeat-one on, "the next track" is the
+ * same dead file again, so it stops at once.
  */
-export function afterUnplayableTrack(consecutiveFailures: number, trackCount: number): 'skip' | 'stop' {
-  if (trackCount <= 1) return 'stop';
+export function afterUnplayableTrack(consecutiveFailures: number, trackCount: number, repeatOne = false): 'skip' | 'stop' {
+  if (repeatOne || trackCount <= 1) return 'stop';
   return consecutiveFailures >= trackCount ? 'stop' : 'skip';
 }
