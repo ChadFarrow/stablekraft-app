@@ -1,4 +1,5 @@
 import { buildFeedUrlLooseVariants } from './url-utils';
+import { wavlakeNaddrAlbumId } from './feeds/wavlake-naddr';
 
 // Feed IDs that should never be imported or displayed
 export const BLACKLISTED_FEED_IDS = [
@@ -98,7 +99,17 @@ const comparableBlacklistedUrls = comparableUrlSet(BLACKLISTED_FEED_URLS);
 const comparablePlaylistSourceUrls = comparableUrlSet(PLAYLIST_SOURCE_FEED_URLS);
 
 function matchesComparableUrl(url: string, comparable: Set<string>): boolean {
-  return buildFeedUrlLooseVariants(url).some(variant => comparable.has(variant.toLowerCase()));
+  if (buildFeedUrlLooseVariants(url).some(variant => comparable.has(variant.toLowerCase()))) return true;
+  // A Wavlake naddr URL (feeds.wavlake.com/v1/album/naddr1…) names its album by the same
+  // UUID as the old wavlake.com/feed/music/<uuid> form, which is what these lists store.
+  // Without this, a blacklisted album would pass under its new URL — the ladder's naddr
+  // rung (lib/feed-lookup.ts) finds it, and the two must agree.
+  const albumId = wavlakeNaddrAlbumId(url);
+  if (!albumId) return false;
+  for (const entry of comparable) {
+    if (entry.includes(albumId) && entry.includes('wavlake.com')) return true;
+  }
+  return false;
 }
 
 export function isBlacklistedFeedId(id: string): boolean {

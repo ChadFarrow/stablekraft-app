@@ -32,6 +32,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   remoteItem's `feedGuid`. #251 put the first on the ladder and missed the second, whose exact `originalUrl` compare
   minted an empty copy of every album a publisher feed listed under a new host — again on every podping of that
   publisher (Strange Love, 2026-10-18, #283) → `feed-ingestion`.
+  **The URL ladder has a fourth rung, `wavlake-naddr`** (2026-12-06). Wavlake moved its album feeds to
+  `feeds.wavlake.com/v1/album/naddr1…`: a NIP-19 address whose identifier is the album UUID of the old
+  `wavlake.com/feed/music/<uuid>` URL that rows store. The new URL shows no UUID, so the uuid-in-URL rung misses it,
+  and the UUID is not the feed's `podcast:guid`, so `Feed.guid` cannot answer either. `wavlakeNaddrAlbumId`
+  (`lib/feeds/wavlake-naddr.ts`) decodes it; the rung matches a Wavlake `originalUrl` that contains it, and
+  `isBlacklistedFeedUrl`/`isPlaylistSourceFeedUrl` decode it too, so a blacklisted album stays out under its new
+  URL. Pinned by `lib/feeds/wavlake-naddr.test.ts`.
 - **A feed's own `<podcast:block>` hides it through `Feed.blocked`, a column of its own — never `markedDead`.**
   `markedDead` is Chad's manual hide; a feed that drops its block must come back without undoing a hide he set
   by hand, and one column cannot remember both. The rule (`isBlockedFor`, `lib/feeds/podcast-block.ts`) is the

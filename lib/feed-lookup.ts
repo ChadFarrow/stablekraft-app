@@ -5,6 +5,7 @@ import {
   buildFeedUrlVariants,
   extractUuidFromUrl,
 } from '@/lib/url-utils';
+import { wavlakeNaddrAlbumId } from '@/lib/feeds/wavlake-naddr';
 
 /**
  * Single source of truth for "which Feed row does this URL mean?".
@@ -16,7 +17,7 @@ import {
  * silent-skip bug — so the ladder lives here, once, instead of being copy-pasted.
  */
 
-export type FeedUrlMatchKind = 'exact' | 'loose' | 'uuid-in-url';
+export type FeedUrlMatchKind = 'exact' | 'loose' | 'uuid-in-url' | 'wavlake-naddr';
 
 export interface FeedUrlMatch {
   id: string;
@@ -92,6 +93,30 @@ export async function findFeedIdByUrl(
         `🔗 feed-lookup: matched feed ${byUuid.id} via uuid-in-URL fallback (${extractedUuid})`
       );
       return { id: byUuid.id, matchedVia: 'uuid-in-url' };
+    }
+  }
+
+  // Wavlake moved its album feeds to feeds.wavlake.com/v1/album/naddr1… (2026-12): a
+  // NIP-19 address whose identifier is the album's old UUID. Rows store the old
+  // wavlake.com/feed/music/<uuid> form, and the new URL shows no UUID, so rung 3 misses.
+  // Match a Wavlake URL that contains the decoded UUID. The UUID is an album id, not the
+  // feed's podcast:guid, so Feed.guid cannot answer this.
+  for (const variant of variants) {
+    const albumId = wavlakeNaddrAlbumId(variant);
+    if (!albumId) continue;
+
+    const byAlbumId = await prisma.feed.findFirst({
+      where: {
+        AND: [
+          { originalUrl: { contains: albumId, mode: 'insensitive' } },
+          { originalUrl: { contains: 'wavlake.com', mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (byAlbumId) {
+      console.warn(`🧭 feed-lookup: matched feed ${byAlbumId.id} via Wavlake naddr (${albumId})`);
+      return { id: byAlbumId.id, matchedVia: 'wavlake-naddr' };
     }
   }
 
