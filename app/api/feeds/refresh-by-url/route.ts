@@ -581,7 +581,7 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
     // Get existing tracks to update their order (and their stored image URLs)
     const existingTracks = await prisma.track.findMany({
       where: { feedId: feed.id },
-      select: { id: true, guid: true, title: true, audioUrl: true, image: true }
+      select: { id: true, guid: true, title: true, audioUrl: true, image: true, v4vValue: true }
     });
 
     // An artist can replace an image at the SAME URL and podping from anywhere.
@@ -705,7 +705,16 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
         };
 
         // Apply chapters and VTS fields
-        applyParsedItemFields(updateData, matchedItem);
+        // A Wavlake feed that moved its split from each item to the channel: the track's old
+        // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
+        applyParsedItemFields(updateData, matchedItem, {
+          resetStaleValue: {
+            feedUrl: resolvedUrl, // the URL fetched here: a caller's, not always the stored one
+            channelHasValue: Boolean(parsedFeed.v4vValue?.recipients?.length),
+            storedValue: track.v4vValue,
+            label: `${feed.id}/${track.guid || track.id}`,
+          },
+        });
 
         if (matchedItem.v4vRecipient) {
           v4vUpdatedCount++;

@@ -70,3 +70,34 @@ export function itemBlockHasTitle(block: string, itemTitle: string): boolean {
 export function findItemBlockByTitle(xmlText: string, itemTitle: string): string | undefined {
   return itemBlocks(xmlText).find((block) => itemBlockHasTitle(block, itemTitle));
 }
+
+/** The text of each `<guid>` in a block, CDATA unwrapped, decoded and trimmed. */
+function blockGuids(block: string): string[] {
+  const out: string[] = [];
+  const re = /<guid(?:\s[^>]*)?>([\s\S]*?)<\/guid>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(block)) !== null) {
+    const body = m[1].trim();
+    const cdata = body.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
+    out.push(decodeXmlText((cdata ? cdata[1] : body).trim()));
+  }
+  return out;
+}
+
+/**
+ * Does the item with this guid declare a `<podcast:value>` of its own?
+ *
+ * FALSE only on positive proof: exactly one `<item>` carries this guid, and it holds no
+ * `<podcast:value` element. Anything less — no guid, a guid no block carries, two blocks
+ * with one guid — answers TRUE, because the caller (`applyParsedItemFields`) clears a
+ * track's stored split on FALSE, and a wrong clear changes who a boost pays. The value
+ * parser's own "found nothing" is not this proof: it finds its block by title.
+ * A `<podcast:valueTimeSplit>` alone is not a value tag; a fee-only `<podcast:value>` is.
+ */
+export function itemDeclaresValue(xmlText: string, guid: string | undefined | null): boolean {
+  const want = (guid || '').trim();
+  if (!want) return true;
+  const matches = itemBlocks(xmlText).filter((block) => blockGuids(block).includes(want));
+  if (matches.length !== 1) return true;
+  return /<podcast:value[\s>/]/i.test(matches[0]);
+}

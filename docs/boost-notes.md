@@ -19,3 +19,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `podcast:guid:<item guid>`, a feed that does not exist, on a note that cannot be edited (#264). Fix a wrong guid at
   its source (`lib/playlist/db-track.ts` for playlists), never by reordering the button's fallbacks →
   `lightning-boost`.
+- **A reparse clears a Wavlake track's split when the feed moved the split to the channel** (2026-12-06).
+  Wavlake's naddr feeds carry `<podcast:value>` on the channel only (artist 90%, `wavlake@wavlake.com` 10% fee), and
+  `applyParsedItemFields` used to write `v4vValue` only when an item had one, so every track kept its old item split
+  — Wavlake's keysend node — and every boost path, which prefers the track's split, kept paying it. The reset needs
+  positive proof: the item found BY GUID in the raw XML with no `<podcast:value` (`itemDeclaresValue`,
+  `lib/feeds/item-block.ts`), never "the value parser found nothing", because that parser finds its item by title
+  and a title miss reads as no split. It also needs a channel split, content fetched from a wavlake.com host (in
+  `refresh-by-url` that is the caller's URL, not the row's), and a stored value with no `itemGuid`/`feedGuid`/
+  `remoteStartTime`. It writes `Prisma.DbNull` (a bare `null` is refused for a `Json?` column) and logs
+  `[value-reset]`. Every boost site then pays the album's split: the album page, Now Playing and AutoBoost fall back
+  in code, and the playlist rows through `/api/music-tracks/[id]`, which returns `track.v4vValue || Feed.v4vValue`.
+  Pinned by `lib/item-value-reset.test.ts`.

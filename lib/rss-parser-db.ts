@@ -1,5 +1,7 @@
 import Parser from 'rss-parser';
-import { findItemBlockByTitle } from './feeds/item-block';
+import { Prisma } from '@prisma/client';
+import { findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
+import { hostMatches } from './host-match';
 import { XMLParser } from 'fast-xml-parser';
 import { validateDuration } from './duration-validation';
 import { PodcastImage, pickSquareArtwork, pickCanvasBackground } from './podcast-images';
@@ -152,6 +154,11 @@ export interface AlternateEnclosure {
 
 export interface ParsedItem {
   guid?: string;
+  /**
+   * False only when the raw XML proves this item (found by guid) has no `<podcast:value>`
+   * of its own — see `itemDeclaresValue` in lib/feeds/item-block.ts. Undefined = not proven.
+   */
+  declaresValue?: boolean;
   title: string;
   subtitle?: string;
   description?: string;
@@ -269,10 +276,59 @@ export async function fetchChapters(
  * Apply v4v, chapter, and VTS fields from a parsed RSS item to a Prisma update object.
  * Shared by single-feed and bulk reparse routes.
  */
-export function applyParsedItemFields(updateData: any, matchedItem: ParsedItem | null): void {
+export interface StaleValueReset {
+  /**
+   * The URL the parsed XML was fetched from (not merely the row's URL: refresh-by-url fetches
+   * the caller's). The reset applies only to content from a wavlake.com host, for now.
+   */
+  feedUrl: string;
+  /** The parsed channel carries a split, so the album's split pays once the track's goes. */
+  channelHasValue: boolean;
+  /** The track's `v4vValue` as stored now. */
+  storedValue: unknown;
+  /** For the log line: which track. */
+  label?: string;
+}
+
+/** A stored `v4vValue` that carries remote-item data (a playlist or VTS track) is never reset. */
+function carriesRemoteItem(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return v.itemGuid != null || v.feedGuid != null || v.remoteStartTime != null;
+}
+
+/**
+ * True when a reparse should clear the track's stored split: the item PROVABLY declares no
+ * `<podcast:value>` (`declaresValue === false`, found by guid), the channel declares one, the
+ * feed is on Wavlake, and the stored value is a plain split. Wavlake's naddr feeds (2026-12)
+ * moved the split from each item to the channel; without this the old item split (Wavlake's
+ * keysend node) stayed on every track and every boost path, which prefers a track's split
+ * to its album's, kept paying it.
+ */
+function shouldResetStaleValue(matchedItem: ParsedItem, reset: StaleValueReset | undefined): boolean {
+  if (!reset || matchedItem.declaresValue !== false || matchedItem.v4vValue) return false;
+  if (!reset.channelHasValue || reset.storedValue == null || carriesRemoteItem(reset.storedValue)) return false;
+  try {
+    return hostMatches(new URL(reset.feedUrl).hostname, ['wavlake.com']);
+  } catch {
+    return false;
+  }
+}
+
+export function applyParsedItemFields(
+  updateData: any,
+  matchedItem: ParsedItem | null,
+  opts: { resetStaleValue?: StaleValueReset } = {}
+): void {
   if (!matchedItem) return;
   if (matchedItem.v4vRecipient) updateData.v4vRecipient = matchedItem.v4vRecipient;
   if (matchedItem.v4vValue) updateData.v4vValue = matchedItem.v4vValue;
+  if (shouldResetStaleValue(matchedItem, opts.resetStaleValue)) {
+    // Prisma.DbNull, never a bare null: Prisma rejects null for a Json? column at run time.
+    updateData.v4vValue = Prisma.DbNull;
+    updateData.v4vRecipient = null;
+    console.warn(`[value-reset] ${opts.resetStaleValue!.label || matchedItem.guid || matchedItem.title}: item has no split, album split applies`);
+  }
   if (matchedItem.chaptersUrl) updateData.chaptersUrl = matchedItem.chaptersUrl;
   if (matchedItem.chapters) updateData.chapters = matchedItem.chapters;
   if (matchedItem.valueTimeSplits) updateData.valueTimeSplits = matchedItem.valueTimeSplits;
@@ -1371,6 +1427,7 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
         // Parse V4V (Value for Value) information if present
         // First try to parse from the raw XML for this specific item
         const itemV4vData = parseItemV4VFromXML(xmlText, item.title || '');
+        parsedItem.declaresValue = itemDeclaresValue(xmlText, item.guid);
 
         if (itemV4vData.valueTimeSplits.length > 0) {
           parsedItem.valueTimeSplits = itemV4vData.valueTimeSplits;

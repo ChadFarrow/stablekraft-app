@@ -294,7 +294,7 @@ async function reparseSingleFeed(feed: {
     // Get existing tracks to update their order
     const existingTracks = await prisma.track.findMany({
       where: { feedId: feed.id },
-      select: { id: true, guid: true, title: true, audioUrl: true }
+      select: { id: true, guid: true, title: true, audioUrl: true, v4vValue: true }
     });
 
     const existingGuids = new Set(existingTracks.map(t => t.guid).filter(Boolean));
@@ -345,7 +345,16 @@ async function reparseSingleFeed(feed: {
         };
 
         // Update v4v data, chapters, VTS, and media metadata from the parsed feed item
-        applyParsedItemFields(updateData, matchedItem);
+        // A Wavlake feed that moved its split from each item to the channel: the track's old
+        // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
+        applyParsedItemFields(updateData, matchedItem, {
+          resetStaleValue: {
+            feedUrl: feed.originalUrl,
+            channelHasValue: Boolean(parsedFeed.v4vValue?.recipients?.length),
+            storedValue: track.v4vValue,
+            label: `${feed.id}/${track.guid || track.id}`,
+          },
+        });
         if (matchedItem) {
           if (matchedItem.mimeType) {
             updateData.mimeType = matchedItem.mimeType;
