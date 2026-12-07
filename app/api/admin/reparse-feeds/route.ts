@@ -8,6 +8,7 @@ import { preserveImageVersion } from '@/lib/feeds/image-version-url';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
 import { getPodcastIndexLastUpdateByGuid } from '@/lib/podcast-index-api';
 import { nightlyPiCache } from '@/lib/feeds/pi-lastupdate-cache';
+import { reportMovedFeed } from '@/lib/feeds/moved-feed-url';
 import {
   BUDGET_SECONDS_DEFAULT,
   WAVLAKE_LOOKBACK_DAYS_DEFAULT,
@@ -72,7 +73,7 @@ export async function POST(request: NextRequest) {
       baseWhere = { status: 'active', type, Track: { some: {} } };
     }
 
-    const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true } as const;
+    const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true, guid: true } as const;
 
     // Lane 1 — every host but Wavlake: due by age, oldest first, in parallel batches.
     // The SQL filter is a coarse substring; isWavlakeFeedUrl is the real (dot-boundary) test.
@@ -135,7 +136,10 @@ export async function POST(request: NextRequest) {
       feedsProcessed: 0,
       newTracksAdded: 0,
       tracksUpdated: 0,
-      feedsFailed: 0
+      feedsFailed: 0,
+      // Wavlake feeds that redirect to the URL their own self link names (lib/feeds/moved-feed-url.ts).
+      // Reported only: storing the new URL waits for Chad.
+      wouldMove: 0
     };
     const errors: Array<{ feedId: string; title: string; url: string; error: string; errorType: string }> = [];
     const errorCounts: Record<string, number> = {};
@@ -144,6 +148,7 @@ export async function POST(request: NextRequest) {
         stats.feedsProcessed++;
         stats.newTracksAdded += result.newTracks;
         stats.tracksUpdated += result.updatedTracks;
+        if (result.wouldMove) stats.wouldMove++;
       } else {
         stats.feedsFailed++;
         const errorType = categorizeReparseError(result.error);
@@ -230,8 +235,10 @@ async function reparseSingleFeed(feed: {
   originalUrl: string;
   type: string | null;
   image: string | null;
+  guid: string | null;
 }): Promise<{
   success: boolean;
+  wouldMove?: boolean;
   feedId: string;
   title: string;
   url: string;
@@ -263,6 +270,9 @@ async function reparseSingleFeed(feed: {
         error: errorMessage
       };
     }
+
+    // Before the update writes the parsed guid: compare the feed's guid with the row's as stored.
+    const moved = await reportMovedFeed(prisma, feed, parsedFeed);
 
     // Update feed metadata
     await prisma.feed.update({
@@ -466,6 +476,7 @@ async function reparseSingleFeed(feed: {
       url: feedUrl,
       newTracks: newTracksAdded,
       updatedTracks: tracksUpdated,
+      wouldMove: Boolean(moved),
       error: ''
     };
 

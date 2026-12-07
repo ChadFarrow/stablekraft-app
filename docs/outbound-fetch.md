@@ -67,3 +67,10 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   answered everything: compare the count you got with the count you asked for. `getPodcastIndexLastUpdateByGuid`
   logs both (`PI batch/byguid: asked N, found M`) and paces 250 ms per call; the nightly route asks once a night
   (`lib/feeds/pi-lastupdate-cache.ts`). Pinned by `lib/podcast-index-batch.test.ts`.
+- **`fetchFeed` returns `finalUrl`, the URL the feed was served from after redirects** (the input when none), and
+  `parseRSSFeedWithSegments` carries it, with the channel's `<atom:link rel="self">`, as `finalUrl`/`selfUrl`.
+  Wavlake's old feed URLs 302 to `feeds.wavlake.com/v1/…` since 2026-12. `reportMovedFeed`
+  (`lib/feeds/moved-feed-url.ts`) logs `[feed-moved] would move <id>: <old> -> <new>` when the final URL equals the
+  self link, the guid matches and both URLs are on Wavlake; the nightly and admin reparse count it as `wouldMove`.
+  It does NOT store the new URL: that waits for Chad, and first needs a check of every exact-`originalUrl` compare
+  off the lookup ladder and of the `wavlake.com/feed/artist/…` URLs in `lib/url-utils.ts`.

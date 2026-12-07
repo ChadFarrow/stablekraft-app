@@ -2,6 +2,7 @@ import Parser from 'rss-parser';
 import { Prisma } from '@prisma/client';
 import { findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
 import { hostMatches } from './host-match';
+import { parseAtomSelfLink } from './feeds/moved-feed-url';
 import { XMLParser } from 'fast-xml-parser';
 import { validateDuration } from './duration-validation';
 import { PodcastImage, pickSquareArtwork, pickCanvasBackground } from './podcast-images';
@@ -108,6 +109,10 @@ export interface ParsedFeed {
   podcastCategories?: string[];
   explicit: boolean;
   podcastGuid?: string;
+  /** The URL the feed was served from after redirects (parseRSSFeedWithSegments only). */
+  finalUrl?: string;
+  /** The channel's own `<atom:link rel="self">` (parseRSSFeedWithSegments only). */
+  selfUrl?: string;
   medium?: string;
   /**
    * The channel's `<podcast:block>` keeps StableKraft from showing this feed
@@ -1271,12 +1276,16 @@ function parseKeywords(keywords: string | undefined): string[] {
  */
 export { FEED_FETCH_TIMEOUT_MS };
 
-async function fetchFeedXml(feedUrl: string): Promise<string> {
+async function fetchFeedXmlWithUrl(feedUrl: string): Promise<{ xml: string; finalUrl: string }> {
   const response = await fetchFeed(feedUrl, { timeoutMs: FEED_FETCH_TIMEOUT_MS });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
   }
-  return response.text();
+  return { xml: await response.text(), finalUrl: response.finalUrl };
+}
+
+async function fetchFeedXml(feedUrl: string): Promise<string> {
+  return (await fetchFeedXmlWithUrl(feedUrl)).xml;
 }
 
 export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promise<ParsedFeed> {
@@ -1807,14 +1816,18 @@ export async function parseRSSFeedWithSegments(feedUrl: string): Promise<ParsedF
   // One fetch for both passes: each used to fetch the feed itself, which doubled the
   // requests a nightly reparse sends to a host that rate-limits (Wavlake).
   let xmlText: string;
+  let finalUrl: string;
   try {
-    xmlText = await fetchFeedXml(feedUrl);
+    ({ xml: xmlText, finalUrl } = await fetchFeedXmlWithUrl(feedUrl));
   } catch (error) {
     throw new Error(`Failed to parse RSS feed: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 
   // First try regular RSS parsing
   const feed = await parseRSSFeed(feedUrl, xmlText);
+  // Where the feed lives now, by the redirects and by its own word (lib/feeds/moved-feed-url.ts).
+  feed.finalUrl = finalUrl;
+  feed.selfUrl = parseAtomSelfLink(xmlText) || undefined;
 
   // Then try to extract any music segments
   const segments = await parseMusicSegments(feedUrl, xmlText);

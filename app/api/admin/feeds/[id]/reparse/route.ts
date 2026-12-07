@@ -7,6 +7,7 @@ import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { resolveImageUrls } from '@/lib/feeds/image-version';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
+import { reportMovedFeed } from '@/lib/feeds/moved-feed-url';
 
 /**
  * POST /api/admin/feeds/[id]/reparse
@@ -22,7 +23,7 @@ export async function POST(
     // Find the feed
     const feed = await prisma.feed.findUnique({
       where: { id },
-      select: { id: true, originalUrl: true, title: true, image: true }
+      select: { id: true, originalUrl: true, title: true, image: true, guid: true }
     });
 
     if (!feed) {
@@ -49,6 +50,9 @@ export async function POST(
         message: errorMessage
       }, { status: 400 });
     }
+
+    // Reported only (lib/feeds/moved-feed-url.ts): storing the new URL waits for Chad.
+    const moved = await reportMovedFeed(prisma, feed, parsedFeed);
 
     try {
       // Get existing tracks to update their order (and their stored image URLs)
@@ -297,6 +301,7 @@ export async function POST(
         feed: updatedFeed,
         newTracks: newItems.length,
         totalTracks: updatedFeed?._count.Track || 0,
+        wouldMove: moved ? { to: moved.to, heldBy: moved.heldBy } : undefined,
         updatedTracks: updatePromises.length,
         v4vUpdated: v4vUpdatedCount
       });
