@@ -112,23 +112,48 @@ export function planWavlakeLane<T extends WavlakeCandidate>(
 }
 
 /**
- * Which feeds a nightly reparse of `type` covers. A hidden feed (`markedDead`) is never
- * fetched: it is not shown, and the ~190 hidden RSS Blue feeds answered 410 every night
- * (Chad, 2026-12-06). A publisher needs no tracks (a new one has none); every other type
- * needs at least one (already parsed). The dead-feed sweep's `hiddenOnly` run is what
- * still looks at hidden rows, for a feed that moved.
+ * The `Feed.lastError` texts that say a feed URL is gone for good. `refreshSaysGone`
+ * (`dead-feed-decision.ts`) reads the same two; `reparse-plan.test.ts` holds them together
+ * for every status from 100 to 599.
+ */
+export const GONE_ERROR_MARKERS = ['HTTP 404', 'HTTP 410'] as const;
+
+/**
+ * Every row except a hidden one whose last refresh said its URL is gone. Spelled as an OR,
+ * not a NOT: in SQL a NOT over a NULL `lastError` is NULL, which would also drop a hidden
+ * row that never failed.
+ */
+function exceptHiddenAndGone(): Record<string, any> {
+  return {
+    OR: [
+      { markedDead: false },
+      { lastError: null },
+      { NOT: { OR: GONE_ERROR_MARKERS.map((marker) => ({ lastError: { contains: marker } })) } },
+    ],
+  };
+}
+
+/**
+ * Which feeds a nightly reparse of `type` covers. A hidden feed (`markedDead`) whose last
+ * refresh answered 404 or 410 is not fetched: it is not shown, and the ~190 hidden RSS Blue
+ * feeds answered 410 every night (Chad, 2026-12-06: "stop checking the RSS blue feeds that
+ * we know fail"). A hidden feed that still answers IS fetched: the parse is what writes
+ * `Feed.blocked`, and a hidden row still shows by album link and in playlists. A publisher
+ * needs no tracks (a new one has none); every other type needs at least one (already
+ * parsed). The dead-feed sweep's `hiddenOnly` run is what looks at gone hidden rows, for a
+ * feed that moved.
  */
 export function reparseBaseWhere(type: string): Record<string, any> {
-  if (type === 'publisher') return { status: 'active', markedDead: false, type: 'publisher' };
+  const base = { status: 'active', AND: [exceptHiddenAndGone()] };
+  if (type === 'publisher') return { ...base, type: 'publisher' };
   if (type === 'all') {
     return {
-      status: 'active',
-      markedDead: false,
+      ...base,
       type: { in: ['album', 'music', 'publisher', 'podcast'] },
       OR: [{ type: 'publisher' }, { Track: { some: {} } }],
     };
   }
-  return { status: 'active', markedDead: false, type, Track: { some: {} } };
+  return { ...base, type, Track: { some: {} } };
 }
 
 /** Error class for the run's summary. `HTTP 429` is the one that matters most here. */

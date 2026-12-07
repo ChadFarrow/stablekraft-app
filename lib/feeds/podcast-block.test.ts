@@ -261,9 +261,10 @@ test('the import path writes it on both halves of its upsert', () => {
 // and why. Each use is pinned by its own test. A count, not a pass: a display filter added to one
 // of these files later is still caught.
 const NOT_DISPLAY_FILTERS = new Map<string, number>([
-  // A fetch filter: the nightly skips Chad's hides but must still re-read a blocked feed, because
-  // the parse is what sees a feed drop its block (reparse-plan.test.ts: never filters `blocked`).
-  ['lib/feeds/reparse-plan.ts', 3], // its three type branches
+  // A fetch filter: the nightly skips a hidden feed that is gone but must still re-read a blocked
+  // feed, because the parse is what sees a feed drop its block (reparse-plan.test.ts: never
+  // filters `blocked`).
+  ['lib/feeds/reparse-plan.ts', 1], // exceptHiddenAndGone
   // A write: a moved feed is shown again. The sweep's filter is deadFeedSweepWhere, which keeps
   // `blocked: false` (dead-feed-decision.test.ts).
   ['app/api/admin/check-dead-feeds/route.ts', 1],
