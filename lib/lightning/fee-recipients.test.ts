@@ -186,3 +186,25 @@ test('parseRSSFeed stores the 90/10 split on the feed and on an item, and a fee 
   const twoOnTop = onTop.items.find((i: any) => i.title === 'Track two');
   assert.deepEqual(rows(twoOnTop?.v4vValue?.recipients), [['02aaaa', 100, false]]);
 });
+
+// --- what the rule pays besides Wavlake (review of #334: state it, do not leave it implied) ------
+
+test('a 1% fee row inside a block of 100 is paid: the Fountain boostbot shape (theohm.art, 2026-12-07)', () => {
+  const rows: Row[] = [
+    { name: 'The Ohm', type: 'node', address: '02f1246b', split: 98 },
+    { name: 'boostbot@fountain.fm', type: 'node', address: '03b6f613', split: 1, fee: true },
+    { name: 'The Wolf', type: 'node', address: '02bbbb', split: 1 },
+  ];
+  assert.deepEqual(payableRecipients(rows).map((r) => [r.name, r.split]), [['The Ohm', 98], ['boostbot@fountain.fm', 1], ['The Wolf', 1]]);
+  // The same amounts as the spec's fee-off-the-top math: 1% to the fee row, the rest 98:1.
+  const amounts = ValueSplitsService.calculateSplitAmounts(payableRecipients(rows) as any, 1000);
+  assert.deepEqual(amounts.map((a: any) => a.amount), [980, 10, 10]);
+});
+
+test('99 + a 1% Podcast Index fee row is a block of 100, so the rule pays it (Chad decides; none stored on 2026-12-07)', () => {
+  const rows: Row[] = [{ ...artist, split: 99 }, piFee];
+  assert.deepEqual(payableRecipients(rows).map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 99, undefined],
+    ['podcastindex@getalby.com', 1, false],
+  ]);
+});
