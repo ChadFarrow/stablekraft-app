@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseRSSFeedWithSegments, calculateTrackOrder, ParsedItem, detectTrackMediaType, applyParsedItemFields } from '@/lib/rss-parser-db';
+import { parseRSSFeedWithSegments, calculateTrackOrder, ParsedItem, detectTrackMediaType, applyParsedItemFields, staleValueResetFor } from '@/lib/rss-parser-db';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
 import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { podcastBlockFields } from '@/lib/feeds/podcast-block';
@@ -117,10 +117,13 @@ export async function POST(request: NextRequest) {
     };
     let piLastUpdate: Map<string, number> | null = null;
     if (wavlakeMode === 'changed' && wavlakeCandidates.length > 0) {
+      // Half the budget at most: one slow chunk can still add its 30 s timeout, and
+      // lane 1 must keep its share. Past the deadline the lookup throws -> piError.
+      const piDeadlineAt = startTime + Math.floor(budgetMs / 2);
       try {
         piLastUpdate = await nightlyPiCache.get(
           wavlakeCandidates.map((f) => f.guid || '').filter(Boolean),
-          (guids) => getPodcastIndexLastUpdateByGuid(guids),
+          (guids) => getPodcastIndexLastUpdateByGuid(guids, { deadlineAt: piDeadlineAt }),
           Date.now()
         );
         wavlake.piFound = piLastUpdate.size;
@@ -358,12 +361,12 @@ async function reparseSingleFeed(feed: {
         // A Wavlake feed that moved its split from each item to the channel: the track's old
         // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
         applyParsedItemFields(updateData, matchedItem, {
-          resetStaleValue: {
-            feedUrl: feed.originalUrl,
-            channelHasValue: Boolean(parsedFeed.v4vValue?.recipients?.length),
-            storedValue: track.v4vValue,
-            label: `${feed.id}/${track.guid || track.id}`,
-          },
+          resetStaleValue: staleValueResetFor(
+            parsedFeed,
+            feed.originalUrl,
+            track.v4vValue,
+            `${feed.id}/${track.guid || track.id}`
+          ),
         });
         if (matchedItem) {
           if (matchedItem.mimeType) {

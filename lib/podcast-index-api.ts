@@ -467,6 +467,12 @@ export interface PodcastIndexBatchDeps {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   spacingMs?: number;
+  /**
+   * Epoch ms after which no new request starts; the lookup throws instead. One request
+   * already sent may still take its own 30 s timeout, so leave room for that.
+   */
+  deadlineAt?: number;
+  now?: () => number;
 }
 
 /**
@@ -481,6 +487,10 @@ export interface PodcastIndexBatchDeps {
  * or a second one, throws: the nightly reparse then skips its Wavlake lane rather
  * than guessing — a guess here means fetching Wavlake blind, which is the burst it
  * refuses.
+ *
+ * `deadlineAt` bounds the whole lookup: no request starts after it (a retry included),
+ * and the lookup throws. The nightly reparse runs this before its first lane, so without
+ * a bound a slow PI could hold the call past Railway's 300 s cut and lose the night.
  */
 export async function getPodcastIndexLastUpdateByGuid(
   guids: string[],
@@ -489,6 +499,12 @@ export async function getPodcastIndexLastUpdateByGuid(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const spacingMs = deps.spacingMs ?? PI_BATCH_SPACING_MS;
+  const now = deps.now ?? Date.now;
+  const checkDeadline = (done: number, total: number) => {
+    if (deps.deadlineAt !== undefined && now() >= deps.deadlineAt) {
+      throw new Error(`Podcast Index batch/byguid: deadline passed after ${done} of ${total} chunks`);
+    }
+  };
   const unique = [...new Set(guids.map((g) => g.trim().toLowerCase()).filter(Boolean))];
   const out = new Map<string, number>();
   const post = async (chunk: string[]) =>
@@ -498,14 +514,17 @@ export async function getPodcastIndexLastUpdateByGuid(
       body: JSON.stringify(chunk),
       signal: AbortSignal.timeout(30000),
     });
+  const totalChunks = Math.ceil(unique.length / PI_BATCH_BYGUID_MAX);
   for (let i = 0; i < unique.length; i += PI_BATCH_BYGUID_MAX) {
     if (i > 0) await sleep(spacingMs);
+    checkDeadline(i / PI_BATCH_BYGUID_MAX, totalChunks);
     const chunk = unique.slice(i, i + PI_BATCH_BYGUID_MAX);
     let response = await post(chunk);
     if (response.status === 429 || response.status >= 500) {
       const retryAfterSec = Number(response.headers.get('retry-after'));
       const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 2000;
       await sleep(Math.min(waitMs, PI_BATCH_RETRY_CAP_MS));
+      checkDeadline(i / PI_BATCH_BYGUID_MAX, totalChunks);
       response = await post(chunk);
     }
     if (!response.ok) throw new Error(`Podcast Index batch/byguid: HTTP ${response.status}`);

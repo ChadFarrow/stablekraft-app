@@ -41,8 +41,25 @@ export interface PlaylistTrackRow {
       title: string;
       artist: string | null;
       image: string | null;
+      v4vValue?: unknown;
+      v4vRecipient?: string | null;
     } | null;
   };
+}
+
+/**
+ * The split a playlist track pays: its own, else its album's — the same fallback as
+ * `/api/music-tracks/[id]` and the album page. A Wavlake track whose item no longer
+ * declares a split has it cleared (`applyParsedItemFields`); without this fallback a
+ * playlist handed AudioContext a track with no recipient, and auto-boost paid nobody.
+ */
+export function trackSplitOrFeed(track: {
+  v4vValue: unknown;
+  v4vRecipient: string | null;
+  Feed?: { v4vValue?: unknown; v4vRecipient?: string | null } | null;
+}): { v4vValue: any; v4vRecipient: string | null } {
+  if (track.v4vValue != null) return { v4vValue: track.v4vValue, v4vRecipient: track.v4vRecipient };
+  return { v4vValue: track.Feed?.v4vValue ?? null, v4vRecipient: track.Feed?.v4vRecipient ?? null };
 }
 
 /** A stored episode title, or one recovered from its `ep-` id. */
@@ -62,8 +79,7 @@ export function playlistTrackFromRow(pt: PlaylistTrackRow, index: number) {
     duration: pt.Track.duration || 0,
     image: pt.Track.image || pt.Track.Feed?.image,
     publishedAt: pt.Track.publishedAt?.toISOString(),
-    v4vRecipient: pt.Track.v4vRecipient,
-    v4vValue: pt.Track.v4vValue,
+    ...trackSplitOrFeed(pt.Track),
     chaptersUrl: pt.Track.chaptersUrl || undefined,
     chapters: pt.Track.chapters || undefined,
     valueTimeSplits: pt.Track.valueTimeSplits || undefined,

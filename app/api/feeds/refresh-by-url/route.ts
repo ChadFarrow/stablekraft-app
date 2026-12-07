@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseRSSFeedWithSegments, calculateTrackOrder, detectTrackMediaType, applyParsedItemFields } from '@/lib/rss-parser-db';
+import { parseRSSFeedWithSegments, calculateTrackOrder, detectTrackMediaType, applyParsedItemFields, staleValueResetFor } from '@/lib/rss-parser-db';
 import { fetchFeed } from '@/lib/feed-fetch';
 import { resolvePodcastIndexUrl } from '@/lib/podcast-index-api';
 import { normalizeUrl } from '@/lib/url-utils';
@@ -707,13 +707,14 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
         // Apply chapters and VTS fields
         // A Wavlake feed that moved its split from each item to the channel: the track's old
         // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
+        // resolvedUrl: the URL fetched here, a caller's, not always the stored one.
         applyParsedItemFields(updateData, matchedItem, {
-          resetStaleValue: {
-            feedUrl: resolvedUrl, // the URL fetched here: a caller's, not always the stored one
-            channelHasValue: Boolean(parsedFeed.v4vValue?.recipients?.length),
-            storedValue: track.v4vValue,
-            label: `${feed.id}/${track.guid || track.id}`,
-          },
+          resetStaleValue: staleValueResetFor(
+            parsedFeed,
+            resolvedUrl,
+            track.v4vValue,
+            `${feed.id}/${track.guid || track.id}`
+          ),
         });
 
         if (matchedItem.v4vRecipient) {

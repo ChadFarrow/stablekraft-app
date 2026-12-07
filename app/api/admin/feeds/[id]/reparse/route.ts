@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseRSSFeedWithSegments, calculateTrackOrder, applyParsedItemFields, detectTrackMediaType } from '@/lib/rss-parser-db';
+import { parseRSSFeedWithSegments, calculateTrackOrder, applyParsedItemFields, detectTrackMediaType, staleValueResetFor } from '@/lib/rss-parser-db';
 import { syncOldestItemPubdate } from '@/lib/feed-pubdate';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
 import { channelFundingFields } from '@/lib/feeds/channel-funding';
@@ -154,12 +154,12 @@ export async function POST(
           // A Wavlake feed that moved its split from each item to the channel: the track's old
           // split must go, or every boost keeps paying it (lib/rss-parser-db.ts, shouldResetStaleValue).
           applyParsedItemFields(updateData, matchedItem, {
-            resetStaleValue: {
-              feedUrl: feed.originalUrl,
-              channelHasValue: Boolean(parsedFeed.v4vValue?.recipients?.length),
-              storedValue: track.v4vValue,
-              label: `${feed.id}/${track.guid || track.id}`,
-            },
+            resetStaleValue: staleValueResetFor(
+              parsedFeed,
+              feed.originalUrl,
+              track.v4vValue,
+              `${feed.id}/${track.guid || track.id}`
+            ),
           });
           if (matchedItem?.v4vRecipient) v4vUpdatedCount++;
 

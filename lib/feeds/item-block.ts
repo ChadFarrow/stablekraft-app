@@ -101,3 +101,19 @@ export function itemDeclaresValue(xmlText: string, guid: string | undefined | nu
   if (matches.length !== 1) return true;
   return /<podcast:value[\s>/]/i.test(matches[0]);
 }
+
+/**
+ * Does the CHANNEL itself carry a `<podcast:value>`? Items and live items are cut out first.
+ * `parseV4VFromXML` takes the feed split from the first `<podcast:value>` in the document,
+ * which is an item's when the channel has none, so its result cannot answer this. An unclosed
+ * `<item>` falls back to the text before the first item: narrower, never an item's tag.
+ */
+export function channelDeclaresValue(xmlText: string): boolean {
+  const channel = xmlText.match(/<channel[^>]*>([\s\S]*?)<\/channel>/i)?.[1];
+  if (!channel) return false;
+  let rest = channel
+    .replace(/<podcast:liveItem[\s>][\s\S]*?<\/podcast:liveItem>/gi, '')
+    .replace(/<item[\s>][\s\S]*?<\/item>/gi, '');
+  if (/<item[\s>]|<podcast:liveItem[\s>]/i.test(rest)) rest = channel.split(/<item[\s>]|<podcast:liveItem[\s>]/i)[0];
+  return /<podcast:value[\s>/]/i.test(rest);
+}

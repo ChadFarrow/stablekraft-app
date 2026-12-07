@@ -25,9 +25,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   — Wavlake's keysend node — and every boost path, which prefers the track's split, kept paying it. The reset needs
   positive proof: the item found BY GUID in the raw XML with no `<podcast:value` (`itemDeclaresValue`,
   `lib/feeds/item-block.ts`), never "the value parser found nothing", because that parser finds its item by title
-  and a title miss reads as no split. It also needs a channel split, content fetched from a wavlake.com host (in
-  `refresh-by-url` that is the caller's URL, not the row's), and a stored value with no `itemGuid`/`feedGuid`/
-  `remoteStartTime`. It writes `Prisma.DbNull` (a bare `null` is refused for a `Json?` column) and logs
-  `[value-reset]`. Every boost site then pays the album's split: the album page, Now Playing and AutoBoost fall back
-  in code, and the playlist rows through `/api/music-tracks/[id]`, which returns `track.v4vValue || Feed.v4vValue`.
-  Pinned by `lib/item-value-reset.test.ts`.
+  and a title miss reads as no split. It also needs a split on the CHANNEL (`channelDeclaresValue`, items cut out:
+  `parsedFeed.v4vValue` is the first `<podcast:value>` anywhere, an item's when the channel has none, and the final
+  review found that reading it would hand one track's boosts to another track's split), content fetched from a
+  wavlake.com host and, after redirects, answered by one (in `refresh-by-url` the URL asked is the caller's, not the
+  row's), and a stored value with no `itemGuid`/`feedGuid`/`remoteStartTime`. The three reparse paths build it
+  with one helper, `staleValueResetFor`, so those checks cannot drift between them. It writes `Prisma.DbNull` (a
+  bare `null` is refused for a `Json?` column) and logs `[value-reset]`. Every boost site then pays the album's
+  split: the album page, Now Playing and AutoBoost fall back in code, the playlist rows' manual boost through
+  `/api/music-tracks/[id]` (`track.v4vValue || Feed.v4vValue`), and playlist auto-boost through
+  `trackSplitOrFeed` (`lib/playlist/db-track.ts`) in both resolver paths. Before that last one, a playlist handed
+  AudioContext a track with no split, and auto-boost skipped it with a `console.log` that production strips: it paid
+  nobody and said nothing. Pinned by `lib/item-value-reset.test.ts` and `lib/playlist/db-track.test.ts`.

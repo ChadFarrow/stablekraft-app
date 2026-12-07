@@ -66,7 +66,10 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   Actions log showed a quick, successful lookup. A fast answer from a batch endpoint is not proof that it
   answered everything: compare the count you got with the count you asked for. `getPodcastIndexLastUpdateByGuid`
   logs both (`PI batch/byguid: asked N, found M`) and paces 250 ms per call; the nightly route asks once a night
-  (`lib/feeds/pi-lastupdate-cache.ts`). Pinned by `lib/podcast-index-batch.test.ts`.
+  (`lib/feeds/pi-lastupdate-cache.ts`). The nightly route runs it BEFORE lane 1 with `deadlineAt` = half its
+  budget: no request starts after that, and the lookup throws (`wavlake.piError`, lane 1 still runs). Without it,
+  ~134 chunks at up to 30 s each could hold the call past Railway's 300 s cut, and the workflow's 502 ends the
+  whole night. Pinned by `lib/podcast-index-batch.test.ts`.
 - **`fetchFeed` returns `finalUrl`, the URL the feed was served from after redirects** (the input when none), and
   `parseRSSFeedWithSegments` carries it, with the channel's `<atom:link rel="self">`, as `finalUrl`/`selfUrl`.
   Wavlake's old feed URLs 302 to `feeds.wavlake.com/v1/…` since 2026-12. `reportMovedFeed`

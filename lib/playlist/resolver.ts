@@ -5,9 +5,8 @@
 import { prisma } from '@/lib/prisma';
 import { validateDuration } from '@/lib/duration-validation';
 import type { RemoteItem, ResolvedTrack, EpisodeGroup, PlaylistConfig, GroupedItems } from './types';
-import type { V4VValue } from '@/lib/v4v-utils';
 import { generateEpisodeId } from './parser';
-import { playlistTrackFromRow } from './db-track';
+import { playlistTrackFromRow, trackSplitOrFeed } from './db-track';
 import { decodeHtmlEntities } from '@/lib/decode-entities';
 
 /** Check if a URL looks like an actual image (not just a bare domain) */
@@ -65,7 +64,10 @@ export async function resolvePlaylistItems(
             guid: true,
             title: true,
             artist: true,
-            image: true
+            image: true,
+            // The album split, for a track with none of its own (trackSplitOrFeed).
+            v4vValue: true,
+            v4vRecipient: true
           }
         }
       }
@@ -119,8 +121,7 @@ export async function resolvePlaylistItems(
           feedTitle: decodeHtmlEntities(track.Feed.title),
           feedId: track.Feed.id,
           guid: track.guid,
-          v4vRecipient: track.v4vRecipient,
-          v4vValue: track.v4vValue as V4VValue | null,
+          ...trackSplitOrFeed(track),
           chaptersUrl: (track as any).chaptersUrl || undefined,
           chapters: (track as any).chapters || undefined,
           valueTimeSplits: (track as any).valueTimeSplits || undefined,
@@ -282,7 +283,10 @@ export async function getPlaylistFromDatabase(config: PlaylistConfig): Promise<{
                     title: true,
                     artist: true,
                     image: true,
-                    blocked: true
+                    blocked: true,
+                    // The album split, for a track with none of its own (./db-track.ts).
+                    v4vValue: true,
+                    v4vRecipient: true
                   }
                 }
               }

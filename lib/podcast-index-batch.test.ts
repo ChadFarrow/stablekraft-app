@@ -87,3 +87,53 @@ test('pauses spacingMs between chunks, and not after the last', async () => {
   await getPodcastIndexLastUpdateByGuid(guids(60), { fetchImpl: pi.fetchImpl, sleep });
   assert.deepEqual(sleeps, [250, 250]);
 });
+
+// Final review, 2026-12-06: the cold lookup runs BEFORE lane 1 and asks ~134 chunks in a
+// row. With no deadline of its own, a slow PI (each chunk may take 30 s, plus a retry)
+// could hold call 1 past Railway's 300 s cut, and the workflow's 502 then ends the whole
+// night's reparse, lane 1 included. A deadline throws instead: piError is set, lane 1 runs.
+test('stops before the next chunk once the deadline has passed', async () => {
+  const pi = stubPI();
+  let clock = 0;
+  const slowFetch = (async (url: unknown, init?: RequestInit) => {
+    clock += 50_000; // each answer takes 50 s
+    return pi.fetchImpl(url as string, init);
+  }) as typeof fetch;
+  await assert.rejects(
+    getPodcastIndexLastUpdateByGuid(guids(100), { fetchImpl: slowFetch, sleep, now: () => clock, deadlineAt: 120_000 }),
+    /deadline/
+  );
+  assert.equal(pi.bodies.length, 3, 'chunks 1-3 start before 120 s; chunk 4 would start at 150 s');
+});
+
+test('no deadline is checked when none is given', async () => {
+  const pi = stubPI();
+  let clock = 0;
+  const slowFetch = (async (url: unknown, init?: RequestInit) => {
+    clock += 50_000;
+    return pi.fetchImpl(url as string, init);
+  }) as typeof fetch;
+  const map = await getPodcastIndexLastUpdateByGuid(guids(100), { fetchImpl: slowFetch, sleep, now: () => clock });
+  assert.equal(map.size, 100);
+});
+
+test('the deadline also stops the retry of a refused chunk', async () => {
+  const pi = stubPI([{ status: 503 }]);
+  let clock = 0;
+  const slowFetch = (async (url: unknown, init?: RequestInit) => {
+    clock += 50_000;
+    return pi.fetchImpl(url as string, init);
+  }) as typeof fetch;
+  await assert.rejects(
+    getPodcastIndexLastUpdateByGuid(guids(10), { fetchImpl: slowFetch, sleep, now: () => clock, deadlineAt: 40_000 }),
+    /deadline/
+  );
+  assert.equal(pi.bodies.length, 1, 'no retry after the deadline');
+});
+
+test('the nightly reparse gives the PI lookup a deadline inside its budget', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app/api/admin/reparse-feeds/route.ts', import.meta.url), 'utf8');
+  assert.match(src, /getPodcastIndexLastUpdateByGuid\(guids, \{ deadlineAt: piDeadlineAt \}\)/);
+  assert.match(src, /const piDeadlineAt = startTime \+ Math\.floor\(budgetMs \/ 2\)/);
+});

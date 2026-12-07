@@ -1,6 +1,6 @@
 import Parser from 'rss-parser';
 import { Prisma } from '@prisma/client';
-import { findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
+import { channelDeclaresValue, findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
 import { hostMatches } from './host-match';
 import { parseAtomSelfLink } from './feeds/moved-feed-url';
 import { XMLParser } from 'fast-xml-parser';
@@ -113,6 +113,11 @@ export interface ParsedFeed {
   finalUrl?: string;
   /** The channel's own `<atom:link rel="self">` (parseRSSFeedWithSegments only). */
   selfUrl?: string;
+  /**
+   * The channel itself carries a `<podcast:value>` (parseRSSFeedWithSegments only). Not the
+   * same as `v4vValue` being set: that comes from the first value tag anywhere, an item's too.
+   */
+  channelDeclaresValue?: boolean;
   medium?: string;
   /**
    * The channel's `<podcast:block>` keeps StableKraft from showing this feed
@@ -287,6 +292,8 @@ export interface StaleValueReset {
    * the caller's). The reset applies only to content from a wavlake.com host, for now.
    */
   feedUrl: string;
+  /** Where the fetch ended after redirects; when set, it must be on Wavlake too. */
+  finalUrl?: string;
   /** The parsed channel carries a split, so the album's split pays once the track's goes. */
   channelHasValue: boolean;
   /** The track's `v4vValue` as stored now. */
@@ -313,11 +320,35 @@ function carriesRemoteItem(value: unknown): boolean {
 function shouldResetStaleValue(matchedItem: ParsedItem, reset: StaleValueReset | undefined): boolean {
   if (!reset || matchedItem.declaresValue !== false || matchedItem.v4vValue) return false;
   if (!reset.channelHasValue || reset.storedValue == null || carriesRemoteItem(reset.storedValue)) return false;
-  try {
-    return hostMatches(new URL(reset.feedUrl).hostname, ['wavlake.com']);
-  } catch {
-    return false;
-  }
+  const onWavlake = (u: string) => {
+    try {
+      return hostMatches(new URL(u).hostname, ['wavlake.com']);
+    } catch {
+      return false;
+    }
+  };
+  // The XML must come from Wavlake: the URL asked AND, after redirects, the URL that answered.
+  return onWavlake(reset.feedUrl) && (reset.finalUrl === undefined || onWavlake(reset.finalUrl));
+}
+
+/**
+ * The stale-split reset for one track, built from the parsed feed. The three reparse paths
+ * call this, so the channel check (`channelDeclaresValue`, never `v4vValue`) and the final
+ * URL cannot drift apart between them. `fetchedUrl` is the URL this request fetched.
+ */
+export function staleValueResetFor(
+  parsedFeed: Pick<ParsedFeed, 'v4vValue' | 'channelDeclaresValue' | 'finalUrl'>,
+  fetchedUrl: string,
+  storedValue: unknown,
+  label?: string
+): StaleValueReset {
+  return {
+    feedUrl: fetchedUrl,
+    finalUrl: parsedFeed.finalUrl,
+    channelHasValue: parsedFeed.channelDeclaresValue === true && Boolean(parsedFeed.v4vValue?.recipients?.length),
+    storedValue,
+    label,
+  };
 }
 
 export function applyParsedItemFields(
@@ -1828,6 +1859,7 @@ export async function parseRSSFeedWithSegments(feedUrl: string): Promise<ParsedF
   // Where the feed lives now, by the redirects and by its own word (lib/feeds/moved-feed-url.ts).
   feed.finalUrl = finalUrl;
   feed.selfUrl = parseAtomSelfLink(xmlText) || undefined;
+  feed.channelDeclaresValue = channelDeclaresValue(xmlText);
 
   // Then try to extract any music segments
   const segments = await parseMusicSegments(feedUrl, xmlText);

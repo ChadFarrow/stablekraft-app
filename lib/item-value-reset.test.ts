@@ -146,12 +146,98 @@ test('the three reparse paths pass the reset, with the stored value selected; th
   const read = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   for (const f of ['app/api/admin/reparse-feeds/route.ts', 'app/api/admin/feeds/[id]/reparse/route.ts', 'app/api/feeds/refresh-by-url/route.ts']) {
     const src = read(f);
-    assert.match(src, /applyParsedItemFields\(updateData, matchedItem, \{\s*resetStaleValue:/, `${f} must pass resetStaleValue`);
-    assert.match(src, /storedValue: track\.v4vValue/, `${f} must hand over the stored split`);
+    // One helper builds the reset from the parsed feed: the channel check and the final URL
+    // live there, so no route can hand-roll a `channelHasValue` that reads an item's split.
+    assert.match(
+      src,
+      /applyParsedItemFields\(updateData, matchedItem, \{\s*resetStaleValue: staleValueResetFor\(\s*parsedFeed,\s*\w+(\.\w+)?,\s*track\.v4vValue,/,
+      `${f} must pass resetStaleValue built by staleValueResetFor`
+    );
+    assert.doesNotMatch(src, /channelHasValue:/, `${f} must not hand-roll channelHasValue`);
     assert.match(src, /track\.findMany\(\{\s*where: \{ feedId: feed\.id \},\s*select: \{[^}]*v4vValue: true/, `${f} must select v4vValue`);
   }
   // The host check is about where the parsed XML CAME FROM. refresh-by-url is public and fetches the
   // caller's URL (resolvedUrl), which the ladder may map to a Wavlake row from any host (uuid-in-url).
-  assert.match(read('app/api/feeds/refresh-by-url/route.ts'), /feedUrl: resolvedUrl,/, 'refresh-by-url must check the URL it fetched');
+  assert.match(
+    read('app/api/feeds/refresh-by-url/route.ts'),
+    /staleValueResetFor\(\s*parsedFeed,\s*resolvedUrl,/,
+    'refresh-by-url must check the URL it fetched'
+  );
   assert.doesNotMatch(read('app/api/feeds/route.ts'), /resetStaleValue/, 'creating a track has no stale split to reset');
+});
+
+// ── Final review, 2026-12-06 ────────────────────────────────────────────────────────────
+// 1. "The channel has a split" read parsedFeed.v4vValue, which parseV4VFromXML takes from the
+//    FIRST <podcast:value> in the document: an item's split when the channel has none. Then a
+//    track whose item declares none was reset, and its boosts paid ANOTHER track's split.
+// 2. The host check read the URL before redirects. A Wavlake URL that now redirects to another
+//    host (41 albums PI lists on feeds.fountain.fm) would reset from that host's XML.
+import { parseRSSFeedWithSegments, staleValueResetFor } from './rss-parser-db';
+import { channelDeclaresValue } from './feeds/item-block';
+
+const VAL = (name: string) =>
+  `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="${name}" type="lnaddress" address="${name}@x.com" split="100"/></podcast:value>`;
+
+test('channelDeclaresValue reads the channel, never an item or a live item', () => {
+  assert.equal(channelDeclaresValue(`<rss><channel><title>A</title><item><guid>g-1</guid>${VAL('One')}</item><item><guid>g-2</guid></item></channel></rss>`), false);
+  assert.equal(channelDeclaresValue(`<rss><channel>${VAL('Chan')}<item><guid>g</guid></item></channel></rss>`), true);
+  assert.equal(channelDeclaresValue(`<rss><channel><item><guid>g</guid></item>${VAL('Chan')}</channel></rss>`), true, 'after the items');
+  assert.equal(
+    channelDeclaresValue(`<rss><channel><podcast:liveItem status="live">${VAL('Live')}</podcast:liveItem><item><guid>g</guid></item></channel></rss>`),
+    false
+  );
+  assert.equal(channelDeclaresValue(`<rss><channel><podcast:valueTimeSplit startTime="1" duration="2"/></channel></rss>`), false);
+  assert.equal(channelDeclaresValue('not xml'), false);
+});
+
+const parsed = (over: Record<string, unknown> = {}) =>
+  ({ title: 'A', v4vValue: { recipients: [{ name: 'One', address: 'one@x.com', split: 100 }] }, channelDeclaresValue: true, finalUrl: WAVLAKE, ...over }) as any;
+
+test("no reset when the only split in the feed is another item's", () => {
+  const update: any = {};
+  applyParsedItemFields(update, item(), { resetStaleValue: staleValueResetFor(parsed({ channelDeclaresValue: false }), WAVLAKE, OLD_SPLIT, 't') });
+  assert.equal('v4vValue' in update, false);
+});
+
+test('reset when the channel itself declares the split', () => {
+  const update: any = {};
+  applyParsedItemFields(update, item(), { resetStaleValue: staleValueResetFor(parsed(), WAVLAKE, OLD_SPLIT, 't') });
+  assert.equal(update.v4vValue, Prisma.DbNull);
+});
+
+test('no reset when a Wavlake URL ended on another host', () => {
+  const update: any = {};
+  const off = parsed({ finalUrl: 'https://feeds.fountain.fm/abc' });
+  applyParsedItemFields(update, item(), { resetStaleValue: staleValueResetFor(off, WAVLAKE, OLD_SPLIT, 't') });
+  assert.equal('v4vValue' in update, false);
+});
+
+test('reset when a Wavlake URL ended on the new Wavlake host', () => {
+  const update: any = {};
+  const moved = parsed({ finalUrl: 'https://feeds.wavlake.com/v1/album/naddr1qq' });
+  applyParsedItemFields(update, item(), { resetStaleValue: staleValueResetFor(moved, WAVLAKE, OLD_SPLIT, 't') });
+  assert.equal(update.v4vValue, Prisma.DbNull);
+});
+
+// The parse sets both flags. Without this, deleting the line that sets declaresValue kept every
+// test green while the reset silently stopped. An IP literal: no DNS (checks.sh blocks it).
+test('the parser sets declaresValue per item and channelDeclaresValue for the feed', async () => {
+  const xml = (channel: string) => `<?xml version="1.0"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Album</title>
+<item><title>One</title><guid>g-1</guid><enclosure url="https://example.com/1.mp3" type="audio/mpeg" length="1"/>${VAL('One')}</item>
+<item><title>Two</title><guid>g-2</guid><enclosure url="https://example.com/2.mp3" type="audio/mpeg" length="1"/></item>
+${channel}</channel></rss>`;
+  const original = globalThis.fetch;
+  try {
+    for (const [channel, expected] of [[VAL('Chan'), true], ['', false]] as const) {
+      globalThis.fetch = (async () => new Response(xml(channel), { status: 200 })) as typeof fetch;
+      const feed = await parseRSSFeedWithSegments('https://93.184.215.14/feed.xml');
+      assert.equal(feed.channelDeclaresValue, expected, `channel split ${expected ? 'present' : 'absent'}`);
+      const byGuid = new Map(feed.items.map((i) => [i.guid, i.declaresValue]));
+      assert.equal(byGuid.get('g-1'), true);
+      assert.equal(byGuid.get('g-2'), false);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
 });
