@@ -47,6 +47,7 @@ test('a live Podcast Index answer pays its 1% too (Chad, 2026-12-08)', () => {
     ['wavlake@wavlake.com', 10, false],
     ['podcastindex@getalby.com', 1, false],
   ]);
+  assert.deepEqual(valueSplitRecipients([piFee], 'Fallback', { podcastIndexFee: true }), [], 'the 1% alone is not a boost to Podcast Index');
 });
 
 test('the routing TLV, the fallback name and the type from the address survive', () => {

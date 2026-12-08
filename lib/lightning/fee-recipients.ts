@@ -106,7 +106,12 @@ export interface PayableOptions {
  * For the paths that never stored fee rows (the RSS value parsers) and for value-splits.
  */
 export function payableRecipients<T extends SplitRow>(recipients: readonly T[], options: PayableOptions = {}): T[] {
-  return applyFeeRule(recipients)
-    .filter((r) => !isFeeRecipient(r) || (options.podcastIndexFee === true && isPodcastIndexFee(r)))
+  const rows = applyFeeRule(recipients);
+  const paid = rows.filter((r) => !isFeeRecipient(r));
+  // The API's 1% goes beside the rows a live answer pays, never alone: an answer with only that
+  // row pays nothing, so a boost never sends 100% to Podcast Index.
+  if (options.podcastIndexFee !== true || paid.length === 0) return paid;
+  return rows
+    .filter((r) => !isFeeRecipient(r) || isPodcastIndexFee(r))
     .map((r) => (isFeeRecipient(r) ? { ...r, fee: false } : r));
 }

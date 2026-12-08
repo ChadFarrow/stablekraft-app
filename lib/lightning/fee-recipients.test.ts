@@ -123,6 +123,9 @@ test('Podcast Index\'s own 1% is paid only on a live API answer (Chad, 2026-12-0
     ['artist@example.com', 99],
     ['podcastindex@getalby.com', 1],
   ]);
+  // The 1% goes beside what the boost pays, never alone: an answer with only that row pays nothing,
+  // so the boost does not send 100% to Podcast Index.
+  assert.deepEqual(payableRecipients([piFee], live), []);
   // Another fee on top stays unpaid; only Podcast Index's own row is added.
   const blubrry: Row = { name: 'blubrry', type: 'lnaddress', address: 'blubrry@getalby.com', split: 3, fee: true };
   assert.deepEqual(payableRecipients([{ ...artist, split: 100 }, blubrry, piFee], live).map((r) => r.address), [
