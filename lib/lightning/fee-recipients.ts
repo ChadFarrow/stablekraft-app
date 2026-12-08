@@ -8,13 +8,28 @@
  * (a fee on top of 100, such as Podcast Index's own 1%) stays as before: the fee row is not paid.
  * There is no fee-off-the-top math here on purpose.
  *
+ * Chad, 2026-12-07 and 2026-12-08: pay what the feed's value block says, as always, and not the
+ * Podcast Index 1% ("most of the stuff we're doing for stablekraft, we're parsing the feeds
+ * ourselves"). Podcast Index's API adds its own 1% row to the blocks it serves, so Wavlake's
+ * 90 + 10 comes back as 101, and 194 tracks imported through the API hold 100 + 1 (their feeds
+ * have no such row). When the block does not add up to 100 with that row in it, the row is not
+ * the feed's: it is set aside, stays a fee row, and no reader pays it. A feed that puts the 1%
+ * inside its block of 100 is paid as it says. A block of fee rows only pays its rows ("just pay
+ * what's in the block"). The one exception is a live Podcast Index answer at boost time
+ * (`podcastIndexFee`, the value-splits fallback): there the API's 1% is paid too ("I only want to
+ * pay that 1% if we're actually using the API in real time").
+ *
  * Callers pass the split each row will be paid with. Tests: lib/lightning/fee-recipients.test.ts.
  */
 
 interface SplitRow {
   split?: unknown;
   fee?: unknown;
+  address?: unknown;
 }
+
+/** The address of the 1% row that Podcast Index adds to every value block it serves. */
+const PODCAST_INDEX_FEE_ADDRESS = 'podcastindex@getalby.com';
 
 /** fee="true" in the feed: `true`, or the attribute string `'true'`. */
 export function isFeeRecipient(recipient: { fee?: unknown }): boolean {
@@ -27,36 +42,76 @@ function splitValue(split: unknown): number {
   return NaN;
 }
 
-/**
- * True when the block has a fee row and a normal row, every split is a number above 0, and all
- * the splits together add up to exactly 100. Anything unclear keeps the old behaviour.
- */
-function feeRowsAreSplits(recipients: readonly SplitRow[]): boolean {
-  if (!recipients.some(isFeeRecipient)) return false;
-  if (!recipients.some((r) => !isFeeRecipient(r))) return false;
-  let total = 0;
-  for (const r of recipients) {
+function isPodcastIndexFee(recipient: SplitRow): boolean {
+  return (
+    isFeeRecipient(recipient) &&
+    typeof recipient.address === 'string' &&
+    recipient.address.trim().toLowerCase() === PODCAST_INDEX_FEE_ADDRESS
+  );
+}
+
+/** Every split is a number above 0. */
+function splitsArePositive(recipients: readonly SplitRow[]): boolean {
+  return recipients.every((r) => {
     const split = splitValue(r.split);
-    if (!Number.isFinite(split) || split <= 0) return false;
-    total += split;
-  }
+    return Number.isFinite(split) && split > 0;
+  });
+}
+
+/** Every split is a number above 0, and together they add up to exactly 100. */
+function addsUpTo100(recipients: readonly SplitRow[]): boolean {
+  if (recipients.length === 0 || !splitsArePositive(recipients)) return false;
+  const total = recipients.reduce((sum, r) => sum + splitValue(r.split), 0);
   return Math.abs(total - 100) < 1e-9;
 }
 
 /**
- * The block as it is stored: when the rule applies, each fee row becomes a normal row
- * (`fee: false`), so every reader that skips fee rows pays it. Otherwise the rows are unchanged.
- * For the paths that keep fee rows in the stored block (the Podcast Index imports).
+ * The feed's own block: without Podcast Index's 1% row when the block with it does not add up to
+ * 100 (the API added it). "99 + Podcast Index 1" adds up to 100, so there the row is the feed's.
+ */
+function feedBlock<T extends SplitRow>(recipients: readonly T[]): readonly T[] {
+  if (!recipients.some(isPodcastIndexFee) || addsUpTo100(recipients)) return recipients;
+  return recipients.filter((r) => !isPodcastIndexFee(r));
+}
+
+/**
+ * True when the block's fee rows are paid as splits: a fee row next to a normal row in a block
+ * whose splits add up to exactly 100, or a block of fee rows only (every split above 0).
+ * Anything unclear keeps the old behaviour.
+ */
+function feeRowsAreSplits(recipients: readonly SplitRow[]): boolean {
+  if (!recipients.some(isFeeRecipient)) return false;
+  if (!recipients.some((r) => !isFeeRecipient(r))) return splitsArePositive(recipients);
+  return addsUpTo100(recipients);
+}
+
+/**
+ * The block as it is stored: when the rule applies, each fee row of the feed's block becomes a
+ * normal row (`fee: false`), so every reader that skips fee rows pays it. Otherwise the rows are
+ * unchanged. For the paths that keep fee rows in the stored block (the Podcast Index imports).
  */
 export function applyFeeRule<T extends SplitRow>(recipients: readonly T[]): T[] {
-  if (!feeRowsAreSplits(recipients)) return [...recipients];
-  return recipients.map((r) => (isFeeRecipient(r) ? { ...r, fee: false } : r));
+  const block = feedBlock(recipients);
+  if (!feeRowsAreSplits(block)) return [...recipients];
+  return recipients.map((r) => (block.includes(r) && isFeeRecipient(r) ? { ...r, fee: false } : r));
+}
+
+export interface PayableOptions {
+  /** The block is a live Podcast Index answer at boost time: pay the API's own 1% row too. */
+  podcastIndexFee?: boolean;
 }
 
 /**
  * The rows that are paid: `applyFeeRule`, then without the fee rows it did not turn into splits.
- * For the paths that never stored fee rows (the RSS value parsers).
+ * For the paths that never stored fee rows (the RSS value parsers) and for value-splits.
  */
-export function payableRecipients<T extends SplitRow>(recipients: readonly T[]): T[] {
-  return applyFeeRule(recipients).filter((r) => !isFeeRecipient(r));
+export function payableRecipients<T extends SplitRow>(recipients: readonly T[], options: PayableOptions = {}): T[] {
+  const rows = applyFeeRule(recipients);
+  const paid = rows.filter((r) => !isFeeRecipient(r));
+  // The API's 1% goes beside the rows a live answer pays, never alone: an answer with only that
+  // row pays nothing, so a boost never sends 100% to Podcast Index.
+  if (options.podcastIndexFee !== true || paid.length === 0) return paid;
+  return rows
+    .filter((r) => !isFeeRecipient(r) || isPodcastIndexFee(r))
+    .map((r) => (isFeeRecipient(r) ? { ...r, fee: false } : r));
 }
