@@ -31,10 +31,22 @@ test('the Podcast Index episode answer for a Wavlake naddr album pays the artist
   ]);
 });
 
-test('a block of fee rows only gives no recipient, so the route tries its next source', () => {
+test('a block of fee rows only pays what is in it; the API\'s 1% alone gives no recipient, so the route tries its next source', () => {
+  assert.deepEqual(valueSplitRecipients([{ ...wavlakeFee, split: 100 }], 'Fallback').map((r) => [r.address, r.split, r.fee]), [
+    ['wavlake@wavlake.com', 100, false],
+  ]);
   assert.deepEqual(valueSplitRecipients([piFee], 'Fallback'), []);
   assert.deepEqual(valueSplitRecipients(undefined, 'Fallback'), []);
   assert.deepEqual(valueSplitRecipients({ recipients: [artist] }, 'Fallback'), []);
+});
+
+test('a live Podcast Index answer pays its 1% too (Chad, 2026-12-08)', () => {
+  const rows = [{ ...artist, split: 90 }, wavlakeFee, piFee];
+  assert.deepEqual(valueSplitRecipients(rows, 'Fallback', { podcastIndexFee: true }).map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 90, false],
+    ['wavlake@wavlake.com', 10, false],
+    ['podcastindex@getalby.com', 1, false],
+  ]);
 });
 
 test('the routing TLV, the fallback name and the type from the address survive', () => {
@@ -49,4 +61,8 @@ test('the value-splits route maps every source through valueSplitRecipients', ()
   assert.doesNotMatch(src, /function mapRecipients/, 'value-splits maps rows outside the fee rule again');
   const uses = (src.match(/valueSplitRecipients\(/g) || []).length;
   assert.ok(uses >= 3, `value-splits: expected the track, the feed and the Podcast Index source, found ${uses}`);
+  // Only the live Podcast Index lookup pays the API's 1%; the stored track and feed blocks do not.
+  assert.match(src, /valueSplitRecipients\(episode\?\.value\?\.destinations, fallbackName, \{ podcastIndexFee: true \}\)/,
+    'value-splits: the live Podcast Index answer must pay its 1% (podcastIndexFee: true)');
+  assert.equal((src.match(/podcastIndexFee: true/g) || []).length, 1, 'value-splits: a stored block pays the Podcast Index API 1%');
 });

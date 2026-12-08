@@ -47,8 +47,12 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   through `lib/lightning/fee-recipients.ts` (`payableRecipients` where fee rows were dropped, `applyFeeRule` where
   they were stored), and `fee-recipients.test.ts` fails on a path that does its own fee filter. Podcast Index's API
   adds its own 1% row (`podcastindex@getalby.com`, fee="true") to every block it serves, so Wavlake's 90 + 10 comes
-  back as 101. Chad, 2026-12-07: the Podcast Index 1% is not paid; go with what the feed says. So the rule sets that
-  row aside when the other rows add up to exactly 100 ("99 + Podcast Index 1" stays a block of 100 and is paid).
+  back as 101. Chad, 2026-12-07 and 2026-12-08: pay what the feed's block says, as always, and not the Podcast Index
+  1%. So the rule sets that row aside when the block with it does not add up to 100 ("99 + Podcast Index 1" adds up
+  to 100, so the feed put it there, and it is paid). The 194 stored tracks with "100 + Podcast Index 1" came in
+  through the API: their feeds have no such row (three checked on 2026-12-08). A block of fee rows only pays its
+  rows. The live Podcast Index lookup in `/api/lightning/value-splits` is the one place the API's 1% is paid
+  (`podcastIndexFee: true`): "only if we're actually using the API in real time".
   **A reader can undo the rule:** `/api/lightning/value-splits` (VTS segments, remote items) set `fee: false` on every
   row it read, so a VTS boost paid the 1% that 194 stored tracks carry on top of 100 while album and track boosts
   dropped it. It now answers `valueSplitRecipients` (`lib/lightning/value-split-recipients.ts`), the rows of the rule;

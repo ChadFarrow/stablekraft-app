@@ -4,11 +4,13 @@
  *
  * The route used to set `fee: false` on every row it read, so a VTS boost paid the 1% Podcast
  * Index fee on top of 100 that album and track boosts drop. Chad, 2026-12-07: the Podcast Index
- * 1% is not paid; go with what the feed says. Tests: lib/lightning/value-split-recipients.test.ts.
+ * 1% is not paid; go with what the feed says. Chad, 2026-12-08: the one exception is the live
+ * Podcast Index lookup at boost time, which passes `podcastIndexFee`.
+ * Tests: lib/lightning/value-split-recipients.test.ts.
  *
  * No prisma import here, so the test runs without a database.
  */
-import { payableRecipients } from './fee-recipients';
+import { payableRecipients, type PayableOptions } from './fee-recipients';
 
 export interface ValueSplitRecipient {
   name: string;
@@ -27,9 +29,13 @@ export function detectRecipientType(address: string): 'node' | 'lnaddress' {
 }
 
 /** Map raw V4V rows to the response format. An empty list means: try the next source. */
-export function valueSplitRecipients(recipients: unknown, fallbackName: string): ValueSplitRecipient[] {
+export function valueSplitRecipients(
+  recipients: unknown,
+  fallbackName: string,
+  options: PayableOptions = {},
+): ValueSplitRecipient[] {
   if (!Array.isArray(recipients)) return [];
-  return payableRecipients(recipients).map((r: any) => ({
+  return payableRecipients(recipients, options).map((r: any) => ({
     name: r.name || fallbackName,
     type: detectRecipientType(r.address || ''),
     address: r.address || '',

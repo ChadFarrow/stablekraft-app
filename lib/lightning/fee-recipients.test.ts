@@ -92,9 +92,43 @@ test('a missing, zero or unreadable split keeps today\'s behaviour', () => {
   }
 });
 
-test('a block of fee rows only is not paid', () => {
-  assert.deepEqual(payableRecipients([{ ...wavlakeFee, split: 100 }]), []);
-  assert.deepEqual(payableRecipients([{ ...wavlakeFee, split: 60 }, { ...piFee, split: 40 }]), []);
+test('a block of fee rows only pays what is in it (Chad, 2026-12-08: "just pay what\'s in the block")', () => {
+  assert.deepEqual(payableRecipients([{ ...wavlakeFee, split: 100 }]).map((r) => [r.address, r.split, r.fee]), [
+    ['wavlake@wavlake.com', 100, false],
+  ]);
+  // Podcast Index at 40 inside a block of 100 is in the feed, so it is paid too.
+  assert.deepEqual(payableRecipients([{ ...wavlakeFee, split: 60 }, { ...piFee, split: 40 }]).map((r) => [r.address, r.split]), [
+    ['wavlake@wavlake.com', 60],
+    ['podcastindex@getalby.com', 40],
+  ]);
+  // Only the 1% that the Podcast Index API adds: nothing from the feed, so nothing is paid.
+  assert.deepEqual(payableRecipients([piFee]), []);
+  // The 1% on top of a feed's fee-only block is the API's, so only the feed's row is paid.
+  assert.deepEqual(payableRecipients([wavlakeFee, piFee]).map((r) => [r.address, r.split]), [['wavlake@wavlake.com', 10]]);
+});
+
+test('Podcast Index\'s own 1% is paid only on a live API answer (Chad, 2026-12-08: "if we\'re actually using the API in real time")', () => {
+  const live = { podcastIndexFee: true };
+  assert.deepEqual(payableRecipients([artist, wavlakeFee, piFee], live).map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 90, undefined],
+    ['wavlake@wavlake.com', 10, false],
+    ['podcastindex@getalby.com', 1, false],
+  ]);
+  assert.deepEqual(payableRecipients([{ ...artist, split: 100 }, piFee], live).map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 100, undefined],
+    ['podcastindex@getalby.com', 1, false],
+  ]);
+  // 99 + 1 already pays the row: it is not paid twice.
+  assert.deepEqual(payableRecipients([{ ...artist, split: 99 }, piFee], live).map((r) => [r.address, r.split]), [
+    ['artist@example.com', 99],
+    ['podcastindex@getalby.com', 1],
+  ]);
+  // Another fee on top stays unpaid; only Podcast Index's own row is added.
+  const blubrry: Row = { name: 'blubrry', type: 'lnaddress', address: 'blubrry@getalby.com', split: 3, fee: true };
+  assert.deepEqual(payableRecipients([{ ...artist, split: 100 }, blubrry, piFee], live).map((r) => r.address), [
+    'artist@example.com',
+    'podcastindex@getalby.com',
+  ]);
 });
 
 test('a block with no fee row is returned as it is', () => {

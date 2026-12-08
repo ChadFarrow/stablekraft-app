@@ -148,8 +148,9 @@ export async function GET(request: NextRequest) {
       try {
         const episode = await podcastIndexAPI.getEpisodeByGuid(feedGuid, itemGuid);
         const fallbackName = episode?.feedTitle || 'Unknown';
-        // Podcast Index adds its own 1% row here; the fee rule sets it aside (Chad, 2026-12-07).
-        const recipients = valueSplitRecipients(episode?.value?.destinations, fallbackName);
+        // A live Podcast Index lookup: its own 1% row is paid here, and only here (Chad, 2026-12-08:
+        // "I only want to pay that 1% if we're actually using the API in real time").
+        const recipients = valueSplitRecipients(episode?.value?.destinations, fallbackName, { podcastIndexFee: true });
         if (recipients.length > 0) {
           logger.info('Found value splits via Podcast Index API', { feedGuid, itemGuid, recipientsCount: recipients.length });
           return successResponse(recipients, episode?.feedTitle || fallbackName);
