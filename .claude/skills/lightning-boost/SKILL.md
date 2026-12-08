@@ -16,6 +16,7 @@ npx tsx --test lib/nostr/boost-note.test.ts         # i/k identifier pairs; who 
 npx tsx --test lib/feeds/channel-persons.test.ts    # Feed.persons written on every parse AND read by every boost path
 npx tsx --test lib/playlist/db-track.test.ts        # playlist feedGuid is the FEED guid, never the item guid
 npx tsx --test lib/lightning/fee-recipients.test.ts # which fee="true" rows are paid; every parse path uses the rule
+npx tsx --test lib/lightning/value-split-recipients.test.ts # what /api/lightning/value-splits pays; only the live PI lookup pays PI's 1%
 ```
 
 ---
@@ -97,8 +98,10 @@ LNURL payments use [BoostBox](https://tardbox.com) for Podcasting 2.0 boost meta
 
 ---
 
-## Fee rows (`lib/lightning/fee-recipients.ts`, #334)
-A `fee="true"` recipient inside a value block whose splits add up to exactly 100 is stored as `fee: false` and paid as a normal split, whoever it names (Chad, 2026-12-07: "every host"): Wavlake's naddr feeds (artist 90 + `wavlake@wavlake.com` 10), Fountain's `boostbot@fountain.fm` 1, op3.dev 1, and "99 + a Podcast Index 1% row". For a block of 100 that gives the same amounts as the spec's fee-off-the-top math. Any other fee row (the Podcast Index 1% on top of 100, Podcast Index's own 1% added to a Wavlake block, sum 101) stays `fee: true`, and every boost reader drops it, as before. The four RSS value parsers use `payableRecipients`, the ten Podcast Index import copies `applyFeeRule`; `fee-recipients.test.ts` fails on a parse path that filters fee rows itself. `/api/lightning/value-splits` (VTS, remote items) sets `fee: false` on every row and so pays the 1% on top too: an old mismatch, Chad's call. The manual `scripts/` keep their own fee handling → `docs/catalog-data.md`.
+## Fee rows (`lib/lightning/fee-recipients.ts`, #334, #336)
+**Pay what the value block says, plus the separate 2-sat StableKraft fee** (Chad, 2026-12-08: "we've always just read what's in the value block for stablekraft and paid that with the 2 sat stablekraft fee on top"). A `fee="true"` recipient inside a block whose splits add up to exactly 100 is stored as `fee: false` and paid as a normal split, whoever it names ("every host", #334): Wavlake's naddr feeds (artist 90 + `wavlake@wavlake.com` 10), Fountain's `boostbot@fountain.fm` 1, op3.dev 1, and a feed's own "99 + Podcast Index 1". For a block of 100 that gives the same amounts as the spec's fee-off-the-top math. A block of fee rows only pays its rows ("just pay what's in the block").
+**The one row not paid is the 1% that the Podcast Index API adds** (`podcastindex@getalby.com`, fee="true") to every block it serves: it is set aside whenever the block with it does not add up to 100. The 194 stored tracks with "100 + Podcast Index 1" came in through the API; their feeds have no such row. Chad: "I only want to pay that 1% if we're actually using the API in real time", so the live `getEpisodeByGuid` fallback in `/api/lightning/value-splits` (a track not in the catalog) passes `podcastIndexFee: true` and pays it, but never alone (an answer with only that row pays nothing). A test pins that it is the only caller. Any other fee on top of 100 (blubrry 3, one stored track) stays unpaid.
+The four RSS value parsers use `payableRecipients`, the ten Podcast Index import copies `applyFeeRule`, and `/api/lightning/value-splits` maps through `valueSplitRecipients` (`lib/lightning/value-split-recipients.ts`); it used to set `fee: false` on every row, so VTS boosts paid the API's 1%. `fee-recipients.test.ts` and `value-split-recipients.test.ts` fail on a path that filters or maps fee rows itself. The manual `scripts/` keep their own fee handling → `docs/catalog-data.md`.
 
 ---
 
