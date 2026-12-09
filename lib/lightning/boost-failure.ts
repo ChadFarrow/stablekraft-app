@@ -22,6 +22,8 @@ export type BoostFailureCategory =
   | 'keysend-unsupported'
   | 'no-v4v-config'
   | 'lnurl-error'
+  | 'outcome-unknown'
+  | 'feed-routing-record'
   | 'network'
   | 'unknown';
 
@@ -65,6 +67,15 @@ function matchCategory(text: string): BoostFailureCategory {
   // "wallet", and the no-route message contains "network", so the specific
   // diagnoses have to be tested before the generic ones.
   if (text.includes('value4value') || text.includes('no v4v')) return 'no-v4v-config';
+
+  // The wallet did not confirm the payment, so it may have been paid (PAYMENT_OUTCOME_UNKNOWN_ERROR
+  // in keysend-outcome.ts). Before every other rung: the row is not a plain failure, and a joined
+  // error list that holds it may also name a timeout or a route.
+  if (text.includes('may have been paid')) return 'outcome-unknown';
+
+  // The feed gives a recipient a routing record that is not valid, so that recipient was not paid
+  // (ROUTING_RECORD_REFUSED_ERROR in routing-record.ts).
+  if (text.includes('payment record that is not valid')) return 'feed-routing-record';
   if (text.includes('insufficient')) return 'insufficient-balance';
 
   if (text.includes('no wallet connected') || text.includes('must be unlocked')) {
