@@ -4,8 +4,10 @@
  * StableKraft used to drop every fee row ("Podcastindex.org fee injection"). Wavlake's naddr
  * feeds (2026-12) declare the artist at 90 and `wavlake@wavlake.com` at 10 with fee="true", so the
  * artist got 100% and Wavlake nothing. Chad, 2026-12-07: when the splits add up to 100 and a row
- * says fee, the row is inside the value block, so pay it as a normal split. Every other fee case
- * (a fee on top of 100, such as Podcast Index's own 1%) stays as before: the fee row is not paid.
+ * says fee, the row is inside the value block, so pay it as a normal split. Chad, 2026-12-09
+ * (Telegram 597, "Yes"): pay every split in the value block, also a fee-marked split that a feed
+ * adds on top of 100 (blubrry 3 on 100): "if it's a split in the value block, it doesn't matter
+ * what it's called". Such a row is paid as its share of what the block adds up to (3 of 103).
  * There is no fee-off-the-top math here on purpose.
  *
  * Chad, 2026-12-07 and 2026-12-08: pay what the feed's value block says, as always, and not the
@@ -28,8 +30,15 @@ interface SplitRow {
   address?: unknown;
 }
 
-/** The address of the 1% row that Podcast Index adds to every value block it serves. */
-const PODCAST_INDEX_FEE_ADDRESS = 'podcastindex@getalby.com';
+/**
+ * The addresses of the 1% row that Podcast Index adds to every value block it serves: its Lightning Address
+ * today, its node in the older form. The one stored track on 2026-12-09 with a fee on top of 100 (Protologic
+ * Music, blubrry 3) holds the node form, and Podcast Index's answer for it today holds the address form.
+ */
+const PODCAST_INDEX_FEE_ADDRESSES = new Set([
+  'podcastindex@getalby.com',
+  '03ae9f91a0cb8ff43840e3c322c4c61f019d8c1c3cea15a25cfc425ac605e61a4a',
+]);
 
 /** fee="true" in the feed: `true`, or the attribute string `'true'`. */
 export function isFeeRecipient(recipient: { fee?: unknown }): boolean {
@@ -46,7 +55,7 @@ function isPodcastIndexFee(recipient: SplitRow): boolean {
   return (
     isFeeRecipient(recipient) &&
     typeof recipient.address === 'string' &&
-    recipient.address.trim().toLowerCase() === PODCAST_INDEX_FEE_ADDRESS
+    PODCAST_INDEX_FEE_ADDRESSES.has(recipient.address.trim().toLowerCase())
   );
 }
 
@@ -75,14 +84,14 @@ function feedBlock<T extends SplitRow>(recipients: readonly T[]): readonly T[] {
 }
 
 /**
- * True when the block's fee rows are paid as splits: a fee row next to a normal row in a block
- * whose splits add up to exactly 100, or a block of fee rows only (every split above 0).
- * Anything unclear keeps the old behaviour.
+ * True when the block's fee rows are paid as splits: the block (already without the API's 1%) has
+ * a fee row, and every split in it is above 0.
  */
 function feeRowsAreSplits(recipients: readonly SplitRow[]): boolean {
-  if (!recipients.some(isFeeRecipient)) return false;
-  if (!recipients.some((r) => !isFeeRecipient(r))) return splitsArePositive(recipients);
-  return addsUpTo100(recipients);
+  // Every fee row of the feed's block is a split (Chad, 2026-12-09: "if it's a split in the value
+  // block, it doesn't matter what it's called"), on top of 100 too. A block with a missing, zero
+  // or unreadable split keeps its fee rows unpaid: a reader would count that split as 100.
+  return recipients.some(isFeeRecipient) && splitsArePositive(recipients);
 }
 
 /**
