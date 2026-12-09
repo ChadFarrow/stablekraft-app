@@ -82,9 +82,11 @@ export class LNURLService {
    *
    * The URLs come from feeds and from LNURL servers (a Lightning Address domain, a decoded
    * bech32 LNURL, a payRequest callback, a verify URL), so each one gets the same checks as the
-   * three /api/lightning/lnurl proxy routes: https only, no private or loopback host, every
-   * redirect hop re-checked, and a capped body. In the browser these methods call those routes
-   * instead, so this runs only when the class is used on the server.
+   * three /api/lightning/lnurl proxy routes: https only, no private or loopback host name or IP
+   * literal, every redirect hop re-checked, and a capped body. Like those routes it checks the
+   * name as written, not the address DNS returns for it (fetchFeed in lib/feed-fetch.ts does
+   * that, server only). In the browser these methods call those routes instead, so this runs
+   * only when the class is used on the server.
    */
   private static async fetchServerJson(url: string): Promise<any> {
     const result = await safeFetch(url, {

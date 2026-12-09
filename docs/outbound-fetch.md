@@ -80,8 +80,10 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
 - **`LNURLService` fetches through `safeFetch` on the server too** (2026-12-09). In the browser its methods call
   the three `/api/lightning/lnurl/*` proxies, which already used `safeFetch`; the server branches of
   `resolveLightningAddress`, `resolveLNURL`, `requestInvoice` and `checkPaymentStatus` used a bare `fetch` on a
-  URL that comes from a feed or an LNURL server. They now share `fetchServerJson` (https only, no private host,
-  every redirect hop re-checked, body capped at `MAX_JSON_BYTES`). No route uses the class on the server today: the
+  URL that comes from a feed or an LNURL server. They now share `fetchServerJson` (https only, no private host
+  name or IP literal, every redirect hop re-checked, body capped at `MAX_JSON_BYTES`). Like the proxies it checks
+  the name as written, NOT the address DNS returns (a public name that resolves to a private address passes);
+  `fetchFeed` is the one path that checks the DNS answer. No route uses the class on the server today: the
   unused `POST /api/lightning/boost` was removed (0 requests in Railway's HTTP logs, 2026-11-01 to 2026-12-09), and
   `lnurl-server-fetch.test.ts` fails when an `app/api` route builds invoices or keysend records by itself. Payments
   are made by the client → `auth-and-security`.
