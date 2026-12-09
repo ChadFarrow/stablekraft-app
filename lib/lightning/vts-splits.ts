@@ -9,10 +9,12 @@
  *   Wavlake 16180339, Fountain 906608) which account to credit. Both paths rebuilt each row as
  *   `{ name, address, split, type }`, so 11,497 of the 23,531 remote rows behind 7,613 of 9,441
  *   VTS segments reached the node with no account on them.
- * - **Rows merge by destination, never by name.** A destination is the address (case ignored)
- *   plus the routing key: two artists on one Wavlake node have one address and two accounts.
- *   Both paths merged by display name, so two different wallets with one name became one payment
- *   to whichever address won.
+ * - **Every split entry is its own payment, never combined.** Both paths merged rows by display
+ *   name, so two different wallets with one name became one payment to whichever address won.
+ *   Chad, 2026-12-09 (Telegram 617): "we need to treat every lightning payment split entry as its
+ *   own payment and never combine them because that's how the features are built". A show whose
+ *   host plays their own music lists the same person, address and key, in both blocks: that is two
+ *   entries and two payments. So there is no merge at all, not even by address and routing key.
  *
  * Kept dependency-free (no React, no Prisma), so it tests under `node:test`.
  */
@@ -73,37 +75,12 @@ function scale(rows: readonly BoostSplit[], percentage: number, isHost: boolean)
   return rows.map(r => ({ ...r, split: Math.round(((r.split || 100) / total) * percentage), isHost }));
 }
 
-/** Address (case ignored) plus routing key: what one payment goes to. */
-function destinationKey(r: BoostSplit): string {
-  return [r.address.trim().toLowerCase(), r.customKey ?? '', r.customValue ?? ''].join('\u0000');
-}
-
-/**
- * One row per destination; the shares of a destination listed twice are added up. The first row
- * of a destination keeps its name, type and `isHost`. The input is not changed.
- */
-export function mergeSameDestination(rows: readonly BoostSplit[]): BoostSplit[] {
-  const out: BoostSplit[] = [];
-  const seen = new Map<string, number>();
-  for (const r of rows) {
-    const key = destinationKey(r);
-    const at = seen.get(key);
-    if (at !== undefined) {
-      out[at] = { ...out[at], split: out[at].split + r.split };
-    } else {
-      seen.set(key, out.length);
-      out.push({ ...r });
-    }
-  }
-  return out;
-}
-
 /**
  * The song's rows scaled to `remotePercentage`, then — below 100 — the show's rows scaled to the
- * rest and marked `isHost`, merged by destination. Song rows come first.
+ * rest and marked `isHost`. Song rows come first. One row out for every row in: nothing is merged.
  */
 export function blendVtsSplits(remote: readonly BoostSplit[], host: readonly BoostSplit[], remotePercentage: number): BoostSplit[] {
   const song = scale(remote, remotePercentage, false);
   const show = remotePercentage < 100 ? scale(host, 100 - remotePercentage, true) : [];
-  return mergeSameDestination([...song, ...show]);
+  return [...song, ...show];
 }

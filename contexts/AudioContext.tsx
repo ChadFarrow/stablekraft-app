@@ -16,8 +16,7 @@ import { useBitcoinConnect } from '@/components/Lightning/BitcoinConnectProvider
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { ValueRecipient } from '@/lib/lightning/value-parser';
 import { reportBoost } from '@/lib/lightning/report-boost';
-import { blendVtsSplits, boostSplitsFromApi, mergeSameDestination, type BoostSplit } from '@/lib/lightning/vts-splits';
-import { trySendPlatformFee } from '@/lib/lightning/platform-fee';
+import { blendVtsSplits, boostSplitsFromApi, type BoostSplit } from '@/lib/lightning/vts-splits';
 import { resolveAutoBoostSenderName, resolveBoostSenderName } from '@/lib/lightning/sender-name';
 import { hasV4V as checkHasV4V, getV4VRecipients, getPrimaryRecipient, getPrimaryRecipientObject, formatValueSplitsForBoost } from '@/lib/v4v-utils';
 import { purgeLegacyAudioCache } from '@/lib/legacy-audio-cache';
@@ -764,7 +763,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       let artistName = album.artist || 'Unknown Artist';
 
       // Built by lib/lightning/vts-splits.ts: every row keeps its routing key (customKey/customValue),
-      // and rows merge by destination, never by name.
+      // and every split entry is its own payment: nothing is merged (Chad, 2026-12-09).
       let blended: BoostSplit[] = [];
 
       if (hasRemoteItem) {
@@ -825,7 +824,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           console.log('⚡ Chapter auto-boost skipped: no V4V recipients for segment or show');
           return;
         }
-        blended = mergeSameDestination(hostSplits);
+        // Every split entry is its own payment (Chad, 2026-12-09): nothing is merged.
+        blended = hostSplits;
       }
 
       console.log(`⚡ Chapter auto-boost starting: ${amount} sats for "${trackTitle}"${hasRemoteItem ? ` by ${artistName} (remote ${remotePercentage}%)` : ' (show-level)'}`);
@@ -897,21 +897,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (multiResult.success || multiResult.isPartialSuccess) {
         console.log(`✅ Chapter auto-boost successful: ${amount} sats for "${trackTitle}"`);
 
-        // The 2 sat StableKraft fee, a payment of its own after a boost that paid, as the boost
-        // button sends it (Chad, 2026-12-09). The track-end AutoBoost sends none (Chad: "No").
-        // A failed fee never fails the boost: it goes into the report.
-        const fee = await trySendPlatformFee(
-          { trackTitle, helipadMetadata, boostboxUrls: multiResult.boostboxUrls },
-          { sendPayment },
-        );
-        if (fee.feeStatus === 'failed') console.warn('⚠️ Chapter auto-boost platform fee failed:', fee.feeError);
+        // No 2 sat StableKraft fee here: it goes only with a boost a person sends from a Boost
+        // button, never with an automatic payment (Chad, 2026-12-09, Telegram 619 and 621).
 
         await reportBoost({
           ...chapterBoostReport,
           preimage: multiResult.primaryPreimage,
           status: 'succeeded',
-          feeStatus: fee.feeStatus,
-          feeError: fee.feeError,
           // isPartialSuccess means some recipients got nothing, and multiResult.errors
           // is replaced by a "Partial success: 2/3" summary at that point — carry it
           // so a partly-paid VTS segment is distinguishable from a fully-paid one.

@@ -8,13 +8,20 @@
  * behind 7,613 of 9,441 VTS segments carried one. They also merged rows by NAME, so two different
  * wallets with one display name became one payment.
  *
+ * Chad, 2026-12-09 (Telegram 617): "we need to treat every lightning payment split entry as its own
+ * payment and never combine them because that's how the features are built" — a show whose host plays
+ * their own music lists the same person in the song block and the show block. So no merge at all: not
+ * by name, and not by the same address and routing key either.
+ *
  *   npx tsx --test lib/lightning/vts-splits.test.ts
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { boostSplitsFromApi, blendVtsSplits, mergeSameDestination, type BoostSplit } from './vts-splits';
+import { boostSplitsFromApi, blendVtsSplits, type BoostSplit } from './vts-splits';
+import * as vtsSplits from './vts-splits';
+import { ValueSplitsService } from './value-splits';
 
 const WAVLAKE_NODE = '03aaaa0000000000000000000000000000000000000000000000000000000000aa';
 const FOUNTAIN_NODE = '03bbbb0000000000000000000000000000000000000000000000000000000000bb';
@@ -89,40 +96,56 @@ test('no song recipients gives no song share and no division by zero', () => {
   assert.deepEqual(blendVtsSplits([], host, 60).map(r => [r.name, r.split, r.isHost]), [['Host', 40, true]]);
 });
 
-test('two wallets with one display name stay two payments (Bowl After Bowl: "DuhLaurien")', () => {
-  const out = mergeSameDestination([
+test('two entries with one name stay two payments (Bowl After Bowl: "DuhLaurien")', () => {
+  const out = blendVtsSplits([
     { name: 'DuhLaurien', address: '0368fed1c2fc35aa', split: 45, type: 'node' },
     { name: 'DuhLaurien', address: 'duhlaurien@getalby.com', split: 5, type: 'lnaddress' },
+  ], [], 100);
+  assert.deepEqual(out.map(r => [r.name, r.address, r.split]), [
+    ['DuhLaurien', '0368fed1c2fc35aa', 90],
+    ['DuhLaurien', 'duhlaurien@getalby.com', 10],
   ]);
-  assert.equal(out.length, 2);
-  assert.deepEqual(out.map(r => r.split), [45, 5]);
 });
 
-test('two artists on one shared node stay two payments: the routing key tells them apart', () => {
-  const out = mergeSameDestination(boostSplitsFromApi([wavlakeArtist('One', 'acct-1', 50), wavlakeArtist('Two', 'acct-2', 50)], 'U'));
+test('two entries with the same address and key stay two payments: a host who plays their own music (Chad, 2026-12-09)', () => {
+  const song = boostSplitsFromApi([wavlakeArtist('Artist', 'acct-1', 100)], 'U');
+  const show = boostSplitsFromApi([wavlakeArtist('Artist', 'acct-1', 100)], 'U');
+  const out = blendVtsSplits(song, show, 90);
+  assert.deepEqual(out.map(r => [r.name, r.customValue, r.split, r.isHost]), [
+    ['Artist', 'acct-1', 90, false],
+    ['Artist', 'acct-1', 10, true],
+  ]);
+});
+
+test('the same Lightning Address twice in one block stays two payments', () => {
+  const out = blendVtsSplits([
+    { name: 'Steven', address: 'Steven@getalby.com', split: 3, type: 'lnaddress' },
+    { name: 'Sovereign Feeds', address: 'steven@getalby.com', split: 2, type: 'lnaddress' },
+  ], [], 100);
+  assert.deepEqual(out.map(r => [r.name, r.split]), [['Steven', 60], ['Sovereign Feeds', 40]]);
+});
+
+test('two artists on one shared node stay two payments', () => {
+  const out = blendVtsSplits(boostSplitsFromApi([wavlakeArtist('One', 'acct-1', 50), wavlakeArtist('Two', 'acct-2', 50)], 'U'), [], 100);
   assert.deepEqual(out.map(r => [r.name, r.customValue, r.split]), [['One', 'acct-1', 50], ['Two', 'acct-2', 50]]);
 });
 
-test('the same destination twice becomes one payment with both shares', () => {
-  const out = mergeSameDestination([
-    { name: 'Artist', address: WAVLAKE_NODE, split: 45, type: 'node', customKey: '16180339', customValue: 'acct-1', isHost: false },
-    { name: 'Artist (host feed)', address: WAVLAKE_NODE.toUpperCase(), split: 5, type: 'node', customKey: '16180339', customValue: 'acct-1', isHost: true },
-    { name: 'Steven', address: 'Steven@getalby.com', split: 3, type: 'lnaddress' },
-    { name: 'Sovereign Feeds', address: 'steven@getalby.com', split: 2, type: 'lnaddress' },
-  ]);
-  assert.deepEqual(out, [
-    { name: 'Artist', address: WAVLAKE_NODE, split: 50, type: 'node', customKey: '16180339', customValue: 'acct-1', isHost: false },
-    { name: 'Steven', address: 'Steven@getalby.com', split: 5, type: 'lnaddress' },
-  ]);
+test('the blend never drops or joins an entry: one row out for every row in', () => {
+  const rows = (n: number, prefix: string): BoostSplit[] =>
+    Array.from({ length: n }, (_, i) => ({ name: 'Same', address: 'same@x.com', split: 10 + i, type: 'lnaddress', customKey: '696969', customValue: prefix }));
+  for (const [r, h, pct] of [[3, 2, 90], [1, 4, 50], [5, 0, 100], [2, 3, 100]] as const) {
+    const out = blendVtsSplits(rows(r, 'a'), rows(h, 'a'), pct);
+    assert.equal(out.length, r + (pct < 100 ? h : 0), `${r} song + ${h} show rows at ${pct}%`);
+  }
+  assert.equal((vtsSplits as Record<string, unknown>).mergeSameDestination, undefined, 'vts-splits.ts exports a combine step again');
 });
 
-test('mergeSameDestination does not change the rows it was given', () => {
-  const input: BoostSplit[] = [
-    { name: 'A', address: 'a@b.com', split: 1, type: 'lnaddress' },
-    { name: 'A', address: 'a@b.com', split: 2, type: 'lnaddress' },
-  ];
-  mergeSameDestination(input);
-  assert.deepEqual(input.map(r => r.split), [1, 2]);
+test('the payment layer gives every entry its own amount, also two with one address', () => {
+  const amounts = ValueSplitsService.calculateSplitAmounts([
+    { name: 'Artist', address: 'same@x.com', split: 90, type: 'lnaddress' },
+    { name: 'Artist', address: 'same@x.com', split: 10, type: 'lnaddress' },
+  ] as any, 1000);
+  assert.deepEqual(amounts.map((a: any) => a.amount), [900, 100]);
 });
 
 // ── The two pay paths must go through these helpers, not rebuild rows of their own ──────────
@@ -179,9 +202,10 @@ for (const p of PATHS) {
     }
   });
 
-  test(`${p.file}: recipients merge by destination, never by name`, () => {
+  test(`${p.file}: every split entry stays its own payment, never combined (Chad, 2026-12-09)`, () => {
     const code = region(p.file, p.start, p.end);
-    assert.doesNotMatch(code, /\.name\s*\|\|\s*''\)\.toLowerCase\(\)/, `${p.file} keys a merge on the recipient name — use mergeSameDestination`);
-    assert.match(code, /blendVtsSplits|mergeSameDestination/, `${p.file} must build its rows with lib/lightning/vts-splits.ts`);
+    assert.doesNotMatch(code, /\.name\s*\|\|\s*''\)\.toLowerCase\(\)/, `${p.file} keys a merge on the recipient name`);
+    assert.doesNotMatch(code, /mergeSameDestination|\.split\s*\+=/, `${p.file} combines two split entries into one payment`);
+    assert.match(code, /blendVtsSplits/, `${p.file} must build its rows with lib/lightning/vts-splits.ts`);
   });
 }
