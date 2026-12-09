@@ -55,3 +55,10 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `sendPlatformFeeMetaboost` runs once, from `sendBoost`, which only the modal's Send click starts. Telegram 599 had
   added the fee to chapter AutoBoost for a few hours; 619 took it back. Pinned by
   `lib/lightning/boost-fee-scope.test.ts`, which also fails when any file but `BoostButton.tsx` reads the fee address.
+- **A track-end AutoBoost that leaves a row unpaid says so** (2026-12-09). `sendMultiRecipientPayment` calls a boost a
+  success when ONE row is paid, and `isPartialSuccess` is false below 50% paid, so a real AutoBoost that paid 2 of 5
+  rows reported `succeeded` with no `failedRecipients` and toasted the full amount: the unpaid rows reached neither the
+  Railway log nor `BoostFailure`. `triggerAutoBoost` now takes the unpaid rows and the toast from
+  `lib/lightning/autoboost-outcome.ts`, which decides from `failedPayments`, never from the rate. Pinned by
+  `lib/lightning/autoboost-outcome.test.ts` and `npm run e2e:autoboost`. The chapter path already sent its unpaid rows;
+  its toast still says the full amount.
