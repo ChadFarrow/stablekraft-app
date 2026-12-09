@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sendPlatformFee, type PlatformFeeDeps } from './platform-fee';
+import { sendPlatformFee, trySendPlatformFee, type PlatformFeeDeps } from './platform-fee';
 import { LIGHTNING_CONFIG } from './config';
 
 function fakeDeps(over: Partial<PlatformFeeDeps> = {}) {
@@ -74,6 +74,19 @@ test('an LNURL error fails the fee and pays nothing', async () => {
   assert.equal(calls.send.length, 0);
 });
 
+test('trySendPlatformFee reports sent, or failed with a reason, and never throws', async () => {
+  assert.deepEqual(await trySendPlatformFee({ trackTitle: 'Song', helipadMetadata: base }, fakeDeps().deps), { feeStatus: 'sent' });
+  const wallet = fakeDeps({ sendPayment: async () => ({ error: 'insufficient balance' }) });
+  assert.deepEqual(await trySendPlatformFee({ trackTitle: 'Song', helipadMetadata: base }, wallet.deps), { feeStatus: 'failed', feeError: 'insufficient balance' });
+  // Review of #338: an error with an empty message was reported as sent.
+  for (const thrown of [new Error(''), '', undefined, null]) {
+    const deps = fakeDeps({ payLightningAddress: async () => { throw thrown; } }).deps;
+    const out = await trySendPlatformFee({ trackTitle: 'Song', helipadMetadata: base }, deps);
+    assert.equal(out.feeStatus, 'failed', `thrown ${String(thrown)}`);
+    assert.ok(out.feeError && out.feeError.length > 0, `thrown ${String(thrown)} needs a reason`);
+  }
+});
+
 // ── Chapter AutoBoost sends it after a paid boost, and reports how it went ──────────────────
 
 const audio = readFileSync(join(__dirname, '..', '..', 'contexts/AudioContext.tsx'), 'utf8');
@@ -83,16 +96,16 @@ test('chapter AutoBoost sends the fee only after a paid boost, and reports feeSt
   assert.ok(chapter.length > 0, 'triggerChapterAutoBoost not found');
   const paid = chapter.indexOf('if (multiResult.success || multiResult.isPartialSuccess)');
   const unpaid = chapter.indexOf('} else {', paid);
-  const fee = chapter.indexOf('sendPlatformFee(');
-  assert.ok(paid >= 0 && fee > paid && fee < unpaid, 'sendPlatformFee must run inside the paid branch, and nowhere else');
-  assert.equal(chapter.split('sendPlatformFee(').length - 1, 1, 'one fee per boost');
+  const fee = chapter.indexOf('trySendPlatformFee(');
+  assert.ok(paid >= 0 && fee > paid && fee < unpaid, 'trySendPlatformFee must run inside the paid branch, and nowhere else');
+  assert.equal(chapter.split(/sendPlatformFee\(/i).length - 1, 1, 'one fee per boost');
   assert.match(chapter.slice(paid, unpaid), /feeStatus/, 'the success report must carry feeStatus');
 });
 
 test('the track-end AutoBoost sends no fee (Chad, 2026-12-09: "No")', () => {
   const trackEnd = audio.slice(audio.indexOf('const triggerAutoBoost = useCallback('), audio.indexOf('const triggerChapterAutoBoost = useCallback('));
   assert.ok(trackEnd.length > 0, 'triggerAutoBoost not found');
-  assert.doesNotMatch(trackEnd, /sendPlatformFee/);
+  assert.doesNotMatch(trackEnd, /sendPlatformFee/i);
   const hook = readFileSync(join(__dirname, '..', '..', 'hooks/useAutoBoost.ts'), 'utf8');
-  assert.doesNotMatch(hook, /sendPlatformFee/);
+  assert.doesNotMatch(hook, /sendPlatformFee/i);
 });

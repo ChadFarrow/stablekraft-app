@@ -42,6 +42,8 @@ test('a numeric routing key from untyped JSON is kept as a string', () => {
 
 test('fee rows, rows with no address and a non-array answer give nothing', () => {
   assert.deepEqual(boostSplitsFromApi([{ name: 'Fee', address: 'fee@x.com', split: 1, fee: true }, { name: 'Empty', split: 5 }], 'F'), []);
+  // fee="true" from a feed is the string; the rule's own reader counts it too (review of #338).
+  assert.deepEqual(boostSplitsFromApi([{ name: 'Fee', address: 'fee@x.com', split: 1, fee: 'true' }], 'F'), []);
   assert.deepEqual(boostSplitsFromApi(null, 'F'), []);
   assert.deepEqual(boostSplitsFromApi({ recipients: [] }, 'F'), []);
 });

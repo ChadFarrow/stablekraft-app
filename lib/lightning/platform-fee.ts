@@ -63,3 +63,23 @@ export async function sendPlatformFee(params: PlatformFeeParams, deps: PlatformF
   const result = await deps.sendPayment(invoice);
   if (result.error) throw new Error(result.error);
 }
+
+export interface PlatformFeeReport {
+  feeStatus: 'sent' | 'failed';
+  feeError?: string;
+}
+
+/**
+ * sendPlatformFee for a caller that only reports the result: it never throws, and a failure always carries a
+ * reason. An error with an empty message (or a thrown non-Error) used to read as falsy and report the fee as
+ * sent (review of #338).
+ */
+export async function trySendPlatformFee(params: PlatformFeeParams, deps: PlatformFeeDeps): Promise<PlatformFeeReport> {
+  try {
+    await sendPlatformFee(params, deps);
+    return { feeStatus: 'sent' };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : error == null ? '' : String(error);
+    return { feeStatus: 'failed', feeError: reason.trim() || 'Platform fee failed' };
+  }
+}

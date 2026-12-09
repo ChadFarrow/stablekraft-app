@@ -16,6 +16,7 @@
  *
  * Kept dependency-free (no React, no Prisma), so it tests under `node:test`.
  */
+import { isFeeRecipient } from './fee-recipients';
 
 export type SplitType = 'node' | 'lnaddress';
 
@@ -53,7 +54,7 @@ export function boostSplitsFromApi(rows: unknown, fallbackName: string): BoostSp
   if (!Array.isArray(rows)) return [];
   const out: BoostSplit[] = [];
   for (const r of rows as any[]) {
-    if (!r || typeof r !== 'object' || r.fee === true) continue;
+    if (!r || typeof r !== 'object' || isFeeRecipient(r)) continue;
     const address = text(r.address);
     if (!address) continue;
     const type: SplitType = r.type === 'lnaddress' || (r.type !== 'node' && address.includes('@')) ? 'lnaddress' : 'node';

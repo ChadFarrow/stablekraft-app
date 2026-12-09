@@ -17,7 +17,7 @@ import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { ValueRecipient } from '@/lib/lightning/value-parser';
 import { reportBoost } from '@/lib/lightning/report-boost';
 import { blendVtsSplits, boostSplitsFromApi, mergeSameDestination, type BoostSplit } from '@/lib/lightning/vts-splits';
-import { sendPlatformFee } from '@/lib/lightning/platform-fee';
+import { trySendPlatformFee } from '@/lib/lightning/platform-fee';
 import { resolveAutoBoostSenderName, resolveBoostSenderName } from '@/lib/lightning/sender-name';
 import { hasV4V as checkHasV4V, getV4VRecipients, getPrimaryRecipient, getPrimaryRecipientObject, formatValueSplitsForBoost } from '@/lib/v4v-utils';
 import { purgeLegacyAudioCache } from '@/lib/legacy-audio-cache';
@@ -900,23 +900,18 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         // The 2 sat StableKraft fee, a payment of its own after a boost that paid, as the boost
         // button sends it (Chad, 2026-12-09). The track-end AutoBoost sends none (Chad: "No").
         // A failed fee never fails the boost: it goes into the report.
-        let feeError: string | undefined;
-        try {
-          await sendPlatformFee(
-            { trackTitle, helipadMetadata, boostboxUrls: multiResult.boostboxUrls },
-            { sendPayment },
-          );
-        } catch (error) {
-          feeError = error instanceof Error ? error.message : String(error);
-          console.warn('⚠️ Chapter auto-boost platform fee failed:', feeError);
-        }
+        const fee = await trySendPlatformFee(
+          { trackTitle, helipadMetadata, boostboxUrls: multiResult.boostboxUrls },
+          { sendPayment },
+        );
+        if (fee.feeStatus === 'failed') console.warn('⚠️ Chapter auto-boost platform fee failed:', fee.feeError);
 
         await reportBoost({
           ...chapterBoostReport,
           preimage: multiResult.primaryPreimage,
           status: 'succeeded',
-          feeStatus: feeError ? 'failed' : 'sent',
-          feeError,
+          feeStatus: fee.feeStatus,
+          feeError: fee.feeError,
           // isPartialSuccess means some recipients got nothing, and multiResult.errors
           // is replaced by a "Partial success: 2/3" summary at that point — carry it
           // so a partly-paid VTS segment is distinguishable from a fully-paid one.
