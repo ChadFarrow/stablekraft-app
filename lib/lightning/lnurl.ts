@@ -1,3 +1,5 @@
+import { safeFetch, readCappedText, MAX_JSON_BYTES } from '../safe-fetch';
+import { verifyInvoiceDescriptionHash } from './lnurl-description-hash';
 import { bech32 } from 'bech32';
 import { USER_AGENT } from '../user-agent';
 
@@ -73,6 +75,43 @@ export class LNURLService {
    */
   private static isBrowser(): boolean {
     return typeof window !== 'undefined';
+  }
+
+  /**
+   * The server-side fetch of every LNURL URL in this class, through the SSRF guard.
+   *
+   * The URLs come from feeds and from LNURL servers (a Lightning Address domain, a decoded
+   * bech32 LNURL, a payRequest callback, a verify URL), so each one gets the same checks as the
+   * three /api/lightning/lnurl proxy routes: https only, no private or loopback host, every
+   * redirect hop re-checked, and a capped body. In the browser these methods call those routes
+   * instead, so this runs only when the class is used on the server.
+   */
+  private static async fetchServerJson(url: string): Promise<any> {
+    const result = await safeFetch(url, {
+      timeoutMs: 15000,
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': USER_AGENT,
+      },
+    });
+    if (!result.ok) {
+      throw new Error(`LNURL request refused: ${result.error}`);
+    }
+
+    const response = result.response;
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const body = await readCappedText(response, MAX_JSON_BYTES);
+    if (!body.ok) {
+      throw new Error('LNURL response too large');
+    }
+    try {
+      return JSON.parse(body.value);
+    } catch {
+      throw new Error('Invalid LNURL response');
+    }
   }
 
   /**
@@ -195,22 +234,11 @@ export class LNURLService {
         return await response.json();
       }
 
-      // Server-side: direct fetch
+      // Server-side: fetch through the SSRF guard
       const [username, domain] = address.split('@');
-      const url = `https://${domain}/.well-known/lnurlp/${username}`;
+      const url = `https://${domain}/.well-known/lnurlp/${encodeURIComponent(username)}`;
 
-      const response = await fetch(url, {
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': USER_AGENT,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const data = await response.json();
+      const data = await this.fetchServerJson(url);
 
       if (data.status === 'ERROR') {
         throw new Error(data.reason || 'LNURL-pay request failed');
@@ -250,21 +278,10 @@ export class LNURLService {
         return await response.json();
       }
 
-      // Server-side: direct fetch
+      // Server-side: fetch through the SSRF guard
       const url = this.decodeLNURL(lnurl);
 
-      const response = await fetch(url, {
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': USER_AGENT,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const data = await response.json();
+      const data = await this.fetchServerJson(url);
 
       if (data.status === 'ERROR') {
         throw new Error(data.reason || 'LNURL-pay request failed');
@@ -328,7 +345,7 @@ export class LNURLService {
         return await response.json();
       }
 
-      // Server-side: direct fetch
+      // Server-side: fetch through the SSRF guard
       const callbackUrl = new URL(params.callback);
       callbackUrl.searchParams.set('amount', amount.toString());
 
@@ -340,18 +357,7 @@ export class LNURLService {
         callbackUrl.searchParams.set('payerdata', JSON.stringify(payerData));
       }
 
-      const response = await fetch(callbackUrl.toString(), {
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': USER_AGENT,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const data = await response.json();
+      const data = await this.fetchServerJson(callbackUrl.toString());
 
       if (data.status === 'ERROR') {
         throw new Error(data.reason || 'Invoice request failed');
@@ -387,6 +393,9 @@ export class LNURLService {
       // Request invoice
       const invoiceResponse = await this.requestInvoice(params, amountMsat, comment, payerData);
 
+      // LUD-06 description hash against the metadata of this payRequest (report only for now).
+      await verifyInvoiceDescriptionHash(invoiceResponse.pr, params, payerData);
+
       return {
         invoice: invoiceResponse.pr,
         verify: invoiceResponse.verify,
@@ -415,6 +424,9 @@ export class LNURLService {
 
       // Request invoice
       const invoiceResponse = await this.requestInvoice(params, amountMsat, comment, payerData);
+
+      // LUD-06 description hash against the metadata of this payRequest (report only for now).
+      await verifyInvoiceDescriptionHash(invoiceResponse.pr, params, payerData);
 
       return {
         invoice: invoiceResponse.pr,
@@ -452,19 +464,9 @@ export class LNURLService {
         };
       }
 
-      // Server-side: direct fetch
-      const response = await fetch(verifyUrl, {
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': USER_AGENT,
-        },
-      });
-
-      if (!response.ok) {
-        return { settled: false };
-      }
-
-      const data = await response.json();
+      // Server-side: fetch through the SSRF guard (a refusal throws, and the catch below
+      // answers "not settled")
+      const data = await this.fetchServerJson(verifyUrl);
       return {
         settled: data.settled === true,
         preimage: data.preimage,

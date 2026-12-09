@@ -45,7 +45,7 @@ The system is built around **3 payment methods** with intelligent fallback chain
 |-------|---------|
 | `POST /api/lightning/boostbox` | Server proxy for BoostBox (hides API key) |
 | `POST /api/lightning/lnurl/resolve` | CORS proxy for LNURL/Lightning Address resolution |
-| `POST /api/lightning/lnurl/invoice` | CORS proxy for invoice requests |
+| `POST /api/lightning/lnurl/invoice` | CORS proxy for invoice requests (per-IP limit, `RATE_LIMIT_MODE`) |
 | `POST /api/lightning/lnurl/verify` | CORS proxy for payment verification |
 | `GET /api/lightning/value-splits` | Query V4V data from DB by feedGuid/itemGuid/trackId |
 | `POST /api/lightning/log-boost` | Log boost transactions |

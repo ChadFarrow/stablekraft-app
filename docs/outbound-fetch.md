@@ -77,3 +77,20 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   self link, the guid matches and both URLs are on Wavlake; the nightly and admin reparse count it as `wouldMove`.
   It does NOT store the new URL: that waits for Chad, and first needs a check of every exact-`originalUrl` compare
   off the lookup ladder and of the `wavlake.com/feed/artist/…` URLs in `lib/url-utils.ts`.
+- **`LNURLService` fetches through `safeFetch` on the server too** (2026-12-09). In the browser its methods call
+  the three `/api/lightning/lnurl/*` proxies, which already used `safeFetch`; the server branches of
+  `resolveLightningAddress`, `resolveLNURL`, `requestInvoice` and `checkPaymentStatus` used a bare `fetch` on a
+  URL that comes from a feed or an LNURL server. They now share `fetchServerJson` (https only, no private host,
+  every redirect hop re-checked, body capped at `MAX_JSON_BYTES`). No route uses the class on the server today: the
+  unused `POST /api/lightning/boost` was removed (0 requests in Railway's HTTP logs, 2026-11-01 to 2026-12-09), and
+  `lnurl-server-fetch.test.ts` fails when an `app/api` route builds invoices or keysend records by itself. Payments
+  are made by the client → `auth-and-security`.
+- **The LUD-06 description hash of an LNURL-pay invoice is checked, REPORT ONLY** (2026-12-09).
+  `lib/lightning/lnurl-description-hash.ts` reads the invoice's `h` tag and compares it with SHA-256 of the
+  payRequest `metadata` exactly as the server sent it (plus the payer-data JSON under LUD-18; no caller sends payer
+  data today). `payLightningAddress` and `payLNURL` run it after `requestInvoice`; they are its only callers, and a
+  test fails on a new one. A mismatch, a missing `h` or a missing `metadata` goes to `monitoring.warn` with the host
+  and the reason only, and the invoice is still paid: servers differ in what they hash, and a refusal would stop
+  every boost to such a payee. Read the `LNURL invoice description hash does not match the metadata` rows in
+  `/admin` diagnostics before `ENFORCE_DESCRIPTION_HASH` goes to true (Chad decides). An `http://` page has no
+  `crypto.subtle`, so there the check compares nothing → `lightning-boost`.

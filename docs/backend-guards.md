@@ -25,3 +25,8 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   and still rebuilt the playlist from an anonymous GET (#268). Both now call `isForceRefresh()`, and a test fails
   if a refresh-gated route reads `refresh` any other way. Adding a query-param gate means one shared predicate,
   never a second expression of it → `auth-and-security`.
+- **`/api/lightning/lnurl/invoice` has a per-IP ceiling of 60 a minute** (2026-12-09), through `enforceRateLimit`
+  like the other costly routes, so it follows `RATE_LIMIT_MODE` (log until Chad flips it). The size comes from the
+  fan-out: one boost asks for one invoice per recipient paid over LNURL, and AutoBoost sends one burst per track.
+  Production peaked at 5 a minute from one address (Railway HTTP logs, 2026-11-13 to 2026-12-09). Pinned by
+  `lib/lnurl-invoice-rate-limit.test.ts` → `auth-and-security`.

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import { safeFetch, readCappedText, MAX_JSON_BYTES } from '@/lib/safe-fetch';
 import { USER_AGENT } from '@/lib/user-agent';
 
@@ -14,11 +15,21 @@ interface LNURLPayResponse {
   routes?: any[];
 }
 
+// Per-IP ceiling (lib/rate-limit-guard.ts; RATE_LIMIT_MODE decides log or enforce). A boost asks
+// for one invoice per recipient paid over LNURL, so one boost with a long split list sends a burst
+// of requests here, and AutoBoost sends one burst per track. 60 a minute leaves room for several
+// such bursts; production peaked at 5 a minute from one address (Railway HTTP logs,
+// 2026-11-13 to 2026-12-09).
+const limiter = createRouteLimiter(60);
+
 /**
  * Server-side proxy for LNURL invoice requests to avoid CORS issues
  * POST /api/lightning/lnurl/invoice
  */
 export async function POST(req: NextRequest) {
+  const limited = enforceRateLimit(limiter, req.headers, 'lnurl-invoice');
+  if (limited) return limited;
+
   try {
     const { callback, amount, comment, payerData } = await req.json();
 
