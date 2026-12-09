@@ -93,7 +93,8 @@ type Digest = (bytes: Uint8Array) => Promise<Uint8Array>;
 function defaultDigest(): Digest | null {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return null;
-  return async (bytes) => new Uint8Array(await subtle.digest('SHA-256', bytes));
+  // The copy is backed by a plain ArrayBuffer, which is what digest() is typed to take.
+  return async (bytes) => new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(bytes)));
 }
 
 /**
