@@ -124,7 +124,9 @@ test('no API route requests invoices or builds keysend records by itself', () =>
       if (entry.isDirectory()) walk(full);
       else if (/\.(ts|tsx)$/.test(entry.name)) {
         const src = fs.readFileSync(full, 'utf8');
-        if (/LNURLService|customRecords|['"]7629169['"]|['"]34349334['"]/.test(src)) {
+        // An import or a call, not a mention in a comment.
+        const usesService = /import[^;]*\bLNURLService\b|\bLNURLService\.\w+\(/.test(src);
+        if (usesService || /customRecords|['"]7629169['"]|['"]34349334['"]/.test(src)) {
           offenders.push(path.relative(root, full));
         }
       }
