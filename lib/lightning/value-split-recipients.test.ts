@@ -23,6 +23,22 @@ test('the Podcast Index 1% on top of 100 is not paid (the shape of 194 stored tr
   ]);
 });
 
+test('a stored host fee on top of 100 is paid (blubrry 3; Chad, 2026-12-09)', () => {
+  const blubrry = { name: 'blubrry', type: 'lnaddress', address: 'blubrry@getalby.com', split: 3, fee: true };
+  assert.deepEqual(valueSplitRecipients([artist, blubrry, piFee], 'Fallback').map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 100, false],
+    ['blubrry@getalby.com', 3, false],
+  ]);
+});
+
+test('a split below 1 is paid as written, not as 100 (review of #339)', () => {
+  const tiny = { name: 'Host', type: 'lnaddress', address: 'host@example.com', split: '0.5', fee: true };
+  assert.deepEqual(valueSplitRecipients([artist, tiny], 'Fallback').map((r) => [r.address, r.split]), [
+    ['artist@example.com', 100],
+    ['host@example.com', 0.5],
+  ]);
+});
+
 test('the Podcast Index episode answer for a Wavlake naddr album pays the artist 90 and Wavlake 10', () => {
   const rows = [{ ...artist, split: 90 }, wavlakeFee, piFee];
   assert.deepEqual(valueSplitRecipients(rows, 'Fallback').map((r) => [r.address, r.split, r.fee]), [

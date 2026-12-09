@@ -9,7 +9,19 @@
  *
  * These two fields are always populated together during RSS feed parsing, but serve
  * different purposes - v4vRecipient for quick keysend, v4vValue for split payments.
+ *
+ * Every reader here picks the paid rows with `payableRecipients` (lib/lightning/fee-recipients.ts),
+ * the one fee rule, at READ time. A stored block keeps the fee flags of the rule it was written
+ * with, so a reader that drops `fee: true` rows itself pays an older rule: a host fee on top of 100
+ * stayed unpaid after Chad's 2026-12-09 "Yes" until the track was reparsed. lib/v4v-utils.test.ts.
  */
+
+import { paidSplit, payableRecipients } from './lightning/fee-recipients';
+
+/** The rows of a stored block (`recipients`, or Podcast Index's `destinations`) that are paid. */
+function paidRows(rows: unknown): V4VRecipient[] {
+  return Array.isArray(rows) ? payableRecipients(rows as V4VRecipient[]) : [];
+}
 
 export interface V4VRecipient {
   name?: string;
@@ -55,10 +67,9 @@ export function hasV4V(item: V4VItem | null | undefined): boolean {
   // Check for value splits
   if (item.v4vValue) {
     const v4v = item.v4vValue;
-    // Has recipients array with non-fee entries
-    if (v4v.recipients?.some((r: V4VRecipient) => !r.fee)) return true;
-    // Has destinations array with non-fee entries
-    if (v4v.destinations?.some((r: V4VRecipient) => !r.fee)) return true;
+    // Has recipients (or destinations) that are paid
+    if (paidRows(v4v.recipients).length > 0) return true;
+    if (paidRows(v4v.destinations).length > 0) return true;
     // Has simple recipient string
     if (v4v.recipient) return true;
     // Has lightning address
@@ -79,9 +90,8 @@ export function getPrimaryRecipient(item: V4VItem | null | undefined): string | 
   if (item.v4vValue) {
     const v4v = item.v4vValue;
 
-    // Get first non-fee recipient from recipients array
-    const recipients = v4v.recipients || v4v.destinations || [];
-    const primaryRecipient = recipients.find((r: V4VRecipient) => !r.fee);
+    // Get the first paid recipient
+    const primaryRecipient = paidRows(v4v.recipients || v4v.destinations)[0];
     if (primaryRecipient?.address) return primaryRecipient.address;
 
     // Try simple recipient string
@@ -102,15 +112,13 @@ export function getV4VRecipients(item: V4VItem | null | undefined): V4VRecipient
   if (!item?.v4vValue) return [];
 
   const v4v = item.v4vValue;
-  const recipients = v4v.recipients || v4v.destinations || [];
 
-  return recipients
-    .filter((r: V4VRecipient) => r.fee !== true && r.fee !== 'true')
+  return paidRows(v4v.recipients || v4v.destinations)
     .map((r: V4VRecipient) => ({
       name: r.name || 'Unknown',
       address: r.address || '',
       type: r.type || 'node',
-      split: typeof r.split === 'number' ? r.split : parseInt(r.split as any) || 100,
+      split: typeof r.split === 'number' ? r.split : paidSplit(r.split),
       customKey: r.customKey,
       customValue: r.customValue
     }));
@@ -127,15 +135,14 @@ export function getPrimaryRecipientObject(item: V4VItem | null | undefined): V4V
   if (!item?.v4vValue) return undefined;
 
   const v4v = item.v4vValue;
-  const recipients = v4v.recipients || v4v.destinations || [];
-  const primary = recipients.find((r: V4VRecipient) => !r.fee && r.address);
+  const primary = paidRows(v4v.recipients || v4v.destinations).find((r: V4VRecipient) => r.address);
   if (!primary) return undefined;
 
   return {
     name: primary.name,
     address: primary.address,
     type: primary.type || 'node',
-    split: typeof primary.split === 'number' ? primary.split : parseInt(primary.split as any) || 100,
+    split: typeof primary.split === 'number' ? primary.split : paidSplit(primary.split),
     customKey: primary.customKey,
     customValue: primary.customValue
   };

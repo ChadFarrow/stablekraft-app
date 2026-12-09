@@ -52,7 +52,26 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   to 100, so the feed put it there, and it is paid). The 194 stored tracks with "100 + Podcast Index 1" came in
   through the API: their feeds have no such row (three checked on 2026-12-08). A block of fee rows only pays its
   rows. The live Podcast Index lookup in `/api/lightning/value-splits` is the one place the API's 1% is paid
-  (`podcastIndexFee: true`): "only if we're actually using the API in real time".
+  (`podcastIndexFee: true`): "only if we're actually using the API in real time". Chad, 2026-12-09 (Telegram 597):
+  every other fee row is a split too, on top of 100 as well ("if it's a split in the value block, it doesn't matter
+  what it's called"), paid as its share of the block's total (blubrry 3 of 103). A block with a missing, zero or
+  unreadable split keeps its fee rows unpaid, because a reader counts that split as 100. Podcast Index's 1% has two
+  forms: `podcastindex@getalby.com` today and its node `03ae9f91…` in older imports. The one stored blubrry track
+  holds the node form, so a rule that knew only the address would have paid the API's 1% there.
+  **The rule must see the RAW split.** The four value parsers in `rss-parser-db.ts` turned `split="0"`, a missing split
+  or `split="0.5"` into 100 (`parseInt(x) || 100`) before the rule ran, so such a fee row on top of 100 looked like a
+  valid split of 100 and would have taken half of every boost (review of #339). Parsers pass the attribute as written;
+  `paidSplit` / `withPaidSplit` (`fee-recipients.ts`) give the 100 default only AFTER the rule, and keep 0.5 as 0.5.
+  `fee-recipients.test.ts` drives all four parsers with those splits.
+  **A stored count cannot measure this change:** those parsers dropped an unpaid fee row before they stored the block,
+  so only the Podcast Index import paths kept such rows (one track on 2026-12-09). The nightly reparse starts to pay a
+  feed's fee row on top of 100 in feeds whose stored blocks never showed it.
+  **A stored block keeps the flags of the rule it was written with, so the readers apply the rule at READ time.**
+  `lib/v4v-utils.ts` (`getV4VRecipients`, `formatValueSplitsForBoost`, `getPrimaryRecipient*`, `hasV4V`) dropped
+  `fee: true` rows itself, so a stored host fee on top of 100 stayed unpaid on album and track boosts after the rule
+  changed, until the track was reparsed. They now call `payableRecipients`; `lib/v4v-utils.test.ts` fails on a reader
+  there that filters fee rows itself. Five UI readers still do (`BoostButton`'s own track fetch, `PlaylistAlbum`,
+  `PlaylistTemplate`, `PlaylistTemplateCompact`, `app/favorites/page.tsx`): their fix goes through ui-batch.
   **A reader can undo the rule:** `/api/lightning/value-splits` (VTS segments, remote items) set `fee: false` on every
   row it read, so a VTS boost paid the 1% that 194 stored tracks carry on top of 100 while album and track boosts
   dropped it. It now answers `valueSplitRecipients` (`lib/lightning/value-split-recipients.ts`), the rows of the rule;

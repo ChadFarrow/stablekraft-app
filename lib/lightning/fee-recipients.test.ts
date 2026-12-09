@@ -7,12 +7,16 @@
  * one of them says fee, that row is inside the value block: treat it as a normal split. Every
  * other fee case stays as before (the fee row is not paid), and no fee-off-the-top math is built.
  *
+ * Chad, 2026-12-09 (Telegram 597, "Yes"): pay every split in the value block, also a fee-marked
+ * split that a feed adds on top of 100 ("if it's a split in the value block, it doesn't matter what
+ * it's called"). The one row not paid is the 1% that the Podcast Index API adds.
+ *
  *   npx tsx --test lib/lightning/fee-recipients.test.ts
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { applyFeeRule, isFeeRecipient, payableRecipients } from './fee-recipients';
+import { applyFeeRule, isFeeRecipient, paidSplit, payableRecipients } from './fee-recipients';
 import { ValueSplitsService } from './value-splits';
 import { parseItemV4VFromXML, parseRSSFeed, parseV4VFromXML } from '../rss-parser-db';
 
@@ -37,7 +41,7 @@ test('1000 sats on that block pay 900 to the artist and 100 to Wavlake', () => {
   ]);
 });
 
-test('a fee on top of 100 is still not paid (today\'s behaviour: the 1% Podcast Index fee)', () => {
+test('the Podcast Index API\'s 1% on top of 100 is still not paid', () => {
   // 194 stored tracks on 2026-12-07 hold exactly this: 100 + a 1% fee row.
   const paid = payableRecipients([{ ...artist, split: 100 }, piFee]);
   assert.deepEqual(paid.map((r) => r.address), ['artist@example.com']);
@@ -59,16 +63,41 @@ test('Podcast Index adds its own 1% to the Wavlake block (101): Wavlake is paid,
   ]);
 });
 
-test('only Podcast Index\'s own address is set aside: another 1% fee row on top of the same block is not', () => {
+test('only Podcast Index\'s own address is set aside: another 1% fee row on top of the same block is paid', () => {
   const otherFee: Row = { name: 'Podcastindex.org', type: 'lnaddress', address: 'someone@example.com', split: 1, fee: true };
   const paid = payableRecipients([artist, wavlakeFee, otherFee]);
-  assert.deepEqual(paid.map((r) => r.address), ['artist@example.com']);
+  assert.deepEqual(paid.map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 90, undefined],
+    ['wavlake@wavlake.com', 10, false],
+    ['someone@example.com', 1, false],
+  ]);
 });
 
-test('a host fee on top of 100 next to the Podcast Index 1% is still not paid (blubrry 3, one stored track)', () => {
+test('a host fee on top of 100 is paid, next to the API\'s 1% that is not (blubrry 3, one stored track; Chad, 2026-12-09)', () => {
   const blubrry: Row = { name: 'blubrry', type: 'lnaddress', address: 'blubrry@getalby.com', split: 3, fee: true };
   const paid = payableRecipients([{ ...artist, split: 100 }, blubrry, piFee]);
-  assert.deepEqual(paid.map((r) => r.address), ['artist@example.com']);
+  assert.deepEqual(paid.map((r) => [r.address, r.split, r.fee]), [
+    ['artist@example.com', 100, undefined],
+    ['blubrry@getalby.com', 3, false],
+  ]);
+  // Paid as a share of the 103 the block adds up to: 1030 sats give 1000 and 30.
+  const amounts = ValueSplitsService.calculateSplitAmounts(paid as any, 1030);
+  assert.deepEqual(amounts.map((a) => [a.recipient.address, a.amount]), [['artist@example.com', 1000], ['blubrry@getalby.com', 30]]);
+  // Without the API row too.
+  assert.deepEqual(payableRecipients([{ ...artist, split: 100 }, blubrry]).map((r) => r.address), ['artist@example.com', 'blubrry@getalby.com']);
+});
+
+test('Podcast Index\'s 1% as its node (the older API form) is set aside too: the one stored blubrry track', () => {
+  // Production, 2026-12-09: Protologic Music "Silk road" stores artist 100 + blubrry 3 (fee) + Podcastindex.org 1
+  // (fee) on Podcast Index's node, not its Lightning Address. Podcast Index's answer today carries the same block
+  // with podcastindex@getalby.com instead, and the feed itself now answers a login page: the node row is the API's.
+  const piNode: Row = { name: 'Podcastindex.org', type: 'node', address: '03AE9F91A0CB8FF43840E3C322C4C61F019D8C1C3CEA15A25CFC425AC605E61A4A', split: 1, fee: true };
+  const blubrry: Row = { name: 'blubrry@getalby.com', type: 'node', address: '030a58b8', split: 3, fee: true };
+  const artistNode: Row = { name: 'youngtree', type: 'node', address: '030a58b8', split: 100 };
+  assert.deepEqual(payableRecipients([artistNode, blubrry, piNode]).map((r) => [r.name, r.split]), [['youngtree', 100], ['blubrry@getalby.com', 3]]);
+  assert.deepEqual(payableRecipients([artistNode, blubrry, piNode], { podcastIndexFee: true }).map((r) => r.name), ['youngtree', 'blubrry@getalby.com', 'Podcastindex.org']);
+  // Inside a block of 100 it is the feed's, as the Lightning Address form is.
+  assert.deepEqual(payableRecipients([{ ...artistNode, split: 99 }, piNode]).map((r) => r.split), [99, 1]);
 });
 
 test('the fee flag may be the string "true" and splits may be strings', () => {
@@ -126,10 +155,11 @@ test('Podcast Index\'s own 1% is paid only on a live API answer (Chad, 2026-12-0
   // The 1% goes beside what the boost pays, never alone: an answer with only that row pays nothing,
   // so the boost does not send 100% to Podcast Index.
   assert.deepEqual(payableRecipients([piFee], live), []);
-  // Another fee on top stays unpaid; only Podcast Index's own row is added.
+  // A feed's own fee on top is paid as always; the live answer adds Podcast Index's row.
   const blubrry: Row = { name: 'blubrry', type: 'lnaddress', address: 'blubrry@getalby.com', split: 3, fee: true };
   assert.deepEqual(payableRecipients([{ ...artist, split: 100 }, blubrry, piFee], live).map((r) => r.address), [
     'artist@example.com',
+    'blubrry@getalby.com',
     'podcastindex@getalby.com',
   ]);
 });
@@ -222,9 +252,15 @@ const feedXml = (channelBlock: string, itemBlock: string) => `<?xml version="1.0
 const rows = (recipients: any[] | undefined) => (recipients || []).map((r) => [r.address, Number(r.split), !!r.fee]);
 const PAID_90_10 = [['artist@example.com', 90, false], ['wavlake@wavlake.com', 10, false]];
 
-test('parseV4VFromXML pays the Wavlake fee row inside a block of 100, and not a fee on top', () => {
+const HOST_ON_TOP_BLOCK = `<podcast:value type="lightning" method="keysend">
+      <podcast:valueRecipient name="Artist" type="node" address="02aaaa" split="100"/>
+      <podcast:valueRecipient name="blubrry" type="lnaddress" address="blubrry@getalby.com" split="3" fee="true"/>
+    </podcast:value>`;
+
+test('parseV4VFromXML pays the Wavlake fee row inside a block of 100, a host fee on top, and not the API\'s 1% on top', () => {
   assert.deepEqual(rows(parseV4VFromXML(feedXml(WAVLAKE_BLOCK, '')).value?.recipients), PAID_90_10);
   assert.deepEqual(rows(parseV4VFromXML(feedXml(ON_TOP_BLOCK, '')).value?.recipients), [['02aaaa', 100, false]]);
+  assert.deepEqual(rows(parseV4VFromXML(feedXml(HOST_ON_TOP_BLOCK, '')).value?.recipients), [['02aaaa', 100, false], ['blubrry@getalby.com', 3, false]]);
 });
 
 test('parseItemV4VFromXML does the same for an item block', () => {
@@ -243,6 +279,37 @@ test('parseRSSFeed stores the 90/10 split on the feed and on an item, and a fee 
   assert.deepEqual(rows(onTop.v4vValue?.recipients), [['02aaaa', 100, false]]);
   const twoOnTop = onTop.items.find((i: any) => i.title === 'Track two');
   assert.deepEqual(rows(twoOnTop?.v4vValue?.recipients), [['02aaaa', 100, false]]);
+});
+
+// Review of #339: the parsers turned split="0", a missing split or split="0.5" into 100 BEFORE the rule, so such a
+// fee row on top of 100 looked like a valid split of 100 and took about half of every boost.
+const badFeeBlock = (splitAttr: string) => `<podcast:value type="lightning" method="keysend">
+      <podcast:valueRecipient name="Artist" type="node" address="02aaaa" split="100"/>
+      <podcast:valueRecipient name="Host" type="lnaddress" address="host@example.com" ${splitAttr} fee="true"/>
+    </podcast:value>`;
+
+test('every parser hands the rule the raw split: a fee row with split 0, none or 0.5 is never paid as 100', async () => {
+  const url = 'https://feeds.example.com/v1/album/splinters';
+  for (const [attr, want] of [
+    ['split="0"', [['02aaaa', 100, false]]],
+    ['', [['02aaaa', 100, false]]],
+    ['split="ten"', [['02aaaa', 100, false]]],
+    ['split="0.5"', [['02aaaa', 100, false], ['host@example.com', 0.5, false]]],
+  ] as const) {
+    const block = badFeeBlock(attr);
+    assert.deepEqual(rows(parseV4VFromXML(feedXml(block, '')).value?.recipients), want, `channel parser, ${attr || 'no split'}`);
+    assert.deepEqual(rows(parseItemV4VFromXML(feedXml('', block), 'Track two').value?.recipients), want, `item parser, ${attr || 'no split'}`);
+    const parsed = await parseRSSFeed(url, feedXml(block, block));
+    assert.deepEqual(rows(parsed.v4vValue?.recipients), want, `parseRSSFeed channel, ${attr || 'no split'}`);
+    assert.deepEqual(rows(parsed.items.find((i: any) => i.title === 'Track two')?.v4vValue?.recipients), want, `parseRSSFeed item, ${attr || 'no split'}`);
+  }
+});
+
+test('paidSplit: a positive split as written, else the old default of 100', () => {
+  assert.equal(paidSplit(90), 90);
+  assert.equal(paidSplit('10'), 10);
+  assert.equal(paidSplit('0.5'), 0.5);
+  for (const bad of [undefined, null, 0, '0', '', 'ten', NaN, -5]) assert.equal(paidSplit(bad), 100, String(bad));
 });
 
 // --- what the rule pays besides Wavlake (review of #334: state it, do not leave it implied) ------

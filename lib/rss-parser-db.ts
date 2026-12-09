@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { channelDeclaresValue, findItemBlockByTitle, itemDeclaresValue } from './feeds/item-block';
 import { hostMatches } from './host-match';
 import { parseAtomSelfLink } from './feeds/moved-feed-url';
-import { payableRecipients } from './lightning/fee-recipients';
+import { payableRecipients, withPaidSplit } from './lightning/fee-recipients';
 import { XMLParser } from 'fast-xml-parser';
 import { validateDuration } from './duration-validation';
 import { PodcastImage, pickSquareArtwork, pickCanvasBackground } from './podcast-images';
@@ -782,7 +782,8 @@ export function parseV4VFromXML(xmlText: string): { recipient: string | null; va
         name: nameMatch ? nameMatch[1] : null,
         address: addressMatch ? addressMatch[1] : null,
         type: typeMatch ? typeMatch[1] : 'node',
-        split: splitMatch ? parseInt(splitMatch[1], 10) || 100 : 100,
+        // Raw: the fee rule must see split="0" or a missing split as it is (paidSplit comes after it).
+        split: splitMatch ? splitMatch[1] : undefined,
         fee: feeMatch ? feeMatch[1] === 'true' : false,
         customKey: customKey || null,
         customValue: customValue || null
@@ -793,9 +794,9 @@ export function parseV4VFromXML(xmlText: string): { recipient: string | null; va
     }
 
     if (recipients.length > 0) {
-      // A fee row is paid only inside a block whose splits add up to 100 (Wavlake: artist 90 +
-      // wavlake 10 fee). Any other fee row is not paid (lib/lightning/fee-recipients.ts).
-      const nonFeeRecipients = payableRecipients(recipients);
+      // Every split of the feed's block is paid, a fee row too, on top of 100 as well; only Podcast
+      // Index's own 1% is not (lib/lightning/fee-recipients.ts). The rule sees the raw splits.
+      const nonFeeRecipients = payableRecipients(recipients).map(withPaidSplit);
 
       // Use the recipient with the highest split percentage (usually the artist/main recipient)
       const sorted = [...nonFeeRecipients].sort((a, b) => (b.split || 0) - (a.split || 0));
@@ -1145,7 +1146,8 @@ export function parseItemV4VFromXML(xmlText: string, itemTitle: string): { recip
         name: nameMatch ? nameMatch[1] : null,
         address: addressMatch ? addressMatch[1] : null,
         type: recipientTypeMatch ? recipientTypeMatch[1] : 'node',
-        split: splitMatch ? parseInt(splitMatch[1], 10) || 100 : 100,
+        // Raw: the fee rule must see split="0" or a missing split as it is (paidSplit comes after it).
+        split: splitMatch ? splitMatch[1] : undefined,
         fee: feeMatch ? feeMatch[1] === 'true' : false,
         customKey: customKey || null,
         customValue: customValue || null
@@ -1156,9 +1158,9 @@ export function parseItemV4VFromXML(xmlText: string, itemTitle: string): { recip
     }
 
     if (recipients.length > 0) {
-      // A fee row is paid only inside a block whose splits add up to 100 (Wavlake: artist 90 +
-      // wavlake 10 fee). Any other fee row is not paid (lib/lightning/fee-recipients.ts).
-      const nonFeeRecipients = payableRecipients(recipients);
+      // Every split of the feed's block is paid, a fee row too, on top of 100 as well; only Podcast
+      // Index's own 1% is not (lib/lightning/fee-recipients.ts). The rule sees the raw splits.
+      const nonFeeRecipients = payableRecipients(recipients).map(withPaidSplit);
 
       // Use the recipient with the highest split percentage (usually the artist/main recipient)
       const sorted = [...nonFeeRecipients].sort((a, b) => (b.split || 0) - (a.split || 0));
@@ -1528,8 +1530,8 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
                 parsedItem.v4vValue = {
                   type: (valueData.$?.type || valueData.type || 'lightning'),
                   method: (valueData.$?.method || valueData.method || 'keysend'),
-                  // A fee row is paid only inside a block whose splits add up to 100
-                  // (lib/lightning/fee-recipients.ts); any other fee row is not paid.
+                  // Every split of the feed's block is paid, a fee row too; only Podcast Index's own
+                  // 1% is not (lib/lightning/fee-recipients.ts). The rule sees the raw splits.
                   recipients: payableRecipients(recipients
                     .map(r => {
                       const rData = r.$ || r;
@@ -1555,12 +1557,12 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
                         name: rData.name,
                         address: rData.address,
                         type: rData.type || 'node',
-                        split: parseInt(rData.split, 10) || 100,
+                        split: rData.split,
                         fee: rData.fee === 'true' || rData.fee === true,
                         customKey: customKey || undefined,
                         customValue: customValue || undefined
                       };
-                    }))
+                    })).map(withPaidSplit)
                 };
                 console.log('✅ DEBUG: Set v4vRecipient to:', parsedItem.v4vRecipient);
                 console.log('✅ DEBUG: Filtered out fee recipients, remaining:', parsedItem.v4vValue.recipients.length);
@@ -1697,8 +1699,8 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
               feedV4vValue = {
                 type: (valueData.$?.type || valueData.type || 'lightning'),
                 method: (valueData.$?.method || valueData.method || 'keysend'),
-                // A fee row is paid only inside a block whose splits add up to 100
-                // (lib/lightning/fee-recipients.ts); any other fee row is not paid.
+                // Every split of the feed's block is paid, a fee row too; only Podcast Index's own
+                // 1% is not (lib/lightning/fee-recipients.ts). The rule sees the raw splits.
                 recipients: payableRecipients(recipients
                   .map(r => {
                     const rData = r.$ || r;
@@ -1706,10 +1708,10 @@ export async function parseRSSFeed(feedUrl: string, fetchedXml?: string): Promis
                       name: rData.name,
                       address: rData.address,
                       type: rData.type || 'node',
-                      split: parseInt(rData.split, 10) || 100,
+                      split: rData.split,
                       fee: rData.fee === 'true' || rData.fee === true
                     };
-                  }))
+                  })).map(withPaidSplit)
               };
               console.log('✅ DEBUG: Set feed v4vRecipient to:', feedV4vRecipient);
               console.log('✅ DEBUG: Filtered out fee recipients, remaining:', feedV4vValue.recipients.length);
