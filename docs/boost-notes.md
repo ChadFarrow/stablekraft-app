@@ -1,6 +1,6 @@
 # Boost notes: whom a boost names, and which feed
 
-Read before you edit `lib/nostr/boost-note.ts` (`boostNotifiedPubkeys`), `components/Lightning/BoostButton.tsx` or one of its call sites, `NowPlayingScreen`, `lib/playlist/db-track.ts`, `/api/music-tracks/[id]` or `/api/feeds/[id]`.
+Read before you edit `lib/nostr/boost-note.ts` (`boostNotifiedPubkeys`), `components/Lightning/BoostButton.tsx` or one of its call sites, `NowPlayingScreen`, `lib/playlist/db-track.ts`, `/api/music-tracks/[id]`, `/api/feeds/[id]`, the AutoBoost recipients in `contexts/AudioContext.tsx`, `lib/lightning/vts-splits.ts` or any code that sends the 2 sat fee.
 
 Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
 
@@ -37,3 +37,21 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `trackSplitOrFeed` (`lib/playlist/db-track.ts`) in both resolver paths. Before that last one, a playlist handed
   AudioContext a track with no split, and auto-boost skipped it with a `console.log` that production strips: it paid
   nobody and said nothing. Pinned by `lib/item-value-reset.test.ts` and `lib/playlist/db-track.test.ts`.
+- **A VTS song boost's rows come from `lib/lightning/vts-splits.ts`, and each one keeps its routing key** (2026-12-09).
+  A node recipient's `customKey`/`customValue` tells a shared node (Alby `696969`, Wavlake `16180339`, Fountain
+  `906608`) whose account to credit. Chapter AutoBoost (`triggerChapterAutoBoost` in `contexts/AudioContext.tsx`)
+  rebuilt every row as `{ name, address, split, type }` in six places, so on 2026-12-08 11,497 of the 23,531 remote
+  rows behind 7,613 of 9,441 VTS segments reached the node with no account on them. It also merged rows by display
+  NAME, so two different wallets with one name became one payment. **Every split entry is its own payment, never
+  combined** (Chad, 2026-12-09, Telegram 617: "that's how the features are built"): not by name, and not by the same
+  address and routing key either, because a show whose host plays their own music lists that person in the song block
+  and the show block. A first fix merged by address plus key; Chad's rule removed it. The manual VTS boost in
+  `NowPlayingScreen` merges by name and gets the same helper in its own (UI) change. Pinned by
+  `lib/lightning/vts-splits.test.ts`: one row out for every row in, and a fail on a row built in
+  `triggerChapterAutoBoost` without the key or on any combine step there.
+- **The 2 sat StableKraft fee goes only with a boost a person sends from a Boost button** (Chad, 2026-12-09, Telegram
+  619 and 621: "anything it's automated in the background doesn't get it"; the fee is how he tracks the messages
+  people send). No AutoBoost sends it, chapter or track-end, and no other automatic payment. `BoostButton`'s
+  `sendPlatformFeeMetaboost` runs once, from `sendBoost`, which only the modal's Send click starts. Telegram 599 had
+  added the fee to chapter AutoBoost for a few hours; 619 took it back. Pinned by
+  `lib/lightning/boost-fee-scope.test.ts`, which also fails when any file but `BoostButton.tsx` reads the fee address.
