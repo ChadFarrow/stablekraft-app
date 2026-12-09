@@ -29,6 +29,9 @@ export interface BoostReport {
   failedRecipients?: Array<{ name: string; amount: number; error: string }>;
   /** 'auto' for both the track-end and VTS-chapter paths. */
   type?: string;
+  /** The 2 sat StableKraft fee after a paid boost; only chapter AutoBoost sends one. */
+  feeStatus?: 'sent' | 'failed';
+  feeError?: string;
 }
 
 export async function reportBoost(report: BoostReport): Promise<void> {

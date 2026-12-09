@@ -16,6 +16,8 @@ import { useBitcoinConnect } from '@/components/Lightning/BitcoinConnectProvider
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { ValueRecipient } from '@/lib/lightning/value-parser';
 import { reportBoost } from '@/lib/lightning/report-boost';
+import { blendVtsSplits, boostSplitsFromApi, mergeSameDestination, type BoostSplit } from '@/lib/lightning/vts-splits';
+import { sendPlatformFee } from '@/lib/lightning/platform-fee';
 import { resolveAutoBoostSenderName, resolveBoostSenderName } from '@/lib/lightning/sender-name';
 import { hasV4V as checkHasV4V, getV4VRecipients, getPrimaryRecipient, getPrimaryRecipientObject, formatValueSplitsForBoost } from '@/lib/v4v-utils';
 import { purgeLegacyAudioCache } from '@/lib/legacy-audio-cache';
@@ -761,7 +763,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       const trackTitle = chapterTitle || 'Unknown Track';
       let artistName = album.artist || 'Unknown Artist';
 
-      let blended: Array<{ name: string; address: string; split: number; type: 'node' | 'lnaddress' }> = [];
+      // Built by lib/lightning/vts-splits.ts: every row keeps its routing key (customKey/customValue),
+      // and rows merge by destination, never by name.
+      let blended: BoostSplit[] = [];
 
       if (hasRemoteItem) {
         // Song chapter: fetch V4V data for the remote artist
@@ -772,24 +776,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         const data = await res.json();
 
         if (data.success && data.data?.recipients?.length > 0) {
-          const remoteRecipients = data.data.recipients.filter((r: any) => !r.fee);
+          const remoteRecipients = boostSplitsFromApi(data.data.recipients, 'Unknown');
           artistName = data.artistName || artistName;
 
-          // Scale remote artist splits by remotePercentage
-          const totalRemoteSplits = remoteRecipients.reduce((sum: number, r: any) => sum + (r.split || 100), 0);
-          const scaledRemote = remoteRecipients.map((r: any) => ({
-            name: r.name || 'Unknown',
-            address: r.address,
-            split: Math.round(((r.split || 100) / totalRemoteSplits) * remotePercentage),
-            type: (r.type || 'node') as 'node' | 'lnaddress',
-          }));
-
-          blended = scaledRemote;
-
-          // If remotePercentage < 100, blend in the podcast host's (feed-level) recipients
+          // The show's (feed-level) recipients share the rest when remotePercentage < 100
+          let hostSplits: BoostSplit[] = [];
           if (remotePercentage < 100) {
-            const hostPercentage = 100 - remotePercentage;
-            let hostSplits = formatValueSplitsForBoost(album, album.artist) || [];
+            hostSplits = boostSplitsFromApi(formatValueSplitsForBoost(album, album.artist), album.artist || 'Unknown');
 
             // If album object doesn't have V4V data, fetch from API
             if (hostSplits.length === 0 && album.feedGuid) {
@@ -798,37 +791,21 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
                 const feedRes = await fetch(`/api/lightning/value-splits?${feedParams}`);
                 const feedData = await feedRes.json();
                 if (feedData.success && feedData.data?.recipients?.length > 0) {
-                  hostSplits = feedData.data.recipients
-                    .filter((r: any) => !r.fee)
-                    .map((r: any) => ({
-                      name: r.name || album.artist || 'Unknown',
-                      address: r.address,
-                      split: parseInt(r.split) || 100,
-                      type: (r.type || 'node') as 'node' | 'lnaddress',
-                    }));
+                  hostSplits = boostSplitsFromApi(feedData.data.recipients, album.artist || 'Unknown');
                 }
               } catch (fetchError) {
                 console.warn('⚠️ Failed to fetch host V4V for chapter blending:', fetchError);
               }
             }
-
-            const totalHostSplits = hostSplits.reduce((sum, r) => sum + r.split, 0);
-            if (totalHostSplits > 0) {
-              const scaledHost = hostSplits.map(r => ({
-                name: r.name || 'Unknown',
-                address: r.address,
-                split: Math.round((r.split / totalHostSplits) * hostPercentage),
-                type: r.type as 'node' | 'lnaddress',
-              }));
-              blended = [...scaledRemote, ...scaledHost];
-            }
           }
+
+          blended = blendVtsSplits(remoteRecipients, hostSplits, remotePercentage);
         }
       }
 
       // Non-song chapter or remote fetch returned nothing: use show-level recipients
       if (blended.length === 0) {
-        let hostSplits = formatValueSplitsForBoost(album, album.artist) || [];
+        let hostSplits = boostSplitsFromApi(formatValueSplitsForBoost(album, album.artist), album.artist || 'Unknown');
 
         // If album object doesn't have V4V data loaded, fetch from API using the feed's own GUID
         if (hostSplits.length === 0 && album.feedGuid) {
@@ -837,13 +814,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
             const feedRes = await fetch(`/api/lightning/value-splits?${feedParams}`);
             const feedData = await feedRes.json();
             if (feedData.success && feedData.data?.recipients?.length > 0) {
-              const feedRecipients = feedData.data.recipients.filter((r: any) => !r.fee);
-              hostSplits = feedRecipients.map((r: any) => ({
-                name: r.name || album.artist || 'Unknown',
-                address: r.address,
-                split: parseInt(r.split) || 100,
-                type: (r.type || 'node') as 'node' | 'lnaddress',
-              }));
+              hostSplits = boostSplitsFromApi(feedData.data.recipients, album.artist || 'Unknown');
             }
           } catch (fetchError) {
             console.warn('⚠️ Failed to fetch show-level V4V for chapter auto-boost:', fetchError);
@@ -854,33 +825,10 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           console.log('⚡ Chapter auto-boost skipped: no V4V recipients for segment or show');
           return;
         }
-        blended = hostSplits.map(r => ({
-          name: r.name || 'Unknown',
-          address: r.address,
-          split: r.split,
-          type: r.type as 'node' | 'lnaddress',
-        }));
+        blended = mergeSameDestination(hostSplits);
       }
 
       console.log(`⚡ Chapter auto-boost starting: ${amount} sats for "${trackTitle}"${hasRemoteItem ? ` by ${artistName} (remote ${remotePercentage}%)` : ' (show-level)'}`);
-
-      // Deduplicate recipients (e.g., Podcastindex listed with both lnaddress and node)
-      const deduped: typeof blended = [];
-      const seen = new Map<string, number>();
-      for (const r of blended) {
-        const key = (r.name || '').toLowerCase();
-        const existing = seen.get(key);
-        if (existing !== undefined) {
-          deduped[existing].split += r.split;
-          if (r.type === 'lnaddress' && deduped[existing].type !== 'lnaddress') {
-            deduped[existing].address = r.address;
-            deduped[existing].type = r.type;
-          }
-        } else {
-          seen.set(key, deduped.length);
-          deduped.push({ ...r });
-        }
-      }
 
       // Build Helipad metadata
       const helipadMetadata: any = {
@@ -909,12 +857,15 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       }
       helipadMetadata.episode_guid = outgoingItemGuid;
 
-      // Use blended + deduped recipients for the full split
-      const recipients: ValueRecipient[] = deduped.map(r => ({
+      // Use the blended recipients for the full split. customKey/customValue go with each row:
+      // payKeysend turns them into the TLV record that tells a shared node whose account to credit.
+      const recipients: ValueRecipient[] = blended.map(r => ({
         name: r.name,
         type: r.type,
         address: r.address,
         split: r.split,
+        customKey: r.customKey,
+        customValue: r.customValue,
       }));
 
       primaryRecipient = recipients[0]?.address;
@@ -946,10 +897,26 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (multiResult.success || multiResult.isPartialSuccess) {
         console.log(`✅ Chapter auto-boost successful: ${amount} sats for "${trackTitle}"`);
 
+        // The 2 sat StableKraft fee, a payment of its own after a boost that paid, as the boost
+        // button sends it (Chad, 2026-12-09). The track-end AutoBoost sends none (Chad: "No").
+        // A failed fee never fails the boost: it goes into the report.
+        let feeError: string | undefined;
+        try {
+          await sendPlatformFee(
+            { trackTitle, helipadMetadata, boostboxUrls: multiResult.boostboxUrls },
+            { sendPayment },
+          );
+        } catch (error) {
+          feeError = error instanceof Error ? error.message : String(error);
+          console.warn('⚠️ Chapter auto-boost platform fee failed:', feeError);
+        }
+
         await reportBoost({
           ...chapterBoostReport,
           preimage: multiResult.primaryPreimage,
           status: 'succeeded',
+          feeStatus: feeError ? 'failed' : 'sent',
+          feeError,
           // isPartialSuccess means some recipients got nothing, and multiResult.errors
           // is replaced by a "Partial success: 2/3" summary at that point — carry it
           // so a partly-paid VTS segment is distinguishable from a fully-paid one.

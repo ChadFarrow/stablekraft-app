@@ -1,6 +1,6 @@
 # Boost notes: whom a boost names, and which feed
 
-Read before you edit `lib/nostr/boost-note.ts` (`boostNotifiedPubkeys`), `components/Lightning/BoostButton.tsx` or one of its call sites, `NowPlayingScreen`, `lib/playlist/db-track.ts`, `/api/music-tracks/[id]` or `/api/feeds/[id]`.
+Read before you edit `lib/nostr/boost-note.ts` (`boostNotifiedPubkeys`), `components/Lightning/BoostButton.tsx` or one of its call sites, `NowPlayingScreen`, `lib/playlist/db-track.ts`, `/api/music-tracks/[id]`, `/api/feeds/[id]`, the AutoBoost recipients in `contexts/AudioContext.tsx`, `lib/lightning/vts-splits.ts` or `lib/lightning/platform-fee.ts`.
 
 Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
 
@@ -37,3 +37,16 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `trackSplitOrFeed` (`lib/playlist/db-track.ts`) in both resolver paths. Before that last one, a playlist handed
   AudioContext a track with no split, and auto-boost skipped it with a `console.log` that production strips: it paid
   nobody and said nothing. Pinned by `lib/item-value-reset.test.ts` and `lib/playlist/db-track.test.ts`.
+- **A VTS song boost's rows come from `lib/lightning/vts-splits.ts`, and each one keeps its routing key** (2026-12-09).
+  A node recipient's `customKey`/`customValue` tells a shared node (Alby `696969`, Wavlake `16180339`, Fountain
+  `906608`) whose account to credit. Chapter AutoBoost (`triggerChapterAutoBoost` in `contexts/AudioContext.tsx`)
+  rebuilt every row as `{ name, address, split, type }` in six places, so on 2026-12-08 11,497 of the 23,531 remote
+  rows behind 7,613 of 9,441 VTS segments reached the node with no account on them. It also merged rows by display
+  NAME, so two different wallets with one name became one payment. Rows now merge by destination only: the address
+  (case ignored) plus the routing key, because two artists on one Wavlake node share the address. The manual VTS
+  boost in `NowPlayingScreen` had the same two faults and gets the same helper in its own (UI) change. Pinned by
+  `lib/lightning/vts-splits.test.ts`, which also fails on a row built in `triggerChapterAutoBoost` without the key.
+- **The 2 sat StableKraft fee is its own LNURL payment after a boost that paid** (`lib/lightning/platform-fee.ts`).
+  The boost button and chapter AutoBoost send it; the track-end AutoBoost sends none (Chad, 2026-12-09). A failed fee
+  never fails the boost: it goes into the report as `feeStatus: 'failed'`. No retry from the caller, because
+  `sendPayment` retries itself and a second invoice pays twice. Pinned by `lib/lightning/platform-fee.test.ts`.
