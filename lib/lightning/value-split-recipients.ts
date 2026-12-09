@@ -10,7 +10,7 @@
  *
  * No prisma import here, so the test runs without a database.
  */
-import { payableRecipients, type PayableOptions } from './fee-recipients';
+import { payableRecipients, type PayableOptions, paidSplit } from './fee-recipients';
 
 export interface ValueSplitRecipient {
   name: string;
@@ -39,7 +39,7 @@ export function valueSplitRecipients(
     name: r.name || fallbackName,
     type: detectRecipientType(r.address || ''),
     address: r.address || '',
-    split: parseInt(r.split) || 100,
+    split: paidSplit(r.split),
     fee: false,
     // Routing TLV — the receiving node needs this to know which account to credit, and it is
     // what identifies a Fountain recipient published as a plain node entry.

@@ -16,7 +16,7 @@
  * stayed unpaid after Chad's 2026-12-09 "Yes" until the track was reparsed. lib/v4v-utils.test.ts.
  */
 
-import { payableRecipients } from './lightning/fee-recipients';
+import { paidSplit, payableRecipients } from './lightning/fee-recipients';
 
 /** The rows of a stored block (`recipients`, or Podcast Index's `destinations`) that are paid. */
 function paidRows(rows: unknown): V4VRecipient[] {
@@ -118,7 +118,7 @@ export function getV4VRecipients(item: V4VItem | null | undefined): V4VRecipient
       name: r.name || 'Unknown',
       address: r.address || '',
       type: r.type || 'node',
-      split: typeof r.split === 'number' ? r.split : parseInt(r.split as any) || 100,
+      split: typeof r.split === 'number' ? r.split : paidSplit(r.split),
       customKey: r.customKey,
       customValue: r.customValue
     }));
@@ -142,7 +142,7 @@ export function getPrimaryRecipientObject(item: V4VItem | null | undefined): V4V
     name: primary.name,
     address: primary.address,
     type: primary.type || 'node',
-    split: typeof primary.split === 'number' ? primary.split : parseInt(primary.split as any) || 100,
+    split: typeof primary.split === 'number' ? primary.split : paidSplit(primary.split),
     customKey: primary.customKey,
     customValue: primary.customValue
   };

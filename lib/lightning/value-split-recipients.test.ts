@@ -31,6 +31,14 @@ test('a stored host fee on top of 100 is paid (blubrry 3; Chad, 2026-12-09)', ()
   ]);
 });
 
+test('a split below 1 is paid as written, not as 100 (review of #339)', () => {
+  const tiny = { name: 'Host', type: 'lnaddress', address: 'host@example.com', split: '0.5', fee: true };
+  assert.deepEqual(valueSplitRecipients([artist, tiny], 'Fallback').map((r) => [r.address, r.split]), [
+    ['artist@example.com', 100],
+    ['host@example.com', 0.5],
+  ]);
+});
+
 test('the Podcast Index episode answer for a Wavlake naddr album pays the artist 90 and Wavlake 10', () => {
   const rows = [{ ...artist, split: 90 }, wavlakeFee, piFee];
   assert.deepEqual(valueSplitRecipients(rows, 'Fallback').map((r) => [r.address, r.split, r.fee]), [

@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { applyFeeRule, isFeeRecipient, payableRecipients } from './fee-recipients';
+import { applyFeeRule, isFeeRecipient, paidSplit, payableRecipients } from './fee-recipients';
 import { ValueSplitsService } from './value-splits';
 import { parseItemV4VFromXML, parseRSSFeed, parseV4VFromXML } from '../rss-parser-db';
 
@@ -279,6 +279,37 @@ test('parseRSSFeed stores the 90/10 split on the feed and on an item, and a fee 
   assert.deepEqual(rows(onTop.v4vValue?.recipients), [['02aaaa', 100, false]]);
   const twoOnTop = onTop.items.find((i: any) => i.title === 'Track two');
   assert.deepEqual(rows(twoOnTop?.v4vValue?.recipients), [['02aaaa', 100, false]]);
+});
+
+// Review of #339: the parsers turned split="0", a missing split or split="0.5" into 100 BEFORE the rule, so such a
+// fee row on top of 100 looked like a valid split of 100 and took about half of every boost.
+const badFeeBlock = (splitAttr: string) => `<podcast:value type="lightning" method="keysend">
+      <podcast:valueRecipient name="Artist" type="node" address="02aaaa" split="100"/>
+      <podcast:valueRecipient name="Host" type="lnaddress" address="host@example.com" ${splitAttr} fee="true"/>
+    </podcast:value>`;
+
+test('every parser hands the rule the raw split: a fee row with split 0, none or 0.5 is never paid as 100', async () => {
+  const url = 'https://feeds.example.com/v1/album/splinters';
+  for (const [attr, want] of [
+    ['split="0"', [['02aaaa', 100, false]]],
+    ['', [['02aaaa', 100, false]]],
+    ['split="ten"', [['02aaaa', 100, false]]],
+    ['split="0.5"', [['02aaaa', 100, false], ['host@example.com', 0.5, false]]],
+  ] as const) {
+    const block = badFeeBlock(attr);
+    assert.deepEqual(rows(parseV4VFromXML(feedXml(block, '')).value?.recipients), want, `channel parser, ${attr || 'no split'}`);
+    assert.deepEqual(rows(parseItemV4VFromXML(feedXml('', block), 'Track two').value?.recipients), want, `item parser, ${attr || 'no split'}`);
+    const parsed = await parseRSSFeed(url, feedXml(block, block));
+    assert.deepEqual(rows(parsed.v4vValue?.recipients), want, `parseRSSFeed channel, ${attr || 'no split'}`);
+    assert.deepEqual(rows(parsed.items.find((i: any) => i.title === 'Track two')?.v4vValue?.recipients), want, `parseRSSFeed item, ${attr || 'no split'}`);
+  }
+});
+
+test('paidSplit: a positive split as written, else the old default of 100', () => {
+  assert.equal(paidSplit(90), 90);
+  assert.equal(paidSplit('10'), 10);
+  assert.equal(paidSplit('0.5'), 0.5);
+  for (const bad of [undefined, null, 0, '0', '', 'ten', NaN, -5]) assert.equal(paidSplit(bad), 100, String(bad));
 });
 
 // --- what the rule pays besides Wavlake (review of #334: state it, do not leave it implied) ------

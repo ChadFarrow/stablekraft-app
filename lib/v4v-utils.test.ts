@@ -31,6 +31,16 @@ test('a stored Wavlake block written before #334 (fee row still fee: true) is pa
   assert.deepEqual(getV4VRecipients(item(rows)).map((r) => [r.address, r.split]), [['02aaaa', 90], ['wavlake@wavlake.com', 10]]);
 });
 
+test('a stored split below 1 is paid as written, not as 100 (review of #339)', () => {
+  const tiny = { ...blubrry, split: '0.5' };
+  assert.deepEqual(getV4VRecipients(item([artist, tiny])).map((r) => [r.address, r.split]), [['02aaaa', 100], ['blubrry@getalby.com', 0.5]]);
+});
+
+test('a stored numeric split keeps its value, 0 included, as before', () => {
+  const zero = { name: 'Zero', type: 'node', address: '02bbbb', split: 0 };
+  assert.deepEqual(getV4VRecipients(item([artist, zero])).map((r) => r.split), [100, 0]);
+});
+
 test('a block of only the API\'s 1% has no recipient', () => {
   assert.deepEqual(getV4VRecipients(item([piFee])), []);
   assert.equal(hasV4V(item([piFee])), false);

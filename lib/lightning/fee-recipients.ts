@@ -51,6 +51,22 @@ function splitValue(split: unknown): number {
   return NaN;
 }
 
+/**
+ * The split a reader pays a row with, taken AFTER the rule saw the raw value: a positive number as written (0.5
+ * stays 0.5), else the old default of 100. A parser that turned split="0", a missing split or split="0.5" into 100
+ * BEFORE the rule made a fee row on top of 100 look like a split of 100, so it took half of every boost (review of
+ * #339). Give the rule the raw split, and call this after it.
+ */
+export function paidSplit(split: unknown): number {
+  const n = typeof split === 'number' ? split : typeof split === 'string' ? Number.parseFloat(split) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 100;
+}
+
+/** A row with the split it is paid with (`paidSplit`). */
+export function withPaidSplit<T extends { split?: unknown }>(row: T): T & { split: number } {
+  return { ...row, split: paidSplit(row.split) };
+}
+
 function isPodcastIndexFee(recipient: SplitRow): boolean {
   return (
     isFeeRecipient(recipient) &&
