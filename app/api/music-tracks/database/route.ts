@@ -3,8 +3,23 @@ import { prisma } from '@/lib/prisma';
 import { MusicTrackParser } from '@/lib/music-track-parser';
 import { createErrorLogger } from '@/lib/error-utils';
 import { Prisma } from '@prisma/client';
+import { buildDatabaseStats, recentSince } from '@/lib/music-tracks/database-stats';
 
 const logger = createErrorLogger('MusicTracksDatabaseAPI');
+
+/** The "V4V Only" filter. The "V4V Segments" count reads the same clause. */
+const HAS_V4V_WHERE = { v4vValue: { not: Prisma.JsonNull } };
+
+/** The `statistics` block the /music-tracks page renders (V4VMusicTrackList). */
+async function readDatabaseStats() {
+  const [totalTracks, totalFeeds, tracksWithV4V, recentTracks] = await Promise.all([
+    prisma.track.count(),
+    prisma.feed.count(),
+    prisma.track.count({ where: HAS_V4V_WHERE }),
+    prisma.track.count({ where: { createdAt: { gte: recentSince(Date.now()) } } }),
+  ]);
+  return buildDatabaseStats({ totalTracks, totalFeeds, tracksWithV4V, recentTracks });
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -137,7 +152,7 @@ export async function GET(request: NextRequest) {
     // Source information can be derived from Feed.type if needed
     
     if (hasV4VData !== null && hasV4VData === 'true') {
-      where.v4vValue = { not: Prisma.JsonNull };
+      Object.assign(where, HAS_V4V_WHERE);
     }
 
     if (mediaType && mediaType !== 'all') {
@@ -182,21 +197,9 @@ export async function GET(request: NextRequest) {
       throw searchError;
     }
     
-    // Get database statistics with Prisma
     let stats;
     try {
-      const [totalTracks, totalFeeds] = await Promise.all([
-        prisma.track.count(),
-        prisma.feed.count()
-      ]);
-      
-      stats = {
-        totalTracks,
-        totalFeeds,
-        // Episodes concept doesn't exist in Prisma schema, use track count as approximation
-        totalEpisodes: totalTracks
-      };
-      
+      stats = await readDatabaseStats();
       logger.info('Statistics retrieved successfully', { stats });
     } catch (statsError) {
       logger.error('Statistics failed', { error: (statsError as Error).message });
@@ -337,18 +340,6 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        // Get statistics
-        const [totalTracks, totalFeeds] = await Promise.all([
-          prisma.track.count(),
-          prisma.feed.count()
-        ]);
-        
-        const stats = {
-          totalTracks,
-          totalFeeds,
-          totalEpisodes: totalTracks
-        };
-
         return NextResponse.json({
           success: true,
           summary: {
@@ -359,7 +350,7 @@ export async function POST(request: NextRequest) {
           },
           results,
           errors,
-          statistics: stats
+          statistics: await readDatabaseStats()
         });
 
       case 'updateTrack':
