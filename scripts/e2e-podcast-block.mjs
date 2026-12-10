@@ -6,10 +6,13 @@
  * test changes between steps, `next dev` on 3001 with DATABASE_URL pointed at that
  * database, and headless Chrome. Nothing touches production, no podping is sent,
  * and nothing goes to Podcast Index. The one outside read is HeyCitizen's public
- * test feed (it declares a bare `no`); the step is skipped when that host is down.
+ * test feed. Its owner flips its block for podping tests (a bare `no` until late
+ * 2026, a bare `yes` on 2026-12-10), so the test reads the live tags first and
+ * expects what they say; the step is skipped when that host is down. The bare `no`
+ * case itself is a local feed (`/bareno.xml`), so it never depends on that host.
  *
- * Steps: refuse a new blocked feed (bare yes, our slug) and add an open one and a
- * google-only one; a refresh that adds a bare yes hides the album everywhere; a
+ * Steps: refuse a new blocked feed (bare yes, our slug) and add an open one, a
+ * bare-no one and a google-only one; a refresh that adds a bare yes hides the album everywhere; a
  * manual Hide Feed survives the feed lifting its block; Restore brings it back; the
  * admin reparse (Step 5c) path writes the field too.
  *
@@ -96,7 +99,30 @@ const FEED_DEFS = {
   '/blocked.xml': () => feedXml('Bareyes Album', '<podcast:block>yes</podcast:block>', '22222222-2222-4222-8222-222222222222'),
   '/named.xml': () => feedXml('Namedslug Album', '<podcast:block id="stablekraft">yes</podcast:block>', '33333333-3333-4333-8333-333333333333'),
   '/google.xml': () => feedXml('Googleonly Album', '<podcast:block id="google">yes</podcast:block>', '44444444-4444-4444-8444-444444444444'),
+  '/bareno.xml': () => feedXml('Bareno Album', '<podcast:block>no</podcast:block>', '55555555-5555-4555-8555-555555555555'),
 };
+
+/**
+ * The channel-level <podcast:block> tags of a feed body, read with a regex: an
+ * oracle of its own, not the app's parser. Channel level is everything before the
+ * first <item>; values other than yes/no are dropped, as the spec says.
+ */
+function channelBlocks(xml) {
+  const channel = xml.split(/<item[\s>]/)[0];
+  return [...channel.matchAll(/<podcast:block(\s[^>]*)?>\s*([^<]*?)\s*<\/podcast:block>/g)]
+    .map((m) => ({
+      id: /\bid\s*=\s*["']([^"']*)["']/.exec(m[1] || '')?.[1]?.trim().toLowerCase(),
+      value: m[2].trim().toLowerCase(),
+    }))
+    .filter((b) => b.value === 'yes' || b.value === 'no');
+}
+
+/** The spec's order of discovery for our slug: our `no`, then our `yes`, then a bare `yes`. */
+function blocksStablekraft(blocks) {
+  if (blocks.some((b) => b.id === 'stablekraft' && b.value === 'no')) return false;
+  if (blocks.some((b) => b.id === 'stablekraft' && b.value === 'yes')) return true;
+  return blocks.some((b) => b.id === undefined && b.value === 'yes');
+}
 
 async function main() {
   // --- database ---------------------------------------------------------------
@@ -172,11 +198,26 @@ async function main() {
   r = await api('POST', '/api/feeds', { originalUrl: `${FEEDS}/album.xml`, type: 'album' });
   check(r.status === 201, `no block → added (got ${r.status})`);
   const albumId = row(`${FEEDS}/album.xml`).split('|')[0];
-  const heyCitizenUp = await fetch(HEYCITIZEN, { signal: AbortSignal.timeout(10000) }).then((x) => x.ok, () => false);
-  if (heyCitizenUp) {
+  r = await api('POST', '/api/feeds', { originalUrl: `${FEEDS}/bareno.xml`, type: 'album' });
+  check(r.status === 201, `bare no → added (got ${r.status})`);
+  check(/\|false\|false$/.test(row(`${FEEDS}/bareno.xml`)), 'bare no → blocked=false');
+
+  // The real feed: read its tags now, then expect what they say (see the header).
+  const heyCitizenXml = await fetch(HEYCITIZEN, { signal: AbortSignal.timeout(10000) }).then((x) => (x.ok ? x.text() : null), () => null);
+  let heyCitizenBlocked = null; // null: the host is down and the step is skipped
+  if (heyCitizenXml !== null) {
+    const blocks = channelBlocks(heyCitizenXml);
+    heyCitizenBlocked = blocksStablekraft(blocks);
+    const said = blocks.length ? blocks.map((b) => `${b.id ? `id="${b.id}" ` : 'bare '}${b.value}`).join(', ') : 'no block tag';
     r = await api('POST', '/api/feeds', { originalUrl: HEYCITIZEN, type: 'album' });
-    check(r.status === 201, `HeyCitizen real feed (bare no) → added (got ${r.status}${r.json?.error ? ': ' + r.json.error : ''})`);
-    check(/\|false\|false$/.test(row(HEYCITIZEN)), 'HeyCitizen → blocked=false');
+    const got = `got ${r.status}${r.json?.error ? ': ' + r.json.error : ''}`;
+    if (heyCitizenBlocked) {
+      check(r.status === 403 && r.json?.blocked === true, `HeyCitizen real feed (${said}) → 403 blocked (${got})`);
+      check(row(HEYCITIZEN) === '', 'HeyCitizen → no Feed row minted');
+    } else {
+      check(r.status === 201, `HeyCitizen real feed (${said}) → added (${got})`);
+      check(/\|false\|false$/.test(row(HEYCITIZEN)), 'HeyCitizen → blocked=false');
+    }
   } else {
     console.log('  - HeyCitizen feed unreachable: its step is skipped');
   }
@@ -251,7 +292,9 @@ async function main() {
   let home = await homeText();
   check(home.includes('Blockflip Album'), 'home grid shows Blockflip Album');
   check(home.includes('Googleonly Album'), 'home grid shows Googleonly Album (blocks only google)');
-  if (heyCitizenUp) check(home.includes("HeyCitizen's Test Album"), "home grid shows HeyCitizen's Test Album");
+  check(home.includes('Bareno Album'), 'home grid shows Bareno Album (bare no)');
+  if (heyCitizenBlocked === true) check(!home.includes("HeyCitizen's Test Album"), "home grid does not show HeyCitizen's Test Album (it blocks us now)");
+  if (heyCitizenBlocked === false) check(home.includes("HeyCitizen's Test Album"), "home grid shows HeyCitizen's Test Album");
   check(!home.includes('Bareyes Album') && !home.includes('Namedslug Album'), 'refused feeds are nowhere on the grid');
   let ap = await albumPage(albumId);
   check(ap.text.includes('Blockflip Album Song One'), `album page /album/${albumId} lists its track`);
