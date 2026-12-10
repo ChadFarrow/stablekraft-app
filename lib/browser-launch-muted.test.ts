@@ -28,6 +28,16 @@ function walk(dir: string, out: string[] = []): string[] {
 /** A file starts Chrome when it calls puppeteer.launch or opens a debugging port or pipe. */
 const STARTS_CHROME = /puppeteer\.launch\(|--remote-debugging-(port|pipe)/;
 
+/** Source without its comments, so a comment cannot stand in for the flag. */
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+}
+
+const code = (rel: string) => stripComments(readFileSync(join(ROOT, rel), 'utf8'));
+
+/** The flag as a string literal in code: '--mute-audio', "--mute-audio" or `--mute-audio`. */
+const MUTE_FLAG = /(['"`])--mute-audio\1/;
+
 const launchers = ['lib', 'scripts']
   .flatMap((d) => walk(join(ROOT, d)))
   .filter((f) => STARTS_CHROME.test(readFileSync(f, 'utf8')))
@@ -46,8 +56,14 @@ test('the scan finds the browser probes and e2e scripts', () => {
   }
 });
 
+test('a comment that names the flag does not count', () => {
+  const src = "const args = ['--no-sandbox'];\n// '--mute-audio' belongs here\n/* '--mute-audio' */";
+  assert.doesNotMatch(stripComments(src), MUTE_FLAG);
+  assert.match("args: [\"--mute-audio\"]", MUTE_FLAG);
+});
+
 test('every file that starts Chrome passes --mute-audio', () => {
-  const unmuted = launchers.filter((f) => !readFileSync(join(ROOT, f), 'utf8').includes("'--mute-audio'"));
+  const unmuted = launchers.filter((f) => !MUTE_FLAG.test(code(f)));
   assert.deepEqual(
     unmuted,
     [],
