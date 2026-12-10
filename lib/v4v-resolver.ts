@@ -1,4 +1,5 @@
 import { USER_AGENT } from './user-agent';
+import { fetchFeed } from './feed-fetch';
 // V4V Track Resolution Service
 // Resolves V4V remoteItem references to actual track metadata
 
@@ -212,7 +213,8 @@ export class V4VResolver {
 
     try {
       console.log(`📡 Fetching feed: ${feedUrl}`);
-      const response = await fetch(feedUrl, { headers: { 'User-Agent': USER_AGENT } });
+      // fetchFeed, not fetch: a feed URL goes through the guard (docs/outbound-fetch.md).
+      const response = await fetchFeed(feedUrl);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }

@@ -10,6 +10,7 @@ import { ParserUtils } from './utils';
 import { TrackDeduplicator } from './deduplication';
 import { TrackExtractors } from './extractors';
 import { PlaylistParser } from './playlist-parser';
+import { fetchChaptersJson } from './chapters-fetch';
 import type {
   MusicTrack,
   MusicFeed,
@@ -18,7 +19,6 @@ import type {
   EpisodeContext
 } from './types';
 import { escapeXml } from '@/lib/playlist/musicl-feed';
-import { USER_AGENT } from '../user-agent';
 
 export * from './types';
 
@@ -216,14 +216,12 @@ export class MusicTrackParser {
     if (!chaptersUrl) return tracks;
 
     try {
-      // Fetch and parse the chapters JSON file
-      const response = await fetch(chaptersUrl, { headers: { 'User-Agent': USER_AGENT } });
-      if (!response.ok) {
+      // A URL the feed names, so through the guard (see ./chapters-fetch.ts).
+      const chaptersData: ChapterData | null = await fetchChaptersJson(chaptersUrl);
+      if (!chaptersData) {
         this.logger.warn('Failed to fetch chapters file', { url: chaptersUrl });
         return tracks;
       }
-
-      const chaptersData: ChapterData = await response.json();
       const isMusicFeed = ParserUtils.isMusicMediumFeed(context.feedMedium);
       const chapters = chaptersData.chapters;
 
