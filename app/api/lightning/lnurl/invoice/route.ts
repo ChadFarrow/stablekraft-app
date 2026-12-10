@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { safeFetch, readCappedText, MAX_JSON_BYTES } from '@/lib/safe-fetch';
 import { USER_AGENT } from '@/lib/user-agent';
+import { checkInvoiceAmount } from '@/lib/lightning/bolt11-amount';
+import { INVOICE_AMOUNT_MISMATCH_ERROR } from '@/lib/lightning/lnurl';
 
 interface LNURLPayResponse {
   pr: string; // Lightning invoice
@@ -102,6 +104,14 @@ export async function POST(req: NextRequest) {
         { error: 'No payment request in response' },
         { status: 400 }
       );
+    }
+
+    // Hand back only an invoice for exactly the amount asked for. The client checks it again
+    // (LNURLService.requestInvoice), so a wrong invoice is refused on both sides of the proxy.
+    const amountCheck = checkInvoiceAmount(data.pr, Number(amount));
+    if (!amountCheck.ok) {
+      console.warn(`[LNURL Invoice] invoice refused (${amountCheck.reason}) from ${callbackUrl.hostname}`);
+      return NextResponse.json({ error: INVOICE_AMOUNT_MISMATCH_ERROR }, { status: 502 });
     }
 
     // Return the invoice response

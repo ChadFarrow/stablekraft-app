@@ -3,10 +3,41 @@ import { prisma } from '@/lib/prisma';
 import { MusicTrackParser } from '@/lib/music-track-parser';
 import { createErrorLogger } from '@/lib/error-utils';
 import { Prisma } from '@prisma/client';
+import { buildDatabaseStats, createTtlMemo, recentSince, STATS_TTL_MS } from '@/lib/music-tracks/database-stats';
+import { parsePagination } from '@/lib/music-tracks/pagination';
+import { pickTrackUpdates } from '@/lib/music-tracks/track-updates';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 
 const logger = createErrorLogger('MusicTracksDatabaseAPI');
 
+/** The "V4V Only" filter. The "V4V Segments" count reads the same clause. */
+const HAS_V4V_WHERE = { v4vValue: { not: Prisma.JsonNull } };
+
+/**
+ * The `statistics` block the /music-tracks page renders (V4VMusicTrackList).
+ * Counted at most once a minute per server; POST asks for a fresh count.
+ */
+const readDatabaseStats = createTtlMemo(async () => {
+  const [totalTracks, totalFeeds, tracksWithV4V, recentTracks] = await Promise.all([
+    prisma.track.count(),
+    prisma.feed.count(),
+    prisma.track.count({ where: HAS_V4V_WHERE }),
+    prisma.track.count({ where: { createdAt: { gte: recentSince(Date.now()) } } }),
+  ]);
+  return buildDatabaseStats({ totalTracks, totalFeeds, tracksWithV4V, recentTracks });
+}, STATS_TTL_MS);
+
+/**
+ * GET is open and each call runs a search, a count and (once a minute) four table
+ * counts. The page loads it once per filter or page change. Log mode unless
+ * RATE_LIMIT_MODE=enforce (docs/backend-guards.md).
+ */
+const limiter = createRouteLimiter(60);
+
 export async function GET(request: NextRequest) {
+  const limited = enforceRateLimit(limiter, request.headers, 'music-tracks-database');
+  if (limited) return limited;
+
   try {
     const { searchParams } = new URL(request.url);
     
@@ -18,99 +49,12 @@ export async function GET(request: NextRequest) {
     const source = searchParams.get('source') as any;
     const hasV4VData = searchParams.get('hasV4VData');
     const mediaType = searchParams.get('mediaType');
-    const page = parseInt(searchParams.get('page') || '1');
-    const pageSize = parseInt(searchParams.get('pageSize') || '20');
-    const extractFromFeed = searchParams.get('extractFromFeed');
+    // Clamped: pageSize at most MAX_PAGE_SIZE (100), page at least 1 (lib/music-tracks/pagination.ts).
+    const { page, pageSize, skip } = parsePagination(searchParams);
 
-    // If extractFromFeed is provided, extract and store tracks
-    if (extractFromFeed) {
-      logger.info('Extracting tracks from feed', { feedUrl: extractFromFeed });
-      
-      try {
-        const result = await MusicTrackParser.extractMusicTracks(extractFromFeed);
-        
-        // Find or create feed in Prisma
-        let feed = await prisma.feed.findFirst({
-          where: { originalUrl: extractFromFeed }
-        });
-        
-        if (!feed) {
-          // Create feed if it doesn't exist
-          feed = await prisma.feed.create({
-            data: {
-              id: `feed-${Date.now()}`,
-              title: 'Extracted Feed',
-              originalUrl: extractFromFeed,
-              type: 'album',
-              status: 'active',
-              updatedAt: new Date()
-            }
-          });
-          logger.info('Created new feed for extraction', { feedId: feed.id });
-        }
-        
-        // Store tracks in Prisma database
-        const storedTracks = [];
-        for (const track of result.tracks) {
-          try {
-            const trackData: any = {
-              id: track.id || `track-${Date.now()}-${Math.random()}`,
-              feedId: feed.id,
-              title: track.title,
-              artist: track.artist || null,
-              album: null,
-              audioUrl: track.audioUrl || '',
-              startTime: track.startTime || null,
-              endTime: track.endTime || null,
-              duration: Math.round(track.duration) || null,
-              image: track.image || null,
-              description: track.description || null,
-              guid: track.episodeId || null,
-              publishedAt: track.episodeDate || null,
-              v4vValue: track.valueForValue ? {
-                lightningAddress: track.valueForValue.lightningAddress,
-                suggestedAmount: track.valueForValue.suggestedAmount,
-                customKey: track.valueForValue.customKey,
-                customValue: track.valueForValue.customValue,
-                remotePercentage: track.valueForValue.remotePercentage,
-                feedGuid: track.valueForValue.feedGuid,
-                itemGuid: track.valueForValue.itemGuid
-              } : null
-            };
-            
-            const storedTrack = await prisma.track.create({
-              data: trackData,
-              include: {
-                Feed: {
-                  select: {
-                    id: true,
-                    title: true,
-                    artist: true,
-                    type: true
-                  }
-                }
-              }
-            });
-            storedTracks.push(storedTrack);
-          } catch (error) {
-            logger.warn('Failed to store track', { trackId: track.id, error: (error as Error).message });
-          }
-        }
-
-        // Note: Extraction results are not stored in Prisma schema
-        // This functionality would require a new table or can be logged separately
-        
-        logger.info('Successfully extracted and stored tracks', { 
-          feedUrl: extractFromFeed, 
-          tracksStored: storedTracks.length 
-        });
-      } catch (error) {
-        logger.error('Failed to extract tracks from feed', { 
-          feedUrl: extractFromFeed, 
-          error: (error as Error).message 
-        });
-      }
-    }
+    // A read only. The admin gate lets GET through on this path
+    // (lib/admin-route-policy.ts), so extraction — which fetches a caller's feed
+    // and creates Feed and Track rows — lives on POST `extractAndStore` alone.
 
     // Build Prisma where clause
     const where: any = {};
@@ -137,7 +81,7 @@ export async function GET(request: NextRequest) {
     // Source information can be derived from Feed.type if needed
     
     if (hasV4VData !== null && hasV4VData === 'true') {
-      where.v4vValue = { not: Prisma.JsonNull };
+      Object.assign(where, HAS_V4V_WHERE);
     }
 
     if (mediaType && mediaType !== 'all') {
@@ -147,8 +91,6 @@ export async function GET(request: NextRequest) {
     logger.info('Searching tracks with filters', { where, page, pageSize });
 
     // Search tracks with Prisma
-    const skip = (page - 1) * pageSize;
-    
     let tracks, total;
     try {
       [tracks, total] = await Promise.all([
@@ -182,21 +124,9 @@ export async function GET(request: NextRequest) {
       throw searchError;
     }
     
-    // Get database statistics with Prisma
     let stats;
     try {
-      const [totalTracks, totalFeeds] = await Promise.all([
-        prisma.track.count(),
-        prisma.feed.count()
-      ]);
-      
-      stats = {
-        totalTracks,
-        totalFeeds,
-        // Episodes concept doesn't exist in Prisma schema, use track count as approximation
-        totalEpisodes: totalTracks
-      };
-      
+      stats = await readDatabaseStats();
       logger.info('Statistics retrieved successfully', { stats });
     } catch (statsError) {
       logger.error('Statistics failed', { error: (statsError as Error).message });
@@ -337,18 +267,6 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        // Get statistics
-        const [totalTracks, totalFeeds] = await Promise.all([
-          prisma.track.count(),
-          prisma.feed.count()
-        ]);
-        
-        const stats = {
-          totalTracks,
-          totalFeeds,
-          totalEpisodes: totalTracks
-        };
-
         return NextResponse.json({
           success: true,
           summary: {
@@ -359,22 +277,29 @@ export async function POST(request: NextRequest) {
           },
           results,
           errors,
-          statistics: stats
+          statistics: await readDatabaseStats({ fresh: true })
         });
 
       case 'updateTrack':
         const { trackId, updates } = data;
-        if (!trackId || !updates) {
+        if (typeof trackId !== 'string' || !trackId || !updates) {
           return NextResponse.json(
             { error: 'trackId and updates are required' },
             { status: 400 }
           );
         }
 
+        // Only the display fields, each type-checked; never the request's object as it
+        // came (lib/music-tracks/track-updates.ts).
+        const picked = pickTrackUpdates(updates);
+        if (!picked.ok) {
+          return NextResponse.json({ error: picked.error }, { status: 400 });
+        }
+
         try {
           const updatedTrack = await prisma.track.update({
             where: { id: trackId },
-            data: updates,
+            data: { ...picked.data, updatedAt: new Date() },
             include: {
               Feed: {
                 select: {

@@ -1,5 +1,15 @@
 import { bech32 } from 'bech32';
 import { USER_AGENT } from '../user-agent';
+import { checkInvoiceAmount } from './bolt11-amount';
+
+/**
+ * The error when an LNURL-pay server answers with an invoice that is not for exactly the amount
+ * asked for (or with no amount, or for another network). Nothing is paid: requestInvoice throws
+ * before any caller can hand the invoice to the wallet. The text reaches the boost modal and the
+ * boost report as written, so it names no word that value-splits.ts rewrites.
+ */
+export const INVOICE_AMOUNT_MISMATCH_ERROR =
+  "The recipient's server returned an invoice that does not match the requested amount; nothing was paid.";
 
 export interface LNURLPayParams {
   callback: string;
@@ -325,7 +335,7 @@ export class LNURLService {
           throw new Error(errorData.error || `HTTP ${response.status}: ${response.statusText}`);
         }
 
-        return await response.json();
+        return assertInvoiceAmount(await response.json(), amount);
       }
 
       // Server-side: direct fetch
@@ -361,7 +371,7 @@ export class LNURLService {
         throw new Error('No payment request in response');
       }
 
-      return data as LNURLPayResponse;
+      return assertInvoiceAmount(data, amount);
     } catch (error) {
       console.error('Failed to request invoice:', error);
       throw error;
@@ -516,4 +526,19 @@ export class LNURLService {
       };
     }
   }
+}
+
+/**
+ * Return the LNURL-pay answer only when its invoice is for exactly `amountMsat` on mainnet.
+ * Both paths of requestInvoice end here, so every caller that pays the returned `pr` gets an
+ * invoice that was checked.
+ */
+function assertInvoiceAmount(data: unknown, amountMsat: number): LNURLPayResponse {
+  const pr = (data as { pr?: unknown } | null)?.pr;
+  const check = checkInvoiceAmount(pr, amountMsat);
+  if (!check.ok) {
+    console.warn(`[LNURL] invoice refused before payment: ${check.reason}`);
+    throw new Error(INVOICE_AMOUNT_MISMATCH_ERROR);
+  }
+  return data as LNURLPayResponse;
 }

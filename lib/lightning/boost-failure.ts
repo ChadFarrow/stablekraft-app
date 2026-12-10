@@ -22,6 +22,7 @@ export type BoostFailureCategory =
   | 'keysend-unsupported'
   | 'no-v4v-config'
   | 'lnurl-error'
+  | 'invoice-mismatch'
   | 'outcome-unknown'
   | 'feed-routing-record'
   | 'network'
@@ -76,6 +77,11 @@ function matchCategory(text: string): BoostFailureCategory {
   // The feed gives a recipient a routing record that is not valid, so that recipient was not paid
   // (ROUTING_RECORD_REFUSED_ERROR in routing-record.ts).
   if (text.includes('payment record that is not valid')) return 'feed-routing-record';
+
+  // The recipient's LNURL server answered with an invoice for another amount, and nothing was
+  // paid (INVOICE_AMOUNT_MISMATCH_ERROR in lnurl.ts). Its own bucket, so the servers that do
+  // this can be found; it is not the sender's to fix.
+  if (text.includes('does not match the requested amount')) return 'invoice-mismatch';
   if (text.includes('insufficient')) return 'insufficient-balance';
 
   if (text.includes('no wallet connected') || text.includes('must be unlocked')) {
