@@ -51,7 +51,10 @@ npm run e2e:signers              # the same loop in a real browser through REAL 
 npm run e2e:block                # <podcast:block> in a real browser: refuse, hide on refresh, manual hide survives
                                  # an unblock — LOCAL database and feed server, starts and stops everything itself
 npm run e2e:autoboost            # track-end AutoBoost with a stub wallet: 2 of 5 rows paid reports the 3 unpaid rows
-                                 # and warns; all paid and none paid unchanged — LOCAL database, no payment leaves
+                                 # and warns; all paid and none paid unchanged; an unconfirmed row says "could not be
+                                 # confirmed"; a manual boost whose keysend answers after the 15 s row timer starts no
+                                 # LNURL fallback — LOCAL database, Lightning requests answered in the browser, no
+                                 # payment leaves
 
 # Reading PRODUCTION. `railway login` needs a real TTY — it fails in any non-interactive
 # shell, Claude Code's `!` prefix included ("Cannot login in non-interactive mode"), so run

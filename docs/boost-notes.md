@@ -60,10 +60,14 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   call and no retry. An error that does not prove that nothing was sent (a timeout, a generic "payment failed")
   comes back as `outcome: 'unknown'` with `PAYMENT_OUTCOME_UNKNOWN_ERROR`, and value-splits then skips the LNURL
   fallback for that row; a row the wallet does not answer in 15 s (30 s on Coinos) is reported the same way.
+  When that row timer fires, the wallet call keeps running, so value-splits sets `rowTimedOut`: after it no new
+  payment for that row starts — no LNURL fallback after a late definite error, and no invoice paid after a slow
+  LNURL server (`sendPaymentForRow`). The person was already told to check the wallet before sending again.
   `keysendFailureKind` (`lib/lightning/keysend-outcome.ts`) holds the short list of errors that prove nothing was
   sent: add a wallet error there only with that proof. The boost dialog and the AutoBoost toast say "may have been
   paid", and the report has the category `outcome-unknown`. `sendPayment` still retries a timeout with the SAME
-  invoice, which can pay only once. Pinned by `lib/lightning/keysend-once.test.ts`.
+  invoice, which can pay only once. Pinned by `lib/lightning/keysend-once.test.ts`, and the row timer by
+  `npm run e2e:autoboost` cases E and F (a manual boost in the browser).
 - **A routing record from a feed is checked before it goes into a keysend** (2026-12-09). `buildKeysendCustomRecords`
   (`lib/lightning/routing-record.ts`) is the one place that writes keysend TLV records. A routing record needs a
   numeric key from 65536 to 2^64 - 1 that is not a record the wallet or the app writes itself (5482373484, 34349334,
@@ -77,4 +81,6 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   Railway log nor `BoostFailure`. `triggerAutoBoost` now takes the unpaid rows and the toast from
   `lib/lightning/autoboost-outcome.ts`, which decides from `failedPayments`, never from the rate. Pinned by
   `lib/lightning/autoboost-outcome.test.ts` and `npm run e2e:autoboost`. The chapter path already sent its unpaid rows;
-  its toast still says the full amount.
+  its toast still says the full amount. A row with `outcome: 'unknown'` may have been paid, so the toast never counts
+  it as "could not be paid": with such a row it says "N of M sats confirmed … could not be confirmed. Check your
+  wallet." (2026-12-10).

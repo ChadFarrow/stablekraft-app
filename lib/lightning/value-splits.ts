@@ -124,6 +124,29 @@ export class ValueSplitsService {
 
       let result: PaymentResult;
 
+      // The row's result when the wallet did not confirm it: the payment may have gone through.
+      const unknownResult = (): PaymentResult => ({
+        success: false,
+        outcome: 'unknown',
+        error: PAYMENT_OUTCOME_UNKNOWN_ERROR,
+        recipient: recipient.address,
+        amount,
+      });
+
+      // Set when this row's timer fires. The row is then reported as "may have been paid" and the
+      // loop moves on, but its wallet call keeps running. From then on no new payment for this row
+      // may start: no fallback after a late answer, and no invoice paid after a slow LNURL server.
+      // The person was told to check the wallet before sending again, so a payment that lands after
+      // that check could pay this recipient twice (keysend-outcome.ts).
+      let rowTimedOut = false;
+      const sendPaymentForRow = (invoice: string) => {
+        if (rowTimedOut) {
+          console.warn('⚠️ Invoice not paid: this row already timed out and was reported as unconfirmed');
+          return Promise.resolve({ error: PAYMENT_OUTCOME_UNKNOWN_ERROR });
+        }
+        return sendPayment(invoice);
+      };
+
       try {
         // Add timeout wrapper for faster failures
         const paymentPromise = (async () => {
@@ -139,7 +162,7 @@ export class ValueSplitsService {
                 { ...recipient, type: 'lnaddress', address: fountainAddress },
                 amount,
                 message,
-                sendPayment,
+                sendPaymentForRow,
                 helipadMetadata
               );
             }
@@ -186,12 +209,18 @@ export class ValueSplitsService {
                 return keysendResult;
               }
 
+              // The answer came after the row timer: the row is already reported, so no fallback.
+              if (rowTimedOut) {
+                console.warn('⚠️ LNURL fallback skipped: the keysend answered after this row timed out');
+                return unknownResult();
+              }
+
               // Keysend surely failed (nothing was sent), fall back to LNURL
               console.warn(`⚠️ Keysend failed for ${recipient.address}, falling back to LNURL: ${keysendResult.error}`);
             }
 
             // Pay via Lightning Address (LNURL) - either as fallback or primary method
-            return await this.payLightningAddress(recipient, amount, message, sendPayment, helipadMetadata);
+            return await this.payLightningAddress(recipient, amount, message, sendPaymentForRow, helipadMetadata);
           } else if (recipient.type === 'node') {
             // If wallet doesn't support keysend and we have LNURL fallback, use it directly
             if (supportsKeysend === false && recipient.lnurlFallback) {
@@ -201,7 +230,7 @@ export class ValueSplitsService {
                 type: 'lnaddress',
                 address: recipient.lnurlFallback
               };
-              return await this.payLightningAddress(lnurlRecipient, amount, message, sendPayment, helipadMetadata);
+              return await this.payLightningAddress(lnurlRecipient, amount, message, sendPaymentForRow, helipadMetadata);
             }
 
             // If wallet doesn't support keysend and no fallback, return error
@@ -220,13 +249,18 @@ export class ValueSplitsService {
             // If keysend surely failed (nothing was sent) and the recipient has a Lightning Address
             // fallback, try LNURL. Not after a keysend whose result is unknown: it may have paid.
             if (!keysendResult.success && keysendResult.outcome !== 'unknown' && recipient.lnurlFallback) {
+              // The answer came after the row timer: the row is already reported, so no fallback.
+              if (rowTimedOut) {
+                console.warn('⚠️ LNURL fallback skipped: the keysend answered after this row timed out');
+                return unknownResult();
+              }
               console.warn(`⚠️ Keysend failed for ${recipient.name || recipient.address.slice(0, 20)}, trying LNURL fallback: ${recipient.lnurlFallback}`);
               const lnurlRecipient: ValueRecipient = {
                 ...recipient,
                 type: 'lnaddress',
                 address: recipient.lnurlFallback
               };
-              return await this.payLightningAddress(lnurlRecipient, amount, message, sendPayment, helipadMetadata);
+              return await this.payLightningAddress(lnurlRecipient, amount, message, sendPaymentForRow, helipadMetadata);
             }
 
             return keysendResult;
@@ -242,17 +276,15 @@ export class ValueSplitsService {
 
         // Timeout varies by wallet type: Coinos is slow, 15s is plenty for fast wallets.
         // The payment is still in flight when this fires and may settle, so the row is reported
-        // as unknown, not as failed (keysend-outcome.ts).
+        // as unknown, not as failed (keysend-outcome.ts), and no new payment for it starts
+        // (rowTimedOut).
         const timeoutMs = isSlowWallet ? 30000 : 15000;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<PaymentResult>((resolve) => {
-          timer = setTimeout(() => resolve({
-            success: false,
-            outcome: 'unknown',
-            error: PAYMENT_OUTCOME_UNKNOWN_ERROR,
-            recipient: recipient.address,
-            amount,
-          }), timeoutMs);
+          timer = setTimeout(() => {
+            rowTimedOut = true;
+            resolve(unknownResult());
+          }, timeoutMs);
         });
 
         try {

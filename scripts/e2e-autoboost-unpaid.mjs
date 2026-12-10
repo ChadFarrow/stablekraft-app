@@ -9,6 +9,18 @@
  *      sent, one "recipient(s) unpaid" server log line and 3 BoostFailure rows (scope recipient).
  *   B. every row paid  → report `succeeded` with no failedRecipients key, the old success toast.
  *   C. no row paid     → report `failed`, the old error toast (unchanged by this fix).
+ *   D. one row refused, one row unconfirmed (the wallet throws a generic error) → the toast says
+ *      "confirmed" and "could not be confirmed. Check your wallet.", and both rows are reported.
+ *
+ * Then the row timer of a manual boost (the Boost dialog, value-splits.ts), on a second album with
+ * one Lightning Address row whose details give a keysend fallback:
+ *
+ *   E. the keysend answers "no route" only after the 15 s row timer → the dialog says "may have
+ *      been paid", and no LNURL request and no invoice payment follow for that row.
+ *   F. the same "no route" at once (control) → the LNURL fallback runs and pays the row once.
+ *
+ * E and F intercept every Lightning request of the page in the browser (the Lightning Address
+ * details, /api/lightning/lnurl/*, /api/lightning/boostbox): none reaches a server.
  *
  * Everything is on loopback: a throwaway Postgres database, a local feed server (one album, a
  * channel value block of 5 node rows, one 3 s WAV over TLS), `next dev` on 3001 with DATABASE_URL pointed
@@ -109,6 +121,36 @@ ${ROWS.map((r) => `      <podcast:valueRecipient type="node" name="${r.name}" ad
   </channel>
 </rss>`;
 
+// The second album: one Lightning Address row. Its (intercepted) details give a keysend fallback.
+const LABEL = 'label@pay.example-label.com';
+const LABEL_NODE = `02${'f6'.repeat(32)}`;
+const FEED2_GUID = '66666666-6666-4666-8666-666666666666';
+const feed2Xml = () => `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Late Answer Album</title>
+    <itunes:author>Boost Tester</itunes:author>
+    <description>manual boost row timer e2e</description>
+    <podcast:guid>${FEED2_GUID}</podcast:guid>
+    <podcast:medium>music</podcast:medium>
+    <podcast:value type="lightning" method="lnaddress">
+      <podcast:valueRecipient type="lnaddress" name="Probe Label" address="${LABEL}" split="100"/>
+    </podcast:value>
+    <item>
+      <title>Late Answer Song One</title>
+      <guid isPermaLink="false">${FEED2_GUID}-1</guid>
+      <enclosure url="${MEDIA}/song.wav" length="48044" type="audio/wav"/>
+      <itunes:duration>00:00:03</itunes:duration>
+    </item>
+  </channel>
+</rss>`;
+
+/** A real-format invoice for `msat` (the app checks its amount); its data part is filler. */
+function invoiceFor(msat) {
+  const { bech32 } = require('bech32');
+  return bech32.encode(`lnbc${(msat / 1000) * 10}n`, Array.from({ length: 300 }, (_, i) => (i * 5) % 32), 2000);
+}
+
 /** A silent 8 kHz mono 16-bit WAV of `seconds`. */
 function silentWav(seconds) {
   const rate = 8000;
@@ -122,14 +164,20 @@ function silentWav(seconds) {
 }
 const WAV = silentWav(3);
 
-// Runs in the page before its own scripts: AutoBoost on at 100 sats, a stub WebLN wallet whose
-// keysend fails for the nodes listed in localStorage `probe_fail`, and a record of every toast.
+// Runs in the page before its own scripts: AutoBoost on at 100 sats (only `autoboost` pages), a stub
+// WebLN wallet, and a record of every toast. The keysend refuses ("no route") the nodes listed in
+// localStorage `probe_fail`, throws a generic error (result unknown) for those in `probe_unknown`,
+// and for `probe_hold` ("<node>:<ms>") waits that long before it refuses. `sendPayment` pays
+// nothing: it records the invoice and answers a fake preimage.
 function seed() {
-  localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: true, autoBoostAmount: 100 }));
+  const autoBoost = !location.search.includes('probe=manual');
+  localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: autoBoost, autoBoostAmount: 100 }));
   localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Extension', connectorType: 'extension.generic' }));
   window.__keysend = [];
+  window.__invoices = [];
   window.__toasts = [];
   window.addEventListener('toast', (e) => window.__toasts.push({ type: e.detail?.type, message: e.detail?.message }));
+  const list = (key) => (localStorage.getItem(key) || '').split(',').filter(Boolean);
   window.webln = {
     enabled: true,
     enable: async () => {},
@@ -137,14 +185,24 @@ function seed() {
     getInfo: async () => ({ node: { alias: 'probe-wallet' }, methods: ['getInfo', 'keysend', 'sendPayment'] }),
     getBalance: async () => ({ balance: 1000000 }),
     keysend: async (args) => {
-      const fail = (localStorage.getItem('probe_fail') || '').split(',').filter(Boolean);
-      const failed = fail.includes(args.destination);
-      window.__keysend.push({ destination: args.destination, amount: Number(args.amount), failed });
-      // The wording a node gives when no route reaches it: the app retries it twice, then gives up.
+      const [holdNode, holdMs] = (localStorage.getItem('probe_hold') || ':').split(':');
+      const held = holdNode === args.destination;
+      const failed = held || list('probe_fail').includes(args.destination);
+      const unknown = list('probe_unknown').includes(args.destination);
+      const entry = { destination: args.destination, amount: Number(args.amount), failed: failed || unknown, at: Date.now() };
+      window.__keysend.push(entry);
+      if (held) await new Promise((r) => setTimeout(r, Number(holdMs) || 0));
+      entry.answeredAt = Date.now();
+      // The wording a node gives when no route reaches it: nothing was sent.
       if (failed) throw new Error('FAILURE_REASON_NO_ROUTE');
+      // An error that does not prove nothing was sent: the result is unknown.
+      if (unknown) throw new Error('Payment failed');
       return { preimage: 'aa'.repeat(32) };
     },
-    sendPayment: async () => { throw new Error('the probe pays no invoice'); },
+    sendPayment: async (invoice) => {
+      window.__invoices.push({ invoice, at: Date.now() });
+      return { preimage: 'bb'.repeat(32) };
+    },
   };
 }
 
@@ -169,6 +227,10 @@ async function main() {
     if (req.url === '/album.xml') {
       res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
       return res.end(feedXml());
+    }
+    if (req.url === '/album2.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+      return res.end(feed2Xml());
     }
     res.writeHead(404); res.end();
   });
@@ -219,6 +281,14 @@ async function main() {
   const albumId = psql(`select id from "Feed" where "originalUrl"='${FEEDS}/album.xml'`);
   check(!!albumId, `Feed row ${albumId}`);
   check(psql(`select count(*) from "Track" where "feedId"='${albumId}'`) === '1', 'one Track row');
+  const added2 = await fetch(`${APP}/api/feeds`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ originalUrl: `${FEEDS}/album2.xml`, type: 'album' }),
+  });
+  check(added2.status === 201, `second album added (got ${added2.status})`);
+  const album2Id = psql(`select id from "Feed" where "originalUrl"='${FEEDS}/album2.xml'`);
+  check(!!album2Id, `second Feed row ${album2Id}`);
 
   // --- browser --------------------------------------------------------------------
   fs.rmSync(PROFILE, { recursive: true, force: true });
@@ -267,16 +337,21 @@ async function main() {
     if (/auto-boost|URL Strategy\] Final|audio error|Failed to play|wallet/i.test(t)) console.log('    [page]', t.slice(0, 200));
   });
 
-  /** Plays the album's one song to its end, with `failing` nodes refusing keysend; returns that boost. */
-  async function boostOnce(label, failing) {
+  /**
+   * Plays the album's one song to its end, with `failing` nodes refusing keysend and `unknown` nodes
+   * answering a generic error; returns that boost.
+   */
+  async function boostOnce(label, failing, unknown = []) {
     console.log(`\n${label}`);
     const before = reports.length;
     await page.goto(`${APP}/album/${albumId}`, { waitUntil: 'networkidle2', timeout: 180000 });
-    await page.evaluate((list) => {
+    await page.evaluate((list, unknownList) => {
       localStorage.setItem('probe_fail', list.join(','));
+      localStorage.setItem('probe_unknown', unknownList.join(','));
+      localStorage.removeItem('probe_hold');
       window.__keysend = [];
       window.__toasts = [];
-    }, failing);
+    }, failing, unknown);
     await sleep(2000);
     const clicked = await page.evaluate((title) => {
       const el = [...document.querySelectorAll('p,span,div,h3,h4,button')]
@@ -348,6 +423,155 @@ async function main() {
   check(c.toast?.type === 'error' && c.toast?.message === 'Auto-boost failed', `old error toast (got ${c.toast?.type} "${c.toast?.message}")`);
   await sleep(2000);
   check(failureRows('boost') === 1, `one BoostFailure row, scope boost (got ${failureRows('boost')})`);
+
+  // D. Band refuses (84, no route); Host Wallet answers a generic error (5, result unknown). 5 + 5 + 1 paid.
+  const d = await boostOnce('5. Case D: one row refused, one row unconfirmed', [ROWS[0].address], [ROWS[2].address]);
+  check(d.report?.status === 'succeeded', `report status succeeded (got ${d.report?.status})`);
+  const frD = d.report?.failedRecipients || [];
+  check(
+    JSON.stringify(frD.map((r) => [r.name, r.amount])) === JSON.stringify([[ROWS[0].name, 84], [ROWS[2].name, 5]]),
+    `report names both rows: ${frD.map((r) => `${r.name} ${r.amount}`).join(', ')}`,
+  );
+  check(/payment route/i.test(frD[0]?.error || '') && /may have been paid/.test(frD[1]?.error || ''), 'each row keeps its own error');
+  const toastD = 'Auto-boost: 11 of 100 sats confirmed. 1 recipient could not be paid. 1 payment could not be confirmed. Check your wallet.';
+  check(d.toast?.type === 'warning' && d.toast?.message === toastD, `"could not be confirmed" toast (got ${d.toast?.type} "${d.toast?.message}")`);
+  check(d.keysend.length === 5, `one keysend per row, none sent again (got ${d.keysend.length})`);
+  await sleep(2000);
+  check(unpaidLines() === 2 && failureRows('recipient') === 5, `2 more BoostFailure rows (got ${failureRows('recipient')}, lines ${unpaidLines()})`);
+
+  // --- the row timer of a manual boost (the Boost dialog) ---------------------------
+  const page2 = await browser.newPage();
+  await page2.setViewport({ width: 1280, height: 900 });
+  await page2.evaluateOnNewDocument(seed);
+  await page2.setRequestInterception(true);
+  // Every Lightning request of this page is answered here, in the browser: none reaches a server.
+  const net = { details: [], resolve: [], invoice: [], boostbox: 0 };
+  const reports2 = [];
+  page2.on('request', (req) => {
+    const url = req.url();
+    const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+    const json = (body) => req.respond({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify(body) });
+    if (url.startsWith('https://api.getalby.com/')) {
+      if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: cors, body: '' });
+      const ln = new URL(url).searchParams.get('ln');
+      net.details.push(ln);
+      return ln === LABEL
+        ? json({ keysend: { status: 'OK', tag: 'keysend', pubkey: LABEL_NODE, customData: [{ customKey: '696969', customValue: 'probeLabel' }] } })
+        : json({});
+    }
+    if (url === `${APP}/api/lightning/lnurl/resolve`) {
+      const address = JSON.parse(req.postData() || '{}').address;
+      net.resolve.push({ address, at: Date.now() });
+      return json({ tag: 'payRequest', callback: `https://pay.example-label.com/cb/${encodeURIComponent(address)}`, minSendable: 1000, maxSendable: 1e11, metadata: '[["text/plain","probe"]]' });
+    }
+    if (url === `${APP}/api/lightning/lnurl/invoice`) {
+      const body = JSON.parse(req.postData() || '{}');
+      net.invoice.push({ callback: body.callback, amount: Number(body.amount), at: Date.now() });
+      return json({ pr: invoiceFor(Number(body.amount)) });
+    }
+    if (url === `${APP}/api/lightning/boostbox`) {
+      net.boostbox++;
+      return req.respond({ status: 503, headers: cors, body: '' });
+    }
+    if (url.includes('/api/lightning/log-boost') && req.method() === 'POST') {
+      try { reports2.push(JSON.parse(req.postData() || '{}')); } catch { reports2.push({ unreadable: true }); }
+    }
+    return req.continue();
+  });
+  page2.on('console', (m) => {
+    const t = m.text();
+    if (/keysend|LNURL|fallback|timed out|Invoice not paid|wallet/i.test(t)) console.log('    [page]', t.slice(0, 200));
+  });
+
+  const forLabel = (list) => list.filter((e) => (e.address || e.callback || '').includes(LABEL) || (e.callback || '').includes(encodeURIComponent(LABEL)));
+
+  /** Sends a 50 sat boost from the dialog; the keysend to the label's node refuses after `holdMs`. */
+  async function manualBoost(label, holdMs) {
+    console.log(`\n${label}`);
+    const before = { reports: reports2.length, resolve: forLabel(net.resolve).length, invoice: forLabel(net.invoice).length, details: net.details.length, boostbox: net.boostbox };
+    await page2.goto(`${APP}/album/${album2Id}?probe=manual`, { waitUntil: 'networkidle2', timeout: 180000 });
+    await page2.evaluate((hold) => {
+      localStorage.removeItem('probe_fail');
+      localStorage.removeItem('probe_unknown');
+      localStorage.setItem('probe_hold', hold);
+      window.__keysend = [];
+      window.__invoices = [];
+      window.__toasts = [];
+    }, `${LABEL_NODE}:${holdMs}`);
+    await page2.waitForSelector('button[title="Send a boost"]', { timeout: 60000 });
+    await sleep(1500); // the wallet provider connects to the stub
+    // The album page has a boost button per layout; click the first one that is visible.
+    const opened = await page2.evaluate(() => {
+      const b = [...document.querySelectorAll('button[title="Send a boost"]')].find((e) => e.offsetParent !== null);
+      if (!b) return false;
+      b.click();
+      return true;
+    });
+    check(opened, 'opened the Boost dialog');
+    await page2.waitForSelector('input[placeholder="Enter amount in sats"]', { timeout: 15000 });
+    await page2.evaluate(() => {
+      const el = document.querySelector('input[placeholder="Enter amount in sats"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '50');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await sleep(500);
+    const clicked = await page2.evaluate(() => {
+      const b = [...document.querySelectorAll('button')].find((e) => /^Send 50 sats$/.test((e.textContent || '').trim()));
+      if (!b || b.disabled) return false;
+      b.click();
+      return true;
+    });
+    check(clicked, 'clicked "Send 50 sats"');
+    for (let i = 0; i < 60 && reports2.length === before.reports; i++) await sleep(1000);
+    check(reports2.length === before.reports + 1, `one boost report (${reports2.length - before.reports})`);
+    // Wait until the held keysend has answered, then long enough for any late step to run.
+    for (let i = 0; i < 40; i++) {
+      const answered = await page2.evaluate(() => (window.__keysend || []).every((k) => k.answeredAt));
+      if (answered) break;
+      await sleep(1000);
+    }
+    await sleep(6000);
+    const state = await page2.evaluate(() => ({
+      keysend: window.__keysend,
+      invoices: window.__invoices,
+      text: document.body.innerText,
+    }));
+    const k = state.keysend.find((e) => e.destination === LABEL_NODE);
+    console.log(`    keysend to the label node answered after ${k ? k.answeredAt - k.at : '-'} ms`);
+    console.log(`    LNURL for the label: ${forLabel(net.resolve).length - before.resolve} resolve, ${forLabel(net.invoice).length - before.invoice} invoice; invoices paid: ${state.invoices.length}`);
+    return {
+      report: reports2[before.reports],
+      keysend: state.keysend,
+      invoices: state.invoices,
+      text: state.text,
+      details: net.details.length - before.details,
+      resolve: forLabel(net.resolve).length - before.resolve,
+      invoice: forLabel(net.invoice).slice(before.invoice),
+      boostbox: net.boostbox - before.boostbox,
+    };
+  }
+
+  // E. The keysend refuses only after the 15 s row timer: the row is reported, and nothing follows.
+  const e = await manualBoost('6. Case E: manual boost, the keysend answers "no route" after the row timer', 16500);
+  check(e.details >= 1, 'the Lightning Address details gave the keysend fallback (intercepted)');
+  check(e.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, 'exactly one keysend to the label node');
+  const heldFor = (() => { const x = e.keysend.find((y) => y.destination === LABEL_NODE); return x ? x.answeredAt - x.at : 0; })();
+  check(heldFor >= 16000, `the keysend answered after the row timer (${heldFor} ms)`);
+  check(e.report?.status === 'failed' && /may have been paid/.test(e.report?.error || ''), `report: failed, "may have been paid" (got ${e.report?.status} "${(e.report?.error || '').slice(0, 60)}")`);
+  check(/may have been paid/.test(e.text), 'the dialog says "may have been paid"');
+  check(e.resolve === 0, `no LNURL resolve for the row after its timer (got ${e.resolve})`);
+  check(e.invoice.length === 0, `no invoice requested for the row (got ${e.invoice.length})`);
+  check(e.boostbox === 0, `no BoostBox request (got ${e.boostbox})`);
+  check(e.invoices.length === 0, `no invoice paid (got ${e.invoices.length})`);
+
+  // F. Control: the same refusal at once → the LNURL fallback runs and pays the row once.
+  const f = await manualBoost('7. Case F (control): manual boost, the keysend answers "no route" at once', 0);
+  check(f.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, 'exactly one keysend to the label node');
+  check(f.resolve === 1, `one LNURL resolve for the row (got ${f.resolve})`);
+  check(f.invoice.length === 1 && f.invoice[0].amount === 50_000, `one invoice of 50 sats for the row (got ${JSON.stringify(f.invoice.map((i) => i.amount))})`);
+  check(f.invoices.filter((x) => x.invoice === invoiceFor(50_000)).length === 1, 'the row was paid once over LNURL');
+  check(f.report?.status === 'succeeded', `report status succeeded (got ${f.report?.status})`);
+  await page2.close();
 }
 
 try {
