@@ -6,7 +6,7 @@ import { RSSValueRecipient } from '../rss-parser';
 import { ParserUtils } from './utils';
 import { V4VResolver } from '../v4v-resolver';
 import type { MusicTrack, EpisodeContext, ChapterData } from './types';
-import { USER_AGENT } from '../user-agent';
+import { fetchChaptersJson } from './chapters-fetch';
 
 export class TrackExtractors {
   private static readonly logger = createErrorLogger('TrackExtractors');
@@ -353,14 +353,12 @@ export class TrackExtractors {
     if (!chaptersUrl) return tracks;
 
     try {
-      // Fetch and parse the chapters JSON file
-      const response = await fetch(chaptersUrl, { headers: { 'User-Agent': USER_AGENT } });
-      if (!response.ok) {
+      // A URL the feed names, so through the guard (see ./chapters-fetch.ts).
+      const chaptersData: ChapterData | null = await fetchChaptersJson(chaptersUrl);
+      if (!chaptersData) {
         this.logger.warn('Failed to fetch chapters file for V4V extraction', { url: chaptersUrl });
         return tracks;
       }
-
-      const chaptersData: ChapterData = await response.json();
 
       // Create a map of start times to chapter data
       const chapterMap = new Map<number, { title: string; image?: string; url?: string }>();
@@ -453,14 +451,12 @@ export class TrackExtractors {
     if (!chaptersUrl) return tracks;
 
     try {
-      // Fetch and parse the chapters JSON file
-      const response = await fetch(chaptersUrl, { headers: { 'User-Agent': USER_AGENT } });
-      if (!response.ok) {
+      // A URL the feed names, so through the guard (see ./chapters-fetch.ts).
+      const chaptersData: ChapterData | null = await fetchChaptersJson(chaptersUrl);
+      if (!chaptersData) {
         this.logger.warn('Failed to fetch chapters file for V4V enhancement', { url: chaptersUrl });
         return tracks;
       }
-
-      const chaptersData: ChapterData = await response.json();
 
       // Create a map of start times to chapter titles
       const chapterMap = new Map<number, { title: string; image?: string; url?: string }>();

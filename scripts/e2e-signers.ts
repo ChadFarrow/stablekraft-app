@@ -59,6 +59,7 @@ import { PrismaClient } from '@prisma/client';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
 import { nip19, nip44 } from 'nostr-tools';
 import { SINGLE_LIST_KIND, LIST_ALT, decodePrivateFavorites } from '../lib/nostr/favorites-single-list';
+import { findChrome } from '../lib/probe-chrome.mjs';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -92,9 +93,8 @@ const NOS2X = {
   version: '2.5.2',
   sha256: 'a96fa0b233ccc067c8ad0f90a08c0a903b79a09f3f95b5bb442e818c7caa3c05',
 };
-const CHROME =
-  process.env.CHROME_PATH ||
-  (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
+// CHROME_PATH, else the first Chrome found on macOS or Linux (lib/probe-chrome.mjs).
+const CHROME = findChrome() ?? '';
 
 /** Hosts the browser must never reach during the run. */
 const PRODUCTION_RE = /(^|\.)stablekraft\.app$|(^|\.)rlwy\.net$|(^|\.)railway\.app$/i;
@@ -1251,7 +1251,7 @@ async function seedList(ctx: Ctx, createdAt: number) {
 async function main() {
   if (!fs.existsSync(path.join(ROOT, 'scripts', 'e2e-signers.ts'))) fatal('run this from the repo root: npm run e2e:signers');
   if (!fs.existsSync(path.join(ROOT, 'node_modules', '.bin', 'next'))) fatal('node_modules is missing — run `npm ci` first');
-  if (!fs.existsSync(CHROME)) fatal(`no Chrome at ${CHROME} (set CHROME_PATH)`);
+  if (!CHROME || !fs.existsSync(CHROME)) fatal(`no Chrome found${CHROME ? ` at ${CHROME}` : ''} (set CHROME_PATH)`);
   for (const port of [APP_PORT, RELAY_PORT, TLS_PORT]) if (!(await portFree(port))) fatal(`port ${port} is in use`);
 
   const tsconfig = fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf8');
