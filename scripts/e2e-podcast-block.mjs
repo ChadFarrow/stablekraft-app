@@ -108,8 +108,10 @@ const FEED_DEFS = {
  * oracle of its own, not the app's parser. Channel level is the body with every
  * <item>…</item> taken out (a channel tag may come after the items); values other
  * than yes/no are dropped, as the spec says. The item cut is one linear pass, and
- * the tag pattern has one quantifier per part, so a hostile body cannot make either
- * backtrack; the value is trimmed in JS.
+ * no part of the tag pattern can run past a `<` (the attributes are `[^<>]*`), so
+ * each try ends at the next tag: many unclosed `<podcast:block ` tags cost linear
+ * time, not tags × length (`[^>]*` took 8 s on 300 k characters). The value is
+ * trimmed in JS.
  */
 function withoutItems(xml) {
   const open = /<item[\s>]/g;
@@ -128,7 +130,7 @@ function withoutItems(xml) {
 
 function channelBlocks(xml) {
   const channel = withoutItems(xml);
-  return [...channel.matchAll(/<podcast:block(\s[^>]*)?>([^<]*)<\/podcast:block>/g)]
+  return [...channel.matchAll(/<podcast:block(\s[^<>]*)?>([^<]*)<\/podcast:block>/g)]
     .map((m) => ({
       id: /\bid\s*=\s*["']([^"']*)["']/.exec(m[1] || '')?.[1]?.trim().toLowerCase(),
       value: m[2].trim().toLowerCase(),
@@ -226,8 +228,9 @@ async function main() {
   check(/\|false\|false$/.test(row(`${FEEDS}/bareno.xml`)), 'bare no → blocked=false');
 
   // The real feed: read its tags now, then expect what they say (see the header).
-  // One GET, with the app's User-Agent (workspace rule 17), a time limit and a size limit.
-  const heyCitizenXml = await fetch(HEYCITIZEN, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(10000) })
+  // One GET, with the app's User-Agent (workspace rule 17), a time limit and a size limit,
+  // and no redirect: a redirect elsewhere (loopback too) skips the step instead.
+  const heyCitizenXml = await fetch(HEYCITIZEN, { headers: { 'User-Agent': USER_AGENT }, redirect: 'error', signal: AbortSignal.timeout(10000) })
     .then((x) => (x.ok ? x.text() : null), () => null)
     .then((text) => (text !== null && text.length <= 5_000_000 ? text : null), () => null);
   let heyCitizenBlocked = null; // null: the host is down (or the body is too large) and the step is skipped
