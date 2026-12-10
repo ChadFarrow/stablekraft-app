@@ -5,8 +5,20 @@ import { XMLParser } from 'fast-xml-parser';
 import { PODCAST_NS, buildMinimalPlaylistXml, escapeXml } from '@/lib/playlist/musicl-feed';
 import { checkMinimalPlaylistIds, podcastGuidFromUrl, type CheckedPlaylistIds } from '@/lib/playlist/musicl-guid';
 import { USER_AGENT } from '@/lib/user-agent';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
+
+/**
+ * GET is open, and one call fetches the caller's feed and the chapters file of each of
+ * its items. The export page calls it twice per load. Log mode unless
+ * RATE_LIMIT_MODE=enforce (docs/backend-guards.md). POST is left out: the app's own
+ * server calls it (lib/api/playlist-handler.ts), and every such call shares one bucket.
+ */
+const limiter = createRouteLimiter(30);
 
 export async function GET(request: NextRequest) {
+  const limited = enforceRateLimit(limiter, request.headers, 'generate-playlist-rss');
+  if (limited) return limited;
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const feedUrl = searchParams.get('feedUrl') || 'https://www.doerfelverse.com/feeds/intothedoerfelverse.xml';

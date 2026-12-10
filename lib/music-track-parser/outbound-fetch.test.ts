@@ -173,3 +173,14 @@ test('no file of the parser calls a bare fetch', () => {
       'fetchChaptersJson (./chapters-fetch.ts), never a bare fetch.'
   );
 });
+
+test('the two open GET routes that reach the parser pass a rate limiter', () => {
+  for (const [route, label] of [
+    ['app/api/music-tracks/route.ts', 'music-tracks'],
+    ['app/api/generate-playlist-rss/route.ts', 'generate-playlist-rss'],
+  ]) {
+    const src = readFileSync(join(process.cwd(), route), 'utf8');
+    const get = src.slice(src.indexOf('export async function GET('), src.indexOf('export async function POST('));
+    assert.match(get, new RegExp(`enforceRateLimit\\(limiter, request\\.headers, '${label}'\\)`), `${route}: GET has no rate limiter`);
+  }
+});

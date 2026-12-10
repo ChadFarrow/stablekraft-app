@@ -242,13 +242,34 @@ export class V4VResolver {
   }
 
   /**
+   * The first `<item>` whose body contains `itemGuid` as plain text, as `[item, body]`
+   * (the shape of the old `match`), or null. Unlike the old pattern, a match never runs
+   * on past one item's `</item>` into the next.
+   */
+  static findItemByGuid(feedXml: string, itemGuid: string): [string, string] | null {
+    if (!itemGuid) return null;
+    const needle = itemGuid.toLowerCase();
+    // XML tags are case-sensitive, so `<item>` is found as written; only the guid is
+    // compared without case, as the old `i` flag did.
+    for (let start = feedXml.indexOf('<item>'); start !== -1; start = feedXml.indexOf('<item>', start + 6)) {
+      const bodyStart = start + 6;
+      const end = feedXml.indexOf('</item>', bodyStart);
+      if (end === -1) return null;
+      const body = feedXml.slice(bodyStart, end);
+      if (body.toLowerCase().includes(needle)) return [feedXml.slice(start, end + 7), body];
+    }
+    return null;
+  }
+
+  /**
    * Parse track info from feed XML
    */
   private static parseTrackFromFeed(feedXml: string, itemGuid: string): V4VResolutionResult {
     try {
-      // Find the item with matching GUID
-      const guidPattern = new RegExp(`<guid[^>]*>${itemGuid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</guid>`, 'i');
-      const itemMatch = feedXml.match(new RegExp(`<item>([\\s\\S]*?${itemGuid}[\\s\\S]*?)</item>`, 'i'));
+      // Find the item with matching GUID. `itemGuid` comes from the caller's feed (a
+      // valueTimeSplit's remoteItem), so it is matched as text, never as a pattern: as a
+      // pattern, `a.c` matched `abc`, and a nested quantifier could hold the event loop.
+      const itemMatch = this.findItemByGuid(feedXml, itemGuid);
       
       if (!itemMatch) {
         return {

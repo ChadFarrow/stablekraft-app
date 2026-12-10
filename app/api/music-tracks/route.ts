@@ -2,6 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { MusicTrackParser } from '@/lib/music-track-parser';
 import { V4VResolver } from '@/lib/v4v-resolver';
 import { logger } from '@/lib/logger';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
+
+/**
+ * GET is open, and one call on a cache miss fetches the caller's feed and the chapters
+ * file of each of its items. Pages call it once per load. Log mode unless
+ * RATE_LIMIT_MODE=enforce (docs/backend-guards.md).
+ */
+const limiter = createRouteLimiter(30);
 
 // In-memory cache for server-side caching
 const cache = new Map<string, { data: any; timestamp: number; ttl: number }>();
@@ -129,6 +137,9 @@ async function getUnifiedDatabaseTracks(limit: number, offset: number): Promise<
 }
 
 export async function GET(request: NextRequest) {
+  const limited = enforceRateLimit(limiter, request.headers, 'music-tracks');
+  if (limited) return limited;
+
   try {
     const { searchParams } = new URL(request.url);
     const feedUrl = searchParams.get('feedUrl');

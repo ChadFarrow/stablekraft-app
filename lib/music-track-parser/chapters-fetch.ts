@@ -38,19 +38,20 @@ export async function fetchChaptersJson(
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      console.warn(`⚠️ Chapters fetch: ${url} answered ${response.status}`);
+      console.warn(`⚠️ Chapters fetch: ${JSON.stringify(url)} answered ${response.status}`);
       return null;
     }
     const data: unknown = await response.json();
     if (!data || typeof data !== 'object' || !Array.isArray((data as ChapterData).chapters)) {
-      console.warn(`⚠️ Chapters fetch: ${url} has no chapters array`);
+      console.warn(`⚠️ Chapters fetch: ${JSON.stringify(url)} has no chapters array`);
       return null;
     }
     return data as ChapterData;
   } catch (error) {
     // fetchFeed already warned with the reason for a refusal; this covers a body
     // past the cap and a body that is not JSON.
-    console.warn(`⚠️ Chapters fetch: ${url} failed: ${error instanceof Error ? error.message : String(error)}`);
+    // JSON.stringify: the URL comes from a feed, so a line break in it cannot start a false log line.
+    console.warn(`⚠️ Chapters fetch: ${JSON.stringify(url)} failed: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
 }
