@@ -13,11 +13,11 @@ Re-check with `npm outdated` rather than trusting the numbers below — they dri
 |---------|-------|-------------|--------|----------|
 | Prisma / @prisma/client | `6.19.3` / `6.19.3` (both pinned) | 6.19.3 | 7.10.0 | Medium |
 | React / React DOM | `^18` | 18.3.1 | 19.3.0 | Low |
-| Next.js | `^15.5.26` | 15.5.26 | 16.3.6 | Low — blocked by next-pwa (below) |
+| Next.js | `15.5.28` (pinned) | 15.5.28 | 16.3.6 | Low — blocked by next-pwa (below); 15.5.29 breaks `compressedJson()` (`docs/http-responses.md`) |
 | next-pwa | `^5.6.0` | 5.6.0 | 5.6.0 (unmaintained) | Medium — webpack-only, blocks Next 16 |
 | TailwindCSS | `^3.4.19` | 3.4.19 | 4.3.3 | Low |
 | ESLint | `^8` | 8.57.1 | 10.x | Low — `next lint` is removed in Next 16 |
-| eslint-config-next | `15.5.26` | 15.5.26 | 16.x | Low — tracks Next |
+| eslint-config-next | `15.5.28` | 15.5.28 | 16.x | Low — tracks Next |
 | TypeScript | `^5` | 5.9.3 | 7.0.2 | Low |
 | lucide-react | `^0.294.0` | 0.294.0 | 1.48.0 | Low |
 | node-fetch | `^2.7.0` | 2.7.0 | 3.3.2 | Low |
@@ -30,17 +30,41 @@ undici `WebSocket` recurses with nostr-tools >= 2.25.2 on a failed connect. Node
 (measured 2026-10-24), but nostr-tools still calls `close()` from `onerror`, so that is the
 runtime's fix, not one this app can rely on.
 
-### Advisories left open on purpose (`npm audit`, 2026-09-26: 0 critical, 13 high — from 2 and 43)
+### Advisories left open on purpose (`npm audit`, 2026-12-10)
 
-Everything with a non-major fix was taken. What remains needs a major, and none of it runs on
-the production server:
+`npm audit --omit=dev`: 0 critical, 6 high, 8 moderate, 0 low (from 0, 9, 9, 1). Whole tree:
+0 critical, 17 high, 31 moderate, 0 low (from 1, 20, 32, 1). On 2026-09-26 it was 0 critical, 13 high.
 
-- **next-pwa → workbox-build → rollup-plugin-terser → serialize-javascript.** Build-time only.
-  `npm audit`'s "fix" is next-pwa 2.0.2, a downgrade. Goes away with the next-pwa replacement.
-- **prisma → @prisma/config → effect, deepmerge-ts.** The CLI, not the client. The "fix" is
-  another downgrade; Prisma 7 is the real one.
-- **lighthouse → puppeteer-core → @puppeteer/browsers, extract-zip.** Dev-only, local perf runs.
-- **next's own nested `postcss@8.4.31`.** Build-time CSS only; clears with Next 16.
+Everything with a non-major fix was taken on 2026-12-10: `ws` 8.23.2 (pong-flood DoS), `terser`
+5.51.4, `tsx` 4.23.15 (its esbuild ~0.28: 0.28.2 — `npm audit fix` alone moved esbuild DOWN to
+0.27.2 instead), and in dev `cross-spawn` 7.1.2 (the critical), `tar` 7.5.24, `minimatch` 11.0.12.
+Two `overrides` in `package.json` stay inside a major:
+
+- **`effect` `^3.22.6`.** `@prisma/config` 6.19.3 pins 3.21.0 (ReDoS, fixed in 3.22.1). The Prisma
+  CLI only (`generate`, `validate`, `migrate`); the client does not load it.
+- **`next > postcss` → the root `postcss` (`^8.5.33`).** Next 15.5.28 and 15.5.29 pin 8.4.31
+  (advisories up to 8.5.22). Next uses it for build-time CSS only (css loader, minifier, next/font);
+  both CSS files of the build were byte-identical with 8.4.31 and 8.5.33 (2026-12-10). Drop the
+  override when Next itself ships a fixed postcss.
+
+`lib/package-overrides.test.ts` fails when `package-lock.json` keeps a copy that an override
+replaces: adding an override to an existing lockfile left `next/node_modules/postcss@8.4.31` in
+place, and `checks.sh` passed, because node_modules matched the lockfile.
+
+What remains needs a major (Chad decides each):
+
+- **next-pwa → workbox-build → rollup-plugin-terser → serialize-javascript 4** (needs 7), and
+  **next-pwa → clean-webpack-plugin → del → globby/rimraf → glob**. Build-time only. `npm audit`'s
+  "fix" is next-pwa 0.0.1, a downgrade. Goes away with the next-pwa replacement.
+- **prisma → @prisma/config → deepmerge-ts 7.1.5** (stack exhaustion on recursive objects; needs 8).
+  The CLI, not the client. The fix is Prisma 7, or an override of deepmerge-ts to 8 (a major).
+- **next 15.5.28 itself**: three moderates (image-optimizer SVG bypass, Edge-runtime cookie header,
+  proxied-response injection — `lib/forwarded-framing.ts` already closes the last in our proxies).
+  15.5.29 fixes them and breaks `compressedJson()`; see `docs/http-responses.md`.
+- **Dev only:** lighthouse 12 → 13 (puppeteer-core, @puppeteer/browsers, extract-zip, basic-ftp,
+  get-uri, the proxy agents, chromium-bidi → zod 3, @sentry/node → @opentelemetry/*, minimatch 9);
+  eslint 8 → 10 (file-entry-cache → flat-cache → rimraf → glob; tied to `next lint` and Next 16);
+  @capacitor/cli 8 → 9 (tar 7 → 8: no 8.x CLI takes tar 8).
 
 ---
 

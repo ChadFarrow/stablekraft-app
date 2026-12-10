@@ -99,6 +99,12 @@
     "lighthouse": "^12.8.2",
     "tsx": "^4.21.0"
   },
+  "overrides": {
+    "effect": "^3.22.6",
+    "next": {
+      "postcss": "$postcss"
+    }
+  },
   "engines": {
     "node": "^24.22.1",
     "npm": ">=8.0.0"
