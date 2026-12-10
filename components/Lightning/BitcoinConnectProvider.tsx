@@ -18,13 +18,15 @@ import { WalletConnectModal } from './WalletConnectModal';
 import { isDataSaverOn } from '@/lib/data-saver';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { buildKeysendCustomRecords, ROUTING_RECORD_REFUSED_ERROR } from '@/lib/lightning/routing-record';
+import { walletCallStopped, WALLET_CALL_STOPPED_ERROR, type WalletCallOptions } from '@/lib/lightning/wallet-call';
 
 interface BitcoinConnectContextType {
   isConnected: boolean;
   provider: WebLNProvider | null;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
-  sendPayment: (invoice: string) => Promise<{ preimage?: string; error?: string }>;
+  /** `options.signal`: a split row's stop (lib/lightning/wallet-call.ts). */
+  sendPayment: (invoice: string, options?: WalletCallOptions) => Promise<{ preimage?: string; error?: string }>;
   sendKeysend: (
     pubkey: string,
     amount: number,
@@ -49,7 +51,8 @@ interface BitcoinConnectContextType {
       remote_feed_guid?: string;
       album?: string;
       uuid?: string;
-    }
+    },
+    options?: WalletCallOptions
   ) => Promise<{ preimage?: string; error?: string; outcome?: 'unknown' }>;
   makeInvoice: (amount: number, memo?: string) => Promise<{ invoice?: string; error?: string }>;
   isLoading: boolean;
@@ -797,7 +800,12 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
     }
   };
 
-  const sendPayment = async (invoice: string, retryCount = 0): Promise<{ preimage?: string; error?: string }> => {
+  /**
+   * `options.signal` is the split row's stop (lib/lightning/wallet-call.ts): once the row timer fired,
+   * no wallet call and no retry starts. Checked right before the wallet call, with no `await` between,
+   * so it also covers a wallet that connects or unlocks only after the timer.
+   */
+  const sendPayment = async (invoice: string, options?: WalletCallOptions, retryCount = 0): Promise<{ preimage?: string; error?: string }> => {
     try {
       let currentProvider = provider;
 
@@ -818,6 +826,9 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         }
       }
 
+      if (walletCallStopped(options)) {
+        return { error: WALLET_CALL_STOPPED_ERROR };
+      }
       const result = await currentProvider.sendPayment(invoice);
       return { preimage: result.preimage };
     } catch (error) {
@@ -826,9 +837,9 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       // Parse common Lightning errors and provide helpful feedback
       if (errorMessage.includes('FAILURE_REASON_NO_ROUTE') || errorMessage.includes('no route')) {
         // Retry once for routing failures (routes can be temporarily unavailable)
-        if (retryCount < 2) {
+        if (retryCount < 2 && !walletCallStopped(options)) {
           await new Promise(resolve => setTimeout(resolve, 1000));
-          return sendPayment(invoice, retryCount + 1);
+          return sendPayment(invoice, options, retryCount + 1);
         }
         return {
           error: 'Cannot find payment route to recipient - they may be offline or unreachable via Lightning Network'
@@ -836,9 +847,9 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       } else if (errorMessage.includes('FAILURE_REASON_INSUFFICIENT_BALANCE') || errorMessage.includes('insufficient')) {
         return { error: 'Insufficient balance in your Lightning wallet' };
       } else if (errorMessage.includes('FAILURE_REASON_TIMEOUT') || errorMessage.includes('timeout')) {
-        if (retryCount < 1) {
+        if (retryCount < 1 && !walletCallStopped(options)) {
           await new Promise(resolve => setTimeout(resolve, 1000));
-          return sendPayment(invoice, retryCount + 1);
+          return sendPayment(invoice, options, retryCount + 1);
         }
         return { error: 'Payment timed out - the recipient may be experiencing issues' };
       } else if (errorMessage.includes('FAILURE_REASON_INVOICE_EXPIRED') || errorMessage.includes('expired')) {
@@ -876,6 +887,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       album?: string;
       uuid?: string;
     },
+    options?: WalletCallOptions,
   ): Promise<{ preimage?: string; error?: string; outcome?: 'unknown' }> => {
     // A keysend is sent ONCE (Chad, 2026-12-09: "Keysend should just send once"). It has no
     // invoice: every call makes a new payment, so a second call after an unexplained error can pay
@@ -929,6 +941,12 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         customRecords,
       };
 
+      // The split row's timer may have fired while this call waited for the wallet (connect, unlock):
+      // then the row is already reported as "may have been paid", and nothing may be sent for it
+      // (lib/lightning/wallet-call.ts). No `await` between this check and the wallet call.
+      if (walletCallStopped(options)) {
+        return { error: WALLET_CALL_STOPPED_ERROR };
+      }
       console.log('🔑 Sending keysend:', { destination: pubkey.slice(0, 20) + '...', amount, hasCustomRecords: Object.keys(customRecords).length > 0 });
       keysendStarted = true;
       const result = await currentProvider.keysend(keysendPayload);

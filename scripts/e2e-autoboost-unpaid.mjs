@@ -19,7 +19,20 @@
  *      been paid", and no LNURL request and no invoice payment follow for that row.
  *   F. the same "no route" at once (control) → the LNURL fallback runs and pays the row once.
  *
- * E and F intercept every Lightning request of the page in the browser (the Lightning Address
+ * Then a wallet call that started before the row timer and still waits in the provider when it
+ * fires (BitcoinConnectProvider, lib/lightning/wallet-call.ts): the stub wallet is locked, and its
+ * `enable()` (the unlock) answers only at a set time.
+ *
+ *   G. the wallet unlocks after the row timer → "may have been paid", and no keysend reaches the
+ *      wallet after the unlock: nothing is paid after the report.
+ *   G2. the wallet unlocks before the row timer (control) → one keysend, the row is paid.
+ *   H. no keysend fallback (the row is paid over LNURL), the wallet unlocks after the row timer →
+ *      the invoice does not reach the wallet.
+ *   I. no keysend fallback, the wallet answers the invoice "no route" just before the row timer →
+ *      the provider starts no retry of that invoice after the timer.
+ *   I2. the same "no route" at once (control) → the provider retries once and the row is paid.
+ *
+ * E to I2 intercept every Lightning request of the page in the browser (the Lightning Address
  * details, /api/lightning/lnurl/*, /api/lightning/boostbox): none reaches a server.
  *
  * Everything is on loopback: a throwaway Postgres database, a local feed server (one album, a
@@ -168,19 +181,28 @@ const WAV = silentWav(3);
 // WebLN wallet, and a record of every toast. The keysend refuses ("no route") the nodes listed in
 // localStorage `probe_fail`, throws a generic error (result unknown) for those in `probe_unknown`,
 // and for `probe_hold` ("<node>:<ms>") waits that long before it refuses. `sendPayment` pays
-// nothing: it records the invoice and answers a fake preimage.
+// nothing: it records the invoice and answers a fake preimage; with `probe_pay_fail_once` ("<ms>")
+// its first call waits that long and answers "no route". `enable()`, the wallet unlock, answers only
+// at `probe_unlock_at` (a time in ms) while that time is ahead: a locked wallet.
 function seed() {
   const autoBoost = !location.search.includes('probe=manual');
   localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: autoBoost, autoBoostAmount: 100 }));
   localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Extension', connectorType: 'extension.generic' }));
   window.__keysend = [];
   window.__invoices = [];
+  window.__enables = [];
   window.__toasts = [];
   window.addEventListener('toast', (e) => window.__toasts.push({ type: e.detail?.type, message: e.detail?.message }));
   const list = (key) => (localStorage.getItem(key) || '').split(',').filter(Boolean);
   window.webln = {
     enabled: true,
-    enable: async () => {},
+    enable: async () => {
+      const until = Number(localStorage.getItem('probe_unlock_at') || 0);
+      const entry = { at: Date.now(), held: Date.now() < until };
+      window.__enables.push(entry);
+      if (entry.held) await new Promise((r) => setTimeout(r, until - Date.now()));
+      entry.answeredAt = Date.now();
+    },
     isEnabled: async () => true,
     getInfo: async () => ({ node: { alias: 'probe-wallet' }, methods: ['getInfo', 'keysend', 'sendPayment'] }),
     getBalance: async () => ({ balance: 1000000 }),
@@ -200,7 +222,16 @@ function seed() {
       return { preimage: 'aa'.repeat(32) };
     },
     sendPayment: async (invoice) => {
-      window.__invoices.push({ invoice, at: Date.now() });
+      const failMs = localStorage.getItem('probe_pay_fail_once');
+      const failed = failMs !== null && !window.__invoices.length;
+      const entry = { invoice, at: Date.now(), failed };
+      window.__invoices.push(entry);
+      if (failed) {
+        await new Promise((r) => setTimeout(r, Number(failMs) || 0));
+        entry.answeredAt = Date.now();
+        throw new Error('FAILURE_REASON_NO_ROUTE');
+      }
+      entry.answeredAt = Date.now();
       return { preimage: 'bb'.repeat(32) };
     },
   };
@@ -445,7 +476,8 @@ async function main() {
   await page2.evaluateOnNewDocument(seed);
   await page2.setRequestInterception(true);
   // Every Lightning request of this page is answered here, in the browser: none reaches a server.
-  const net = { details: [], resolve: [], invoice: [], boostbox: 0 };
+  // keysendFallback false: the details give no keysend, so the row is paid over LNURL only.
+  const net = { details: [], resolve: [], invoice: [], boostbox: 0, keysendFallback: true };
   const reports2 = [];
   page2.on('request', (req) => {
     const url = req.url();
@@ -455,7 +487,7 @@ async function main() {
       if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: cors, body: '' });
       const ln = new URL(url).searchParams.get('ln');
       net.details.push(ln);
-      return ln === LABEL
+      return ln === LABEL && net.keysendFallback
         ? json({ keysend: { status: 'OK', tag: 'keysend', pubkey: LABEL_NODE, customData: [{ customKey: '696969', customValue: 'probeLabel' }] } })
         : json({});
     }
@@ -485,19 +517,28 @@ async function main() {
 
   const forLabel = (list) => list.filter((e) => (e.address || e.callback || '').includes(LABEL) || (e.callback || '').includes(encodeURIComponent(LABEL)));
 
-  /** Sends a 50 sat boost from the dialog; the keysend to the label's node refuses after `holdMs`. */
-  async function manualBoost(label, holdMs) {
+  /**
+   * Sends a 50 sat boost from the dialog. `holdMs`: the keysend to the label's node refuses after
+   * that long (none: it pays). `unlockAfterMs`: the wallet stays locked that long after the click.
+   * `payFailOnceMs`: the first invoice answers "no route" after that long. `keysendFallback` false:
+   * the Lightning Address details give no keysend.
+   */
+  async function manualBoost(label, { holdMs, unlockAfterMs, payFailOnceMs, keysendFallback = true } = {}) {
     console.log(`\n${label}`);
+    net.keysendFallback = keysendFallback;
     const before = { reports: reports2.length, resolve: forLabel(net.resolve).length, invoice: forLabel(net.invoice).length, details: net.details.length, boostbox: net.boostbox };
     await page2.goto(`${APP}/album/${album2Id}?probe=manual`, { waitUntil: 'networkidle2', timeout: 180000 });
-    await page2.evaluate((hold) => {
+    await page2.evaluate((hold, payFailOnce) => {
       localStorage.removeItem('probe_fail');
       localStorage.removeItem('probe_unknown');
-      localStorage.setItem('probe_hold', hold);
+      localStorage.removeItem('probe_unlock_at');
+      if (hold) localStorage.setItem('probe_hold', hold); else localStorage.removeItem('probe_hold');
+      if (payFailOnce !== null) localStorage.setItem('probe_pay_fail_once', String(payFailOnce)); else localStorage.removeItem('probe_pay_fail_once');
       window.__keysend = [];
       window.__invoices = [];
+      window.__enables = [];
       window.__toasts = [];
-    }, `${LABEL_NODE}:${holdMs}`);
+    }, holdMs === undefined ? '' : `${LABEL_NODE}:${holdMs}`, payFailOnceMs ?? null);
     await page2.waitForSelector('button[title="Send a boost"]', { timeout: 60000 });
     await sleep(1500); // the wallet provider connects to the stub
     // The album page has a boost button per layout; click the first one that is visible.
@@ -515,18 +556,23 @@ async function main() {
       el.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await sleep(500);
-    const clicked = await page2.evaluate(() => {
+    // The wallet locks right before the click: only the boost's own unlock waits.
+    const clickedAt = await page2.evaluate((unlockAfter) => {
       const b = [...document.querySelectorAll('button')].find((e) => /^Send 50 sats$/.test((e.textContent || '').trim()));
-      if (!b || b.disabled) return false;
+      if (!b || b.disabled) return 0;
+      const now = Date.now();
+      if (unlockAfter) localStorage.setItem('probe_unlock_at', String(now + unlockAfter));
       b.click();
-      return true;
-    });
-    check(clicked, 'clicked "Send 50 sats"');
+      return now;
+    }, unlockAfterMs ?? 0);
+    check(clickedAt > 0, 'clicked "Send 50 sats"');
     for (let i = 0; i < 60 && reports2.length === before.reports; i++) await sleep(1000);
     check(reports2.length === before.reports + 1, `one boost report (${reports2.length - before.reports})`);
-    // Wait until the held keysend has answered, then long enough for any late step to run.
+    const reportedAt = Date.now();
+    // Wait until every held wallet call has answered, then long enough for any late step to run.
     for (let i = 0; i < 40; i++) {
-      const answered = await page2.evaluate(() => (window.__keysend || []).every((k) => k.answeredAt));
+      const answered = await page2.evaluate(() =>
+        [...(window.__keysend || []), ...(window.__invoices || []), ...(window.__enables || [])].every((k) => k.answeredAt));
       if (answered) break;
       await sleep(1000);
     }
@@ -534,15 +580,20 @@ async function main() {
     const state = await page2.evaluate(() => ({
       keysend: window.__keysend,
       invoices: window.__invoices,
+      enables: window.__enables,
       text: document.body.innerText,
     }));
     const k = state.keysend.find((e) => e.destination === LABEL_NODE);
     console.log(`    keysend to the label node answered after ${k ? k.answeredAt - k.at : '-'} ms`);
     console.log(`    LNURL for the label: ${forLabel(net.resolve).length - before.resolve} resolve, ${forLabel(net.invoice).length - before.invoice} invoice; invoices paid: ${state.invoices.length}`);
+    const unlocks = state.enables.filter((x) => x.held);
+    if (unlocks.length) console.log(`    wallet unlocked ${Math.max(...unlocks.map((x) => x.answeredAt)) - clickedAt} ms after the click; report ${reportedAt - clickedAt} ms after (polled each second)`);
     return {
       report: reports2[before.reports],
       keysend: state.keysend,
       invoices: state.invoices,
+      enables: state.enables,
+      clickedAt,
       text: state.text,
       details: net.details.length - before.details,
       resolve: forLabel(net.resolve).length - before.resolve,
@@ -552,7 +603,7 @@ async function main() {
   }
 
   // E. The keysend refuses only after the 15 s row timer: the row is reported, and nothing follows.
-  const e = await manualBoost('6. Case E: manual boost, the keysend answers "no route" after the row timer', 16500);
+  const e = await manualBoost('6. Case E: manual boost, the keysend answers "no route" after the row timer', { holdMs: 16500 });
   check(e.details >= 1, 'the Lightning Address details gave the keysend fallback (intercepted)');
   check(e.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, 'exactly one keysend to the label node');
   const heldFor = (() => { const x = e.keysend.find((y) => y.destination === LABEL_NODE); return x ? x.answeredAt - x.at : 0; })();
@@ -565,12 +616,61 @@ async function main() {
   check(e.invoices.length === 0, `no invoice paid (got ${e.invoices.length})`);
 
   // F. Control: the same refusal at once → the LNURL fallback runs and pays the row once.
-  const f = await manualBoost('7. Case F (control): manual boost, the keysend answers "no route" at once', 0);
+  const f = await manualBoost('7. Case F (control): manual boost, the keysend answers "no route" at once', { holdMs: 0 });
   check(f.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, 'exactly one keysend to the label node');
   check(f.resolve === 1, `one LNURL resolve for the row (got ${f.resolve})`);
   check(f.invoice.length === 1 && f.invoice[0].amount === 50_000, `one invoice of 50 sats for the row (got ${JSON.stringify(f.invoice.map((i) => i.amount))})`);
   check(f.invoices.filter((x) => x.invoice === invoiceFor(50_000)).length === 1, 'the row was paid once over LNURL');
   check(f.report?.status === 'succeeded', `report status succeeded (got ${f.report?.status})`);
+
+  // A wallet that unlocks only at a set time: `enable()` waits. The row timer is 15 s from the row's
+  // start, which comes a little after the click (the Lightning Address details), so 19 s after the
+  // click is after the timer and 4 s is before it.
+  const unlockedAt = (r) => Math.max(0, ...r.enables.filter((x) => x.held).map((x) => x.answeredAt));
+  const afterUnlock = (list, r) => list.filter((x) => x.at >= unlockedAt(r));
+  // A paid boost is followed by the 2 sat platform fee, another invoice to the stub wallet.
+  const boostInvoices = (r) => r.invoices.filter((x) => x.invoice === invoiceFor(50_000));
+
+  // G. Keysend: the wallet unlocks after the row timer. The keysend must not reach the wallet.
+  const g = await manualBoost('8. Case G: manual boost, the wallet unlocks after the row timer (keysend)', { unlockAfterMs: 19000 });
+  check(g.enables.some((x) => x.held), 'the boost waited for the wallet unlock (enable held)');
+  check(unlockedAt(g) - g.clickedAt >= 18500, `the wallet unlocked after the row timer (${unlockedAt(g) - g.clickedAt} ms after the click)`);
+  check(g.report?.status === 'failed' && /may have been paid/.test(g.report?.error || ''), `report: failed, "may have been paid" (got ${g.report?.status} "${(g.report?.error || '').slice(0, 60)}")`);
+  check(/may have been paid/.test(g.text), 'the dialog says "may have been paid"');
+  check(g.keysend.length === 0, `no keysend reached the wallet after the unlock (got ${g.keysend.length}${g.keysend.length ? `, ${afterUnlock(g.keysend, g).length} after the unlock` : ''})`);
+  check(g.invoices.length === 0, `no invoice reached the wallet (got ${g.invoices.length})`);
+  check(g.resolve === 0 && g.invoice.length === 0, `no LNURL fallback (got ${g.resolve} resolve, ${g.invoice.length} invoice)`);
+
+  // G2. Control: the wallet unlocks before the row timer → one keysend, paid.
+  const g2 = await manualBoost('9. Case G2 (control): manual boost, the wallet unlocks before the row timer (keysend)', { unlockAfterMs: 4000 });
+  check(g2.enables.some((x) => x.held), 'the boost waited for the wallet unlock (enable held)');
+  check(g2.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, `one keysend to the label node (got ${g2.keysend.length})`);
+  check(g2.keysend.every((x) => x.at >= unlockedAt(g2)), 'the keysend went after the unlock');
+  check(g2.report?.status === 'succeeded', `report status succeeded (got ${g2.report?.status})`);
+  check(boostInvoices(g2).length === 0 && g2.resolve === 0, 'no LNURL payment for the row');
+
+  // H. LNURL only: the invoice is fetched before the timer and waits in the provider for the unlock.
+  const h = await manualBoost('10. Case H: manual boost, no keysend fallback, the wallet unlocks after the row timer (invoice)', { unlockAfterMs: 19000, keysendFallback: false });
+  check(h.resolve === 1 && h.invoice.length === 1, `the invoice was fetched (got ${h.resolve} resolve, ${h.invoice.length} invoice)`);
+  check(h.invoice.length === 1 && h.invoice[0].at - h.clickedAt < 15000, 'the invoice reached the provider before the row timer');
+  check(h.enables.some((x) => x.held), 'the payment waited for the wallet unlock (enable held)');
+  check(unlockedAt(h) - h.clickedAt >= 18500, `the wallet unlocked after the row timer (${unlockedAt(h) - h.clickedAt} ms after the click)`);
+  check(h.report?.status === 'failed' && /may have been paid/.test(h.report?.error || ''), `report: failed, "may have been paid" (got ${h.report?.status} "${(h.report?.error || '').slice(0, 60)}")`);
+  check(h.invoices.length === 0, `the invoice did not reach the wallet after the unlock (got ${h.invoices.length})`);
+  check(h.keysend.length === 0, 'no keysend');
+
+  // I. LNURL only: the wallet answers the invoice "no route" 14.6 s after it got it. The provider's
+  // retry would start 1 s later, after the row timer: it must not.
+  const i1 = await manualBoost('11. Case I: manual boost, no keysend fallback, the invoice answers "no route" just before the row timer', { payFailOnceMs: 14600, keysendFallback: false });
+  check(i1.invoices.length >= 1 && i1.invoices[0].failed, 'the wallet got the invoice once and answered "no route"');
+  check(i1.report?.status === 'failed' && /may have been paid/.test(i1.report?.error || ''), `report: failed, "may have been paid" (got ${i1.report?.status} "${(i1.report?.error || '').slice(0, 60)}")`);
+  check(i1.invoices.length === 1, `no retry of the invoice after the row timer (got ${i1.invoices.length} wallet calls${i1.invoices[1] ? `, the second ${i1.invoices[1].at - i1.clickedAt} ms after the click` : ''})`);
+
+  // I2. Control: the same "no route" at once → the provider retries after 1 s and the row is paid.
+  const i2 = await manualBoost('12. Case I2 (control): manual boost, no keysend fallback, the invoice answers "no route" at once', { payFailOnceMs: 0, keysendFallback: false });
+  const i2Calls = boostInvoices(i2);
+  check(i2Calls.length === 2 && i2Calls[0].failed && !i2Calls[1].failed, `one retry of the same invoice (got ${i2Calls.length} wallet calls for it)`);
+  check(i2.report?.status === 'succeeded', `report status succeeded (got ${i2.report?.status})`);
   await page2.close();
 }
 

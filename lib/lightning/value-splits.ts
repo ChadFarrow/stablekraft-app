@@ -6,10 +6,13 @@ import { BoostBoxService } from './boostbox';
 import type { WalletProviderType } from './wallet-detection';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from './keysend-outcome';
 import { checkRoutingRecords, ROUTING_RECORD_REFUSED_ERROR } from './routing-record';
+import type { WalletCallOptions } from './wallet-call';
 
 /** What a keysend call answers. `outcome: 'unknown'`: the wallet did not confirm the result. */
 type KeysendAnswer = { preimage?: string; error?: string; outcome?: 'unknown' };
-type SendKeysend = (pubkey: string, amount: number, message?: string, helipadMetadata?: any) => Promise<KeysendAnswer>;
+type SendKeysend = (pubkey: string, amount: number, message?: string, helipadMetadata?: any, options?: WalletCallOptions) => Promise<KeysendAnswer>;
+/** `options.signal` is the row's stop (wallet-call.ts). */
+type SendPayment = (invoice: string, options?: WalletCallOptions) => Promise<{ preimage?: string; error?: string }>;
 
 export interface PaymentResult {
   success: boolean;
@@ -87,7 +90,7 @@ export class ValueSplitsService {
   static async sendMultiRecipientPayment(
     recipients: ValueRecipient[],
     totalAmount: number,
-    sendPayment: (invoice: string) => Promise<{ preimage?: string; error?: string }>,
+    sendPayment: SendPayment,
     sendKeysend: SendKeysend,
     message?: string,
     helipadMetadata?: any,
@@ -137,16 +140,20 @@ export class ValueSplitsService {
       // loop moves on, but its wallet call keeps running. From then on no new payment for this row
       // may start: no fallback after a late answer, and no invoice paid after a slow LNURL server.
       // The person was told to check the wallet before sending again, so a payment that lands after
-      // that check could pay this recipient twice (keysend-outcome.ts). This stops only the wallet
-      // calls made from here: a call that started before the timer is not stopped, and the provider
-      // may still be waiting for the wallet (connect, unlock) when the timer fires.
+      // that check could pay this recipient twice (keysend-outcome.ts).
       let rowTimedOut = false;
+      // Aborted together with rowTimedOut, and handed to every wallet call of this row. A call that
+      // started before the timer can still be waiting in the provider (a wallet unlock, the pause
+      // before a retry); the provider checks this right before it hands the payment to the wallet,
+      // so that call pays nothing after the row was reported (wallet-call.ts).
+      const rowStop = new AbortController();
+      const walletCall: WalletCallOptions = { signal: rowStop.signal };
       const sendPaymentForRow = (invoice: string) => {
         if (rowTimedOut) {
           console.warn('⚠️ Invoice not paid: this row already timed out and was reported as unconfirmed');
           return Promise.resolve({ error: PAYMENT_OUTCOME_UNKNOWN_ERROR });
         }
-        return sendPayment(invoice);
+        return sendPayment(invoice, walletCall);
       };
 
       try {
@@ -198,7 +205,8 @@ export class ValueSplitsService {
                 amount,
                 message,
                 sendKeysend,
-                keysendMetadata
+                keysendMetadata,
+                walletCall
               );
 
               if (keysendResult.success) {
@@ -246,7 +254,7 @@ export class ValueSplitsService {
             }
 
             // Pay via keysend (with Helipad metadata)
-            const keysendResult = await this.payKeysend(recipient, amount, message, sendKeysend, helipadMetadata);
+            const keysendResult = await this.payKeysend(recipient, amount, message, sendKeysend, helipadMetadata, walletCall);
 
             // If keysend surely failed (nothing was sent) and the recipient has a Lightning Address
             // fallback, try LNURL. Not after a keysend whose result is unknown: it may have paid.
@@ -279,12 +287,13 @@ export class ValueSplitsService {
         // Timeout varies by wallet type: Coinos is slow, 15s is plenty for fast wallets.
         // The payment is still in flight when this fires and may settle, so the row is reported
         // as unknown, not as failed (keysend-outcome.ts), and no new payment for it starts
-        // (rowTimedOut).
+        // (rowTimedOut, and rowStop for a wallet call that is still waiting in the provider).
         const timeoutMs = isSlowWallet ? 30000 : 15000;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<PaymentResult>((resolve) => {
           timer = setTimeout(() => {
             rowTimedOut = true;
+            rowStop.abort();
             resolve(unknownResult());
           }, timeoutMs);
         });
@@ -462,7 +471,8 @@ export class ValueSplitsService {
     amount: number,
     message: string | undefined,
     sendKeysend: SendKeysend,
-    helipadMetadata?: any
+    helipadMetadata?: any,
+    walletCall?: WalletCallOptions
   ): Promise<PaymentResult> {
     let sent = false;
     try {
@@ -491,7 +501,7 @@ export class ValueSplitsService {
 
       // Keysend with Helipad metadata
       sent = true;
-      const result = await sendKeysend(recipient.address, amount, message, metadata);
+      const result = await sendKeysend(recipient.address, amount, message, metadata, walletCall);
 
       return {
         success: !result.error,

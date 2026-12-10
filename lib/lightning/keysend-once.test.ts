@@ -7,6 +7,7 @@ import { keysendFailureKind, hasUnknownPaymentOutcome, PAYMENT_OUTCOME_UNKNOWN_E
 import { ValueSplitsService } from './value-splits';
 import type { ValueRecipient } from './value-parser';
 import { classifyBoostFailure } from './boost-failure';
+import { walletCallStopped, WALLET_CALL_STOPPED_ERROR, type WalletCallOptions } from './wallet-call';
 
 /**
  * A keysend is sent once (Chad, 2026-12-09: "Keysend should just send once").
@@ -318,6 +319,245 @@ test('the stop is per row: the next row is still paid, and the late row is not',
 
   assert.equal(urls.length, 0, 'the late row starts no LNURL request');
   assert.equal(w.calls.sendPayment.length, 0, 'the late row is not paid over LNURL');
+});
+
+// ── After the row timer: a wallet call that started before it pays nothing ───────────────────
+//
+// A wallet call that started before the timer can still be waiting in the provider when the timer
+// fires: for the wallet to connect or unlock (`enable()`), or for the pause before a retry. value-splits
+// hands each row's wallet calls a signal that it aborts when the row timer fires, and the provider
+// checks it right before it hands the payment to the wallet (wallet-call.ts).
+
+/** A promise the test resolves: the moment the person unlocks the wallet. */
+function unlockLater() {
+  let unlock: () => void = () => {};
+  const unlocked = new Promise<void>((resolve) => { unlock = resolve; });
+  return { unlocked, unlock: () => unlock() };
+}
+
+/**
+ * The order of BitcoinConnectProvider's sendKeysend and sendPayment: wait for the wallet (`enable()`),
+ * then `walletCallStopped`, then the wallet call, with no `await` between the last two. The source pin
+ * below holds the provider to that order; `wallet` records the calls that reach the wallet.
+ */
+function lockedProvider(unlocked: Promise<void>) {
+  const wallet = { keysend: [] as string[], sendPayment: [] as string[] };
+  const signals: (AbortSignal | undefined)[] = [];
+  return {
+    wallet,
+    signals,
+    sendKeysend: async (pubkey: string, _amount: number, _message?: string, _metadata?: unknown, options?: WalletCallOptions) => {
+      signals.push(options?.signal);
+      await unlocked;
+      if (walletCallStopped(options)) return { error: WALLET_CALL_STOPPED_ERROR };
+      wallet.keysend.push(pubkey);
+      return { preimage: 'paid' };
+    },
+    sendPayment: async (invoice: string, options?: WalletCallOptions) => {
+      signals.push(options?.signal);
+      await unlocked;
+      if (walletCallStopped(options)) return { error: WALLET_CALL_STOPPED_ERROR };
+      wallet.sendPayment.push(invoice);
+      return { preimage: 'paid' };
+    },
+  };
+}
+
+test('a keysend that started before the row timer gets a stop signal, aborted when the timer fires', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const { w, answer } = heldKeysend();
+  const signals: (AbortSignal | undefined)[] = [];
+  const sendKeysend = (pubkey: string, amount: number, message?: string, metadata?: unknown, options?: WalletCallOptions) => {
+    signals.push(options?.signal);
+    return w.sendKeysend(pubkey);
+  };
+  const recipient: ValueRecipient = { name: 'Artist', type: 'node', address: NODE, split: 100 };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, w.sendPayment, sendKeysend);
+  await untilCalled(w.calls.keysend);
+  assert.ok(signals[0] instanceof AbortSignal, 'the keysend gets the row stop signal');
+  assert.equal(signals[0].aborted, false, 'not aborted before the timer');
+  mock.timers.tick(15_000);
+  const result = await pending;
+
+  assert.equal(signals[0].aborted, true, 'aborted when the row timer fires');
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown', 'the row is still reported as "may have been paid"');
+  answer({ preimage: 'late' });
+});
+
+test('an invoice handed to the wallet before the row timer gets a stop signal, aborted when the timer fires', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubLnurl();
+  const signals: (AbortSignal | undefined)[] = [];
+  const invoices: string[] = [];
+  let answer: (value: { preimage?: string; error?: string }) => void = () => {};
+  const sendPayment = (invoice: string, options?: WalletCallOptions) => {
+    signals.push(options?.signal);
+    invoices.push(invoice);
+    return new Promise<{ preimage?: string; error?: string }>((resolve) => { answer = resolve; });
+  };
+  const recipient: ValueRecipient = { name: 'Label', type: 'lnaddress', address: 'label@pay.example-label.com', split: 100 };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, sendPayment, wallet(unknownAnswer).sendKeysend);
+  for (let i = 0; i < 50 && invoices.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(invoices.length, 1, 'the invoice reached sendPayment before the timer');
+  assert.ok(signals[0] instanceof AbortSignal, 'the invoice gets the row stop signal');
+  assert.equal(signals[0].aborted, false);
+  mock.timers.tick(15_000);
+  const result = await pending;
+
+  assert.equal(signals[0].aborted, true, 'aborted when the row timer fires');
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+  answer({ preimage: 'late' });
+});
+
+test('a wallet that unlocks after the row timer sends no keysend for that row', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const urls = stubLnurl();
+  const { unlocked, unlock } = unlockLater();
+  const p = lockedProvider(unlocked);
+  const recipient: ValueRecipient = { name: 'Artist', type: 'node', address: NODE, split: 100, lnurlFallback: 'artist@pay.example-label.com' };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, p.sendPayment, p.sendKeysend);
+  await untilCalled(p.signals);
+  mock.timers.tick(15_000);
+  const result = await pending;
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown', 'reported as "may have been paid" at the timer');
+
+  unlock();
+  await drain();
+
+  assert.equal(p.wallet.keysend.length, 0, 'no keysend reached the wallet after the row was reported');
+  assert.equal(p.wallet.sendPayment.length, 0, 'and no invoice');
+  assert.equal(urls.length, 0, 'and no LNURL fallback');
+});
+
+test('a wallet that unlocks after the row timer pays no invoice for that row', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubLnurl();
+  const { unlocked, unlock } = unlockLater();
+  const p = lockedProvider(unlocked);
+  const recipient: ValueRecipient = { name: 'Label', type: 'lnaddress', address: 'label@pay.example-label.com', split: 100 };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, p.sendPayment, p.sendKeysend);
+  for (let i = 0; i < 50 && p.signals.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(p.signals.length, 1, 'the invoice reached the provider before the timer');
+  mock.timers.tick(15_000);
+  const result = await pending;
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+
+  unlock();
+  await drain();
+
+  assert.equal(p.wallet.sendPayment.length, 0, 'the invoice did not reach the wallet after the row was reported');
+});
+
+test('a wallet that unlocks before the row timer pays the row once (control)', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubLnurl();
+  const { unlocked, unlock } = unlockLater();
+  const p = lockedProvider(unlocked);
+  const recipient: ValueRecipient = { name: 'Artist', type: 'node', address: NODE, split: 100 };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, p.sendPayment, p.sendKeysend);
+  await untilCalled(p.signals);
+  mock.timers.tick(10_000);
+  unlock();
+  const result = await pending;
+
+  assert.deepEqual(p.wallet.keysend, [NODE], 'one keysend');
+  assert.equal(result.success, true);
+  mock.timers.tick(10_000);
+  assert.equal(p.signals[0]?.aborted, false, 'a row that answered in time is never stopped');
+});
+
+test('each row has its own stop: the timer of one row stops only that row', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubLnurl();
+  const SECOND = '02' + 'd4'.repeat(32);
+  const signals: (AbortSignal | undefined)[] = [];
+  const keysends: string[] = [];
+  const sendKeysend = (pubkey: string, amount: number, message?: string, metadata?: unknown, options?: WalletCallOptions) => {
+    signals.push(options?.signal);
+    keysends.push(pubkey);
+    // The first row answers at once; the second never does.
+    return pubkey === NODE ? Promise.resolve({ preimage: 'first' }) : new Promise<{ preimage?: string }>(() => {});
+  };
+  const rows: ValueRecipient[] = [
+    { name: 'Fast', type: 'node', address: NODE, split: 50 },
+    { name: 'Slow', type: 'node', address: SECOND, split: 50 },
+  ];
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment(rows, 100, wallet(unknownAnswer).sendPayment, sendKeysend);
+  await untilCalled(keysends);
+  await drain();
+  mock.timers.tick(100); // the pause between rows
+  for (let i = 0; i < 50 && keysends.length < 2; i++) await Promise.resolve();
+  assert.deepEqual(keysends, [NODE, SECOND]);
+  assert.notEqual(signals[0], signals[1], 'one signal per row');
+  mock.timers.tick(15_000);
+  const result = await pending;
+
+  assert.equal(signals[0]?.aborted, false, 'the row paid in time is not stopped');
+  assert.equal(signals[1]?.aborted, true, 'the row that timed out is stopped');
+  assert.equal(result.successfulPayments.length, 1);
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+});
+
+test('walletCallStopped: only an aborted signal stops the call, and the stop text survives every rewrite', (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  assert.equal(walletCallStopped(undefined), false);
+  assert.equal(walletCallStopped({}), false);
+  const stop = new AbortController();
+  assert.equal(walletCallStopped({ signal: stop.signal }), false);
+  assert.equal(warn.mock.callCount(), 0);
+  stop.abort();
+  assert.equal(walletCallStopped({ signal: stop.signal }), true);
+  assert.equal(warn.mock.callCount(), 1, 'a stop logs with console.warn (kept in production)');
+
+  // value-splits.ts and BoostButton rewrite errors that contain these words.
+  for (const word of ['no route', 'unreachable', 'insufficient', 'timeout', 'experiencing issues', 'rejected', 'cancelled', 'NetworkError', 'fetch', 'HTTP 4', 'HTTP 5', 'keysend', 'Keysend', 'not supported', 'not implemented']) {
+    assert.ok(!WALLET_CALL_STOPPED_ERROR.includes(word), `must not contain "${word}"`);
+  }
+});
+
+test('BitcoinConnectProvider checks the row stop right before each wallet payment call and each retry', () => {
+  const source = readFileSync(join(ROOT, 'components/Lightning/BitcoinConnectProvider.tsx'), 'utf8');
+  const bodyOf = (head: string, next: string) => {
+    const start = source.indexOf(head);
+    assert.ok(start > 0, `${head} found`);
+    const end = source.indexOf(next, start + head.length);
+    assert.ok(end > start, `${next} found after ${head}`);
+    return source.slice(start, end);
+  };
+
+  // Between the check and the wallet call there is no await: a wallet that connects or unlocks
+  // after the row timer reaches the check after the timer, and the call does not start.
+  const checkedRightBefore = (body: string, call: string) => {
+    const at = body.indexOf(call);
+    assert.ok(at > 0, `${call} found`);
+    const guard = body.lastIndexOf('walletCallStopped(options)', at);
+    assert.ok(guard > 0, `walletCallStopped(options) comes before ${call}`);
+    // The `await` of the wallet call itself ("= await currentProvider.keysend(") does not count.
+    assert.ok(!/\bawait\b/.test(body.slice(guard, at).replace(/\bawait\s*$/, '')), `no await between the check and ${call}`);
+    assert.ok(body.slice(guard, at).includes('WALLET_CALL_STOPPED_ERROR'), 'a stopped call answers WALLET_CALL_STOPPED_ERROR');
+  };
+
+  const keysend = bodyOf('const sendKeysend = async (', '\n  const ');
+  assert.ok(/options\?: WalletCallOptions,?\s*\)/.test(keysend), 'sendKeysend takes the row stop');
+  checkedRightBefore(keysend, 'currentProvider.keysend(');
+
+  const payment = bodyOf('const sendPayment = async (', '\n  const sendKeysend');
+  assert.ok(payment.includes('options?: WalletCallOptions, retryCount = 0'), 'sendPayment takes the row stop');
+  checkedRightBefore(payment, 'currentProvider.sendPayment(invoice)');
+  const retries = payment.match(/return sendPayment\([^)]*\)/g) || [];
+  assert.equal(retries.length, 2, 'two retry paths (no route, timeout)');
+  for (const retry of retries) assert.equal(retry, 'return sendPayment(invoice, options, retryCount + 1)', 'a retry keeps the row stop');
+  assert.equal((payment.match(/retryCount < \d && !walletCallStopped\(options\)/g) || []).length, 2, 'no retry starts after the row timer');
+
+  const contextType = bodyOf('interface BitcoinConnectContextType', '\n}');
+  assert.ok(contextType.includes('sendPayment: (invoice: string, options?: WalletCallOptions)'), 'the context passes the row stop to sendPayment');
+  assert.ok(/options\?: WalletCallOptions\s*\) => Promise<\{ preimage\?: string; error\?: string; outcome\?: 'unknown' \}>/.test(contextType), 'and to sendKeysend');
 });
 
 test('BitcoinConnectProvider sends a keysend once: no retry, and an unknown result says so', () => {
