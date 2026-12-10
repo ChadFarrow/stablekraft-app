@@ -39,7 +39,12 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   swap is one line. `isSafePublicUrl` and the DNS check share one address list (`isPrivateIp`), which since the same
   day also refuses `[::ffff:7f00:1]`, `[::]`, `0/8`, `100.64/10` and `localhost.` for every route that uses the
   guard. It does not pin the checked address, so DNS rebinding still passes. About 25 older bare feed
-  fetches remain, nearly all behind the admin gate — the list is in the PR that added `fetchFeed`. `next dev` honours
+  fetches remain, nearly all behind the admin gate — the list is in the PR that added `fetchFeed`. "Nearly all" hid
+  four in the music track parser that the open `GET /api/music-tracks` and `GET /api/generate-playlist-rss` reach
+  (the three chapters fetches of an item and the podroll feed) and one in `V4VResolver.getFeedXml`, until 2026-12-10: the
+  chapters now go through `fetchChaptersJson` (`lib/music-track-parser/chapters-fetch.ts`, 1 MiB, 10 s, the same
+  limits as `fetchChapters` in `lib/rss-parser-db.ts`), the rest through `fetchFeed`, and
+  `lib/music-track-parser/outbound-fetch.test.ts` fails on a bare `fetch(` in that folder. `next dev` honours
   `FEED_FETCH_ALLOW_LOOPBACK=1` (set by `npm run e2e:block`) for a loopback literal only; production never does →
   `auth-and-security`.
 - **Every server-side HTTP request sends ONE User-Agent: `USER_AGENT` from `lib/user-agent.js`,

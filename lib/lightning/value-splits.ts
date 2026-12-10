@@ -4,6 +4,12 @@ import { isFountainRecipient, deriveFountainLightningAddress } from './fountain'
 import { LIGHTNING_CONFIG } from './config';
 import { BoostBoxService } from './boostbox';
 import type { WalletProviderType } from './wallet-detection';
+import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from './keysend-outcome';
+import { checkRoutingRecords, ROUTING_RECORD_REFUSED_ERROR } from './routing-record';
+
+/** What a keysend call answers. `outcome: 'unknown'`: the wallet did not confirm the result. */
+type KeysendAnswer = { preimage?: string; error?: string; outcome?: 'unknown' };
+type SendKeysend = (pubkey: string, amount: number, message?: string, helipadMetadata?: any) => Promise<KeysendAnswer>;
 
 export interface PaymentResult {
   success: boolean;
@@ -12,6 +18,12 @@ export interface PaymentResult {
   recipient?: string;
   amount?: number;
   boostboxUrl?: string;
+  /**
+   * 'unknown': the wallet did not confirm the result, so the payment may have gone through. Such a
+   * row is never paid again by another route (keysend-outcome.ts), and reports
+   * PAYMENT_OUTCOME_UNKNOWN_ERROR.
+   */
+  outcome?: 'unknown';
 }
 
 export interface ValueSplitPayment {
@@ -76,7 +88,7 @@ export class ValueSplitsService {
     recipients: ValueRecipient[],
     totalAmount: number,
     sendPayment: (invoice: string) => Promise<{ preimage?: string; error?: string }>,
-    sendKeysend: (pubkey: string, amount: number, message?: string, helipadMetadata?: any) => Promise<{ preimage?: string; error?: string }>,
+    sendKeysend: SendKeysend,
     message?: string,
     helipadMetadata?: any,
     onProgress?: (recipientKey: string, status: 'sending' | 'success' | 'failed', error?: string, amount?: number) => void,
@@ -97,7 +109,6 @@ export class ValueSplitsService {
 
       // Add minimal delay between payments to avoid overwhelming wallets
       // Fast wallets (Alby Hub, browser extensions) handle rapid payments well
-      // Coinos relies on retry logic in BitcoinConnectProvider for failed payments
       const isSlowWallet = walletType === 'coinos';
       const betweenDelay = isSlowWallet ? 300 : 100; // 300ms for Coinos, 100ms debounce for fast wallets
 
@@ -170,7 +181,12 @@ export class ValueSplitsService {
                 return keysendResult;
               }
 
-              // Keysend failed, fall back to LNURL
+              // A keysend whose result is unknown may have paid: never pay this row again over LNURL.
+              if (keysendResult.outcome === 'unknown') {
+                return keysendResult;
+              }
+
+              // Keysend surely failed (nothing was sent), fall back to LNURL
               console.warn(`⚠️ Keysend failed for ${recipient.address}, falling back to LNURL: ${keysendResult.error}`);
             }
 
@@ -201,8 +217,9 @@ export class ValueSplitsService {
             // Pay via keysend (with Helipad metadata)
             const keysendResult = await this.payKeysend(recipient, amount, message, sendKeysend, helipadMetadata);
 
-            // If keysend fails and recipient has a Lightning Address fallback, try LNURL
-            if (!keysendResult.success && recipient.lnurlFallback) {
+            // If keysend surely failed (nothing was sent) and the recipient has a Lightning Address
+            // fallback, try LNURL. Not after a keysend whose result is unknown: it may have paid.
+            if (!keysendResult.success && keysendResult.outcome !== 'unknown' && recipient.lnurlFallback) {
               console.warn(`⚠️ Keysend failed for ${recipient.name || recipient.address.slice(0, 20)}, trying LNURL fallback: ${recipient.lnurlFallback}`);
               const lnurlRecipient: ValueRecipient = {
                 ...recipient,
@@ -223,15 +240,26 @@ export class ValueSplitsService {
           }
         })();
 
-        // Timeout varies by wallet type:
-        // - Coinos: 30s to allow for 3 retries with 4s/6s/8s delays (~18s total)
-        // - Others: 15s is plenty for fast wallets
+        // Timeout varies by wallet type: Coinos is slow, 15s is plenty for fast wallets.
+        // The payment is still in flight when this fires and may settle, so the row is reported
+        // as unknown, not as failed (keysend-outcome.ts).
         const timeoutMs = isSlowWallet ? 30000 : 15000;
-        const timeoutPromise = new Promise<PaymentResult>((_, reject) => {
-          setTimeout(() => reject(new Error(`Payment timeout after ${timeoutMs/1000} seconds`)), timeoutMs);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<PaymentResult>((resolve) => {
+          timer = setTimeout(() => resolve({
+            success: false,
+            outcome: 'unknown',
+            error: PAYMENT_OUTCOME_UNKNOWN_ERROR,
+            recipient: recipient.address,
+            amount,
+          }), timeoutMs);
         });
 
-        result = await Promise.race([paymentPromise, timeoutPromise]);
+        try {
+          result = await Promise.race([paymentPromise, timeoutPromise]);
+        } finally {
+          clearTimeout(timer);
+        }
 
         const payment: ValueSplitPayment = { recipient, amount, result };
 
@@ -399,9 +427,10 @@ export class ValueSplitsService {
     recipient: ValueRecipient,
     amount: number,
     message: string | undefined,
-    sendKeysend: (pubkey: string, amount: number, message?: string, helipadMetadata?: any) => Promise<{ preimage?: string; error?: string }>,
+    sendKeysend: SendKeysend,
     helipadMetadata?: any
   ): Promise<PaymentResult> {
+    let sent = false;
     try {
       // A node recipient's customKey/customValue is how the receiving node knows which account to
       // credit (Fountain's 906608, Alby's routing key, …). sendKeysend only promotes records it
@@ -417,7 +446,17 @@ export class ValueSplitsService {
           }
         : helipadMetadata;
 
+      // The routing records come from the feed (or the Lightning Address lookup). A refused record
+      // fails this row before anything is sent: sending without it would credit the shared node's
+      // owner instead of the recipient (routing-record.ts).
+      const records = checkRoutingRecords(metadata?.customRecords);
+      if (!records.ok) {
+        console.warn(`⚠️ Routing record refused (${records.reason}, key ${records.key.slice(0, 24)}) for ${recipient.name || recipient.address.slice(0, 20)}`);
+        return { success: false, error: ROUTING_RECORD_REFUSED_ERROR, recipient: recipient.address, amount };
+      }
+
       // Keysend with Helipad metadata
+      sent = true;
       const result = await sendKeysend(recipient.address, amount, message, metadata);
 
       return {
@@ -425,9 +464,17 @@ export class ValueSplitsService {
         preimage: result.preimage,
         error: result.error,
         recipient: recipient.address,
-        amount
+        amount,
+        ...(result.error && result.outcome === 'unknown' ? { outcome: 'unknown' as const } : {}),
       };
     } catch (error) {
+      // sendKeysend answers its errors; a throw from it means the result is not known, unless the
+      // error itself proves that nothing was sent.
+      const thrown = error instanceof Error ? error.message : String(error);
+      if (sent && keysendFailureKind(thrown) === 'unknown') {
+        return { success: false, outcome: 'unknown', error: PAYMENT_OUTCOME_UNKNOWN_ERROR, recipient: recipient.address, amount };
+      }
+
       // Extract the actual Lightning error message
       let errorMessage = 'Keysend is not supported';
       if (error instanceof Error) {

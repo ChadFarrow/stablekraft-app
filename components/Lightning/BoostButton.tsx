@@ -12,6 +12,7 @@ import { looksLikeNostrIdentifier, resolveBoostSenderName } from '@/lib/lightnin
 import { LNURLService } from '@/lib/lightning/lnurl';
 import { BoostBoxService } from '@/lib/lightning/boostbox';
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
+import { PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { fundingFromJson } from '@/lib/podcast-funding';
 import { Zap, Send, X, Mail, Check, ChevronDown, ChevronUp, AlertCircle, Info } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -1077,7 +1078,18 @@ export function BoostButton({
         supportsKeysend
       );
 
+      const failedRecipients = result.failedPayments.map(payment => ({
+        name: payment.recipient.name || payment.recipient.address,
+        amount: payment.amount,
+        error: payment.result?.error || 'unknown error',
+      }));
+
       if (!result.success) {
+        // A payment the wallet did not confirm may have gone through: say so, before any other
+        // message (the keysend one below would hide it). The report keeps every row's own error.
+        if (result.failedPayments.some(payment => payment.result?.outcome === 'unknown')) {
+          return { error: PAYMENT_OUTCOME_UNKNOWN_ERROR, resolvedPubkeys: resolvedNostrPubkeys, failedRecipients };
+        }
         // Check if any errors are keysend-related for cleaner messaging
         const keysendErrors = result.errors.filter(e => e.toLowerCase().includes('keysend'));
         if (keysendErrors.length > 0) {
@@ -1091,11 +1103,7 @@ export function BoostButton({
         preimage: result.primaryPreimage,
         resolvedPubkeys: resolvedNostrPubkeys,
         boostboxUrls: result.boostboxUrls,
-        failedRecipients: result.failedPayments.map(payment => ({
-          name: payment.recipient.name || payment.recipient.address,
-          amount: payment.amount,
-          error: payment.result?.error || 'unknown error',
-        })),
+        failedRecipients,
       };
     } catch (error) {
       return { error: error instanceof Error ? error.message : 'Value split payment failed' };

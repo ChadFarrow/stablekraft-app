@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { findChrome } from '../lib/probe-chrome.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-block-'));
@@ -46,9 +47,12 @@ const PGDATA =
   ['/opt/homebrew/var/postgresql@14', '/opt/homebrew/var/postgresql@16', '/usr/local/var/postgresql@14'].find((d) =>
     fs.existsSync(path.join(d, 'PG_VERSION'))
   );
-const CHROME =
-  process.env.CHROME_PATH ||
-  (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
+// CHROME_PATH, else the first Chrome found on macOS or Linux (lib/probe-chrome.mjs).
+const CHROME = findChrome();
+if (!CHROME) {
+  console.error('No Chrome found. Set CHROME_PATH.');
+  process.exit(2);
+}
 const APP = 'http://127.0.0.1:3001';
 const FEEDS = 'http://127.0.0.1:8765';
 const ADMIN = crypto.randomBytes(24).toString('hex');

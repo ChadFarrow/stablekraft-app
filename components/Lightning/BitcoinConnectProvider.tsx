@@ -16,6 +16,8 @@ import {
 import { WalletConnectModal } from './WalletConnectModal';
 
 import { isDataSaverOn } from '@/lib/data-saver';
+import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
+import { buildKeysendCustomRecords, ROUTING_RECORD_REFUSED_ERROR } from '@/lib/lightning/routing-record';
 
 interface BitcoinConnectContextType {
   isConnected: boolean;
@@ -48,7 +50,7 @@ interface BitcoinConnectContextType {
       album?: string;
       uuid?: string;
     }
-  ) => Promise<{ preimage?: string; error?: string }>;
+  ) => Promise<{ preimage?: string; error?: string; outcome?: 'unknown' }>;
   makeInvoice: (amount: number, memo?: string) => Promise<{ invoice?: string; error?: string }>;
   isLoading: boolean;
   supportsKeysend: boolean;
@@ -874,8 +876,13 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       album?: string;
       uuid?: string;
     },
-    retryCount = 0
-  ): Promise<{ preimage?: string; error?: string }> => {
+  ): Promise<{ preimage?: string; error?: string; outcome?: 'unknown' }> => {
+    // A keysend is sent ONCE (Chad, 2026-12-09: "Keysend should just send once"). It has no
+    // invoice: every call makes a new payment, so a second call after an unexplained error can pay
+    // the recipient twice. An error that does not prove nothing was sent comes back as
+    // `outcome: 'unknown'`, and value-splits.ts never pays that row again by another route
+    // (lib/lightning/keysend-outcome.ts).
+    let keysendStarted = false;
     try {
       let currentProvider = provider;
 
@@ -887,43 +894,16 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         }
       }
 
-      const customRecords: Record<string, string> = {};
-
-      // Extract routing custom records from helipadMetadata before building the Helipad JSON.
-      // These records (e.g. Alby's account-routing TLV) must appear as individual TLV entries
-      // in the WebLN keysend payload so the receiving node knows which account to credit.
-      // Embedding them inside the Helipad JSON blob (TLV 7629169) is not enough — the node
-      // inspects raw TLV records, not the JSON payload.
-      const { customRecords: routingCustomRecords, ...helipadMetadataWithoutRouting } =
-        (helipadMetadata as any) || {};
-      if (routingCustomRecords && typeof routingCustomRecords === 'object') {
-        for (const [key, value] of Object.entries(routingCustomRecords as Record<string, string>)) {
-          if (key && value != null) customRecords[key] = String(value);
-        }
+      // The TLV records: the routing records under helipadMetadata.customRecords (e.g. Alby's
+      // account-routing record) as individual TLV entries, each one checked, then the boost message
+      // and the Helipad metadata JSON. A receiving node inspects raw TLV records, not the JSON, so
+      // the routing records must be their own entries (lib/lightning/routing-record.ts).
+      const records = buildKeysendCustomRecords(helipadMetadata, message);
+      if (!records.ok) {
+        console.warn(`⚠️ Keysend not sent: routing record refused (${records.reason})`);
+        return { error: ROUTING_RECORD_REFUSED_ERROR };
       }
-
-      // Add boostagram message if provided
-      if (message) {
-        // TLV record 34349334 is used for boostagram messages
-        // WebLN provider handles encoding - pass plain string
-        customRecords['34349334'] = message;
-      }
-
-      // Add Helipad metadata if provided (routing customRecords excluded — already added above)
-      if (helipadMetadata) {
-        try {
-          // Clean the metadata object to remove any undefined/null values that could cause issues
-          const cleanMetadata = Object.fromEntries(
-            Object.entries(helipadMetadataWithoutRouting).filter(([_, value]) => value !== undefined && value !== null)
-          );
-
-          // TLV record 7629169 is used for Helipad/Podcast 2.0 metadata (JSON)
-          // WebLN provider handles encoding - pass plain JSON string
-          customRecords['7629169'] = JSON.stringify(cleanMetadata);
-        } catch (jsonError) {
-          // Continue without Helipad metadata if JSON fails
-        }
-      }
+      const customRecords = records.customRecords;
 
       // Ensure provider is enabled before using it
       if (currentProvider.enable && typeof currentProvider.enable === 'function') {
@@ -950,56 +930,42 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       };
 
       console.log('🔑 Sending keysend:', { destination: pubkey.slice(0, 20) + '...', amount, hasCustomRecords: Object.keys(customRecords).length > 0 });
+      keysendStarted = true;
       const result = await currentProvider.keysend(keysendPayload);
       console.log('✅ Keysend succeeded:', { preimage: result.preimage?.slice(0, 20) + '...' });
       return { preimage: result.preimage };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Keysend failed';
+      const errorCode = (error as { code?: unknown } | null)?.code;
 
-      // Parse common Lightning errors and provide helpful feedback
+      // Nothing was handed to the wallet yet: a plain failure.
+      if (!keysendStarted) {
+        return { error: errorMessage };
+      }
+
+      // Not sent again, whatever the error. A timeout or a generic "Keysend payment failed" (Coinos
+      // and other custodial wallets) does not mean the payment failed: it may still settle.
+      if (keysendFailureKind(errorMessage, typeof errorCode === 'string' ? errorCode : undefined) === 'unknown') {
+        console.warn('⚠️ Keysend result unknown; not sent again:', errorMessage);
+        return { error: PAYMENT_OUTCOME_UNKNOWN_ERROR, outcome: 'unknown' };
+      }
+
+      // Nothing was sent: say why.
       if (errorMessage.includes('FAILURE_REASON_NO_ROUTE') || errorMessage.includes('no route')) {
-        // Retry for routing failures (routes can be temporarily unavailable)
-        if (retryCount < 2) {
-          // Only log on first attempt, not retries
-          if (retryCount === 0) {
-            console.log('⚠️ Keysend: no route found, retrying...');
-          }
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          return sendKeysend(pubkey, amount, message, helipadMetadata, retryCount + 1);
-        }
-        // Final failure after retries
         return {
           error: 'Cannot find payment route to recipient - they may be offline or unreachable via Lightning Network'
         };
       } else if (errorMessage.includes('FAILURE_REASON_INSUFFICIENT_BALANCE') || errorMessage.includes('insufficient')) {
         return { error: 'Insufficient balance in your Lightning wallet' };
-      } else if (errorMessage.includes('FAILURE_REASON_TIMEOUT') || errorMessage.includes('timeout')) {
-        if (retryCount < 1) {
-          console.log('⚠️ Keysend: timeout, retrying...');
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          return sendKeysend(pubkey, amount, message, helipadMetadata, retryCount + 1);
-        }
-        return { error: 'Payment timed out - the recipient may be experiencing issues' };
       } else if (errorMessage.includes('user rejected') || errorMessage.includes('user cancelled')) {
         return { error: 'Payment cancelled by user' };
       } else if (errorMessage.includes('command not implemented') || errorMessage.includes('not implemented yet')) {
-        // Runtime self-correction: disable keysend so we don't keep retrying
+        // Runtime self-correction: disable keysend so we don't keep trying it
         console.log('⚠️ Keysend not implemented by wallet relay, disabling keysend support');
         setKeysendSupported(false);
         return {
           error: 'Your wallet doesn\'t support keysend payments. This artist only accepts keysend. Try Alby or Coinos.'
         };
-      } else if (errorMessage === 'Keysend payment failed' || errorMessage.includes('Keysend payment failed')) {
-        // Generic keysend failure from Coinos or other custodial wallets
-        // Retry up to 3 times with increasing delays to give the wallet time to process
-        // Coinos in particular benefits from longer delays between retries
-        if (retryCount < 3) {
-          const retryDelay = 4000 + (retryCount * 2000); // 4s, 6s, 8s
-          console.log(`⚠️ Generic keysend failure, retrying in ${retryDelay/1000}s (attempt ${retryCount + 1}/3)...`);
-          await new Promise(resolve => setTimeout(resolve, retryDelay));
-          return sendKeysend(pubkey, amount, message, helipadMetadata, retryCount + 1);
-        }
-        return { error: 'Keysend payment failed - the wallet may be busy or recipient unreachable' };
       }
 
       return { error: errorMessage };

@@ -25,6 +25,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   and still rebuilt the playlist from an anonymous GET (#268). Both now call `isForceRefresh()`, and a test fails
   if a refresh-gated route reads `refresh` any other way. Adding a query-param gate means one shared predicate,
   never a second expression of it → `auth-and-security`.
+- **An open GET only reads.** The admin gate covers the write methods of a path and lets GET through, so a
+  write in a GET runs for every caller, unless the gate covers that GET too (`isForceRefresh()` above, the
+  `refresh=true` GETs). `GET /api/music-tracks/database` created rows from a caller's feed URL
+  until #344, and `GET /api/music-tracks` saved a Feed row and one Track row per extracted segment until
+  2026-12-10 (131 such rows sit under the ITDV feed, all from 2026-09-14). The write lived in a helper that the
+  GET called, so a check of the GET body alone misses it: `music-tracks-route-get.test.ts` checks the whole route
+  file, `database-route-get.test.ts` the GET handler → `auth-and-security`.
 - **`/api/lightning/lnurl/invoice` has a per-IP ceiling of 60 a minute** (2026-12-09), through `enforceRateLimit`
   like the other costly routes, so it follows `RATE_LIMIT_MODE` (log until Chad flips it). The size comes from the
   fan-out: one boost asks for one invoice per recipient paid over LNURL, and AutoBoost sends one burst per track.
