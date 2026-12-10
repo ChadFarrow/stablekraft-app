@@ -137,7 +137,9 @@ export class ValueSplitsService {
       // loop moves on, but its wallet call keeps running. From then on no new payment for this row
       // may start: no fallback after a late answer, and no invoice paid after a slow LNURL server.
       // The person was told to check the wallet before sending again, so a payment that lands after
-      // that check could pay this recipient twice (keysend-outcome.ts).
+      // that check could pay this recipient twice (keysend-outcome.ts). This stops only the wallet
+      // calls made from here: a call that started before the timer is not stopped, and the provider
+      // may still be waiting for the wallet (connect, unlock) when the timer fires.
       let rowTimedOut = false;
       const sendPaymentForRow = (invoice: string) => {
         if (rowTimedOut) {

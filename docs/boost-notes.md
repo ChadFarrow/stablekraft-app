@@ -60,9 +60,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   call and no retry. An error that does not prove that nothing was sent (a timeout, a generic "payment failed")
   comes back as `outcome: 'unknown'` with `PAYMENT_OUTCOME_UNKNOWN_ERROR`, and value-splits then skips the LNURL
   fallback for that row; a row the wallet does not answer in 15 s (30 s on Coinos) is reported the same way.
-  When that row timer fires, the wallet call keeps running, so value-splits sets `rowTimedOut`: after it no new
-  payment for that row starts — no LNURL fallback after a late definite error, and no invoice paid after a slow
-  LNURL server (`sendPaymentForRow`). The person was already told to check the wallet before sending again.
+  When that row timer fires, the wallet call keeps running, so value-splits sets `rowTimedOut`: after it
+  value-splits starts no new wallet call for that row — no LNURL fallback after a late definite error, and no
+  invoice handed to `sendPayment` after a slow LNURL server (`sendPaymentForRow`). The person was already told to
+  check the wallet before sending again. A wallet call that started before the timer is not stopped: in
+  `BitcoinConnectProvider` it can still be waiting for `connect()` or `enable()` (a wallet unlock), and
+  `sendPayment` retries the same invoice once after 1 s (that invoice can pay only once). Stopping those would need a
+  check inside the provider (still open).
   `keysendFailureKind` (`lib/lightning/keysend-outcome.ts`) holds the short list of errors that prove nothing was
   sent: add a wallet error there only with that proof. The boost dialog and the AutoBoost toast say "may have been
   paid", and the report has the category `outcome-unknown`. `sendPayment` still retries a timeout with the SAME
