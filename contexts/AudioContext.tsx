@@ -18,6 +18,7 @@ import { ValueRecipient } from '@/lib/lightning/value-parser';
 import { reportBoost } from '@/lib/lightning/report-boost';
 import { hasUnknownPaymentOutcome, AUTO_BOOST_UNCONFIRMED_TOAST } from '@/lib/lightning/keysend-outcome';
 import { blendVtsSplits, boostSplitsFromApi, type BoostSplit } from '@/lib/lightning/vts-splits';
+import { autoBoostToast, unpaidRecipients, type UnpaidRecipient } from '@/lib/lightning/autoboost-outcome';
 import { resolveAutoBoostSenderName, resolveBoostSenderName } from '@/lib/lightning/sender-name';
 import { hasV4V as checkHasV4V, getV4VRecipients, getPrimaryRecipient, getPrimaryRecipientObject, formatValueSplitsForBoost } from '@/lib/v4v-utils';
 import { purgeLegacyAudioCache } from '@/lib/legacy-audio-cache';
@@ -595,6 +596,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       console.log('📋 Auto-boost Helipad metadata:', helipadMetadata);
 
       let result: { preimage?: string; error?: string } | null = null;
+      // A boost counts as paid when ONE row is paid (isPartialSuccess is false below 50%), so the
+      // rows that got nothing and the toast come from the payment result itself: see
+      // lib/lightning/autoboost-outcome.ts.
+      let unpaid: UnpaidRecipient[] | undefined;
+      let paidToast = autoBoostToast({ successfulPayments: [], failedPayments: [] }, amount);
 
       // Check if we have value splits (multiple recipients)
       // Try track-level recipients first, fall back to album-level
@@ -626,6 +632,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
         if (multiResult.success || multiResult.isPartialSuccess) {
           result = { preimage: multiResult.primaryPreimage };
+          unpaid = unpaidRecipients(multiResult);
+          paidToast = autoBoostToast(multiResult, amount);
         } else {
           result = { error: multiResult.errors.join(', ') };
         }
@@ -694,10 +702,16 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (result?.preimage) {
         console.log(`✅ Auto-boost successful: ${amount} sats`);
 
-        await reportBoost({ ...autoBoostReport, preimage: result.preimage, status: 'succeeded' });
+        await reportBoost({
+          ...autoBoostReport,
+          preimage: result.preimage,
+          status: 'succeeded',
+          // The rows that got nothing: the log route writes one line and one BoostFailure row each.
+          failedRecipients: unpaid,
+        });
 
-        // Show subtle toast notification
-        toast.success(`Auto-boost: ${amount} sats ⚡`);
+        // Show subtle toast notification: a warning with the sats sent when a row went unpaid
+        toast[paidToast.type](paidToast.message);
       } else {
         const reason = result?.error || 'Unknown error';
         console.warn(`⚠️ Auto-boost failed: ${reason}`);
