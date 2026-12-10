@@ -44,3 +44,29 @@ export function buildDatabaseStats(c: MusicTracksDatabaseCounts) {
     totalExtractions: 0,
   };
 }
+
+/**
+ * One count of the catalog serves every GET for this long. The route has no
+ * rate limit, and the counts scan whole tables; the numbers on the page do not
+ * need to be newer than a minute.
+ */
+export const STATS_TTL_MS = 60_000;
+
+/**
+ * A value loaded at most once per `ttlMs`. Callers that arrive while a load
+ * runs share it. A failed load is not kept, so the next call tries again.
+ * `fresh: true` loads again and stores the result.
+ */
+export function createTtlMemo<T>(load: () => Promise<T>, ttlMs: number, now: () => number = Date.now) {
+  let entry: { at: number; value: Promise<T> } | null = null;
+  return (opts: { fresh?: boolean } = {}): Promise<T> => {
+    const t = now();
+    if (!opts.fresh && entry && t - entry.at < ttlMs) return entry.value;
+    const mine = { at: t, value: load() };
+    entry = mine;
+    mine.value.catch(() => {
+      if (entry === mine) entry = null;
+    });
+    return mine.value;
+  };
+}

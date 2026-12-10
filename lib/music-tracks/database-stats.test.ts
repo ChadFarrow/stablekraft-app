@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildDatabaseStats, recentSince, RECENT_WINDOW_MS } from './database-stats';
+import { buildDatabaseStats, createTtlMemo, recentSince, RECENT_WINDOW_MS, STATS_TTL_MS } from './database-stats';
 
 /**
  * /music-tracks crashed on every load: `V4VMusicTrackList` called
@@ -80,13 +80,15 @@ test('"Recent (7d)" means created in the last seven days', () => {
 test('the route builds both statistics blocks from the helper', () => {
   const src = read(ROUTE);
   assert.equal(
-    (src.match(/await readDatabaseStats\(\)/g) || []).length,
+    (src.match(/await readDatabaseStats\(/g) || []).length,
     2,
     'GET and POST must both build `statistics` with readDatabaseStats()'
   );
   assert.match(src, /stats = await readDatabaseStats\(\)/);
   assert.match(src, /statistics: stats\b/);
-  assert.match(src, /statistics: await readDatabaseStats\(\)/);
+  // POST runs right after an extraction, so it counts again.
+  assert.match(src, /statistics: await readDatabaseStats\(\{ fresh: true \}\)/);
+  assert.match(src, /const readDatabaseStats = createTtlMemo\(/);
   assert.match(src, /buildDatabaseStats\(/);
 });
 
@@ -97,4 +99,43 @@ test('the "V4V Segments" count uses the same where clause as the "V4V Only" filt
   assert.match(src, /const HAS_V4V_WHERE = \{ v4vValue: \{ not: Prisma\.JsonNull \} \}/);
   assert.match(src, /Object\.assign\(where, HAS_V4V_WHERE\)/);
   assert.match(src, /prisma\.track\.count\(\{ where: HAS_V4V_WHERE \}\)/);
+});
+
+test('the statistics are counted at most once per STATS_TTL_MS', async () => {
+  assert.equal(STATS_TTL_MS, 60_000);
+  let t = 1_000;
+  let loads = 0;
+  const memo = createTtlMemo(async () => ++loads, 60_000, () => t);
+  assert.equal(await memo(), 1);
+  t += 59_999;
+  assert.equal(await memo(), 1, 'a GET inside the window reuses the stored count');
+  t += 1;
+  assert.equal(await memo(), 2, 'the window has passed: count again');
+});
+
+test('fresh: true counts again and stores the new value', async () => {
+  let loads = 0;
+  const memo = createTtlMemo(async () => ++loads, 60_000, () => 0);
+  assert.equal(await memo(), 1);
+  assert.equal(await memo({ fresh: true }), 2);
+  assert.equal(await memo(), 2);
+});
+
+test('callers that arrive while a count runs share it', async () => {
+  let loads = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const memo = createTtlMemo(async () => { loads++; await gate; return loads; }, 60_000, () => 0);
+  const a = memo();
+  const b = memo();
+  release();
+  assert.deepEqual(await Promise.all([a, b]), [1, 1]);
+  assert.equal(loads, 1);
+});
+
+test('a failed count is not kept: the next call counts again', async () => {
+  let loads = 0;
+  const memo = createTtlMemo(async () => { loads++; if (loads === 1) throw new Error('db down'); return loads; }, 60_000, () => 0);
+  await assert.rejects(memo(), /db down/);
+  assert.equal(await memo(), 2);
 });

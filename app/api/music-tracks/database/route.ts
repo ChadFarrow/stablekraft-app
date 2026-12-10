@@ -3,15 +3,18 @@ import { prisma } from '@/lib/prisma';
 import { MusicTrackParser } from '@/lib/music-track-parser';
 import { createErrorLogger } from '@/lib/error-utils';
 import { Prisma } from '@prisma/client';
-import { buildDatabaseStats, recentSince } from '@/lib/music-tracks/database-stats';
+import { buildDatabaseStats, createTtlMemo, recentSince, STATS_TTL_MS } from '@/lib/music-tracks/database-stats';
 
 const logger = createErrorLogger('MusicTracksDatabaseAPI');
 
 /** The "V4V Only" filter. The "V4V Segments" count reads the same clause. */
 const HAS_V4V_WHERE = { v4vValue: { not: Prisma.JsonNull } };
 
-/** The `statistics` block the /music-tracks page renders (V4VMusicTrackList). */
-async function readDatabaseStats() {
+/**
+ * The `statistics` block the /music-tracks page renders (V4VMusicTrackList).
+ * Counted at most once a minute per server; POST asks for a fresh count.
+ */
+const readDatabaseStats = createTtlMemo(async () => {
   const [totalTracks, totalFeeds, tracksWithV4V, recentTracks] = await Promise.all([
     prisma.track.count(),
     prisma.feed.count(),
@@ -19,7 +22,7 @@ async function readDatabaseStats() {
     prisma.track.count({ where: { createdAt: { gte: recentSince(Date.now()) } } }),
   ]);
   return buildDatabaseStats({ totalTracks, totalFeeds, tracksWithV4V, recentTracks });
-}
+}, STATS_TTL_MS);
 
 export async function GET(request: NextRequest) {
   try {
@@ -263,7 +266,7 @@ export async function POST(request: NextRequest) {
           },
           results,
           errors,
-          statistics: await readDatabaseStats()
+          statistics: await readDatabaseStats({ fresh: true })
         });
 
       case 'updateTrack':
