@@ -34,6 +34,7 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-block-'));
 const require = createRequire(path.join(ROOT, 'package.json'));
 const puppeteer = require('puppeteer-core');
+const { USER_AGENT } = require('./lib/user-agent.js');
 
 const DB = 'sk_block_e2e';
 // The local user from .env (Prisma CLI's file), the database name swapped; never production.
@@ -104,18 +105,40 @@ const FEED_DEFS = {
 
 /**
  * The channel-level <podcast:block> tags of a feed body, read with a regex: an
- * oracle of its own, not the app's parser. Channel level is everything before the
- * first <item>; values other than yes/no are dropped, as the spec says.
+ * oracle of its own, not the app's parser. Channel level is the body with every
+ * <item>…</item> taken out (a channel tag may come after the items); values other
+ * than yes/no are dropped, as the spec says. The item cut is one linear pass, and
+ * the tag pattern has one quantifier per part, so a hostile body cannot make either
+ * backtrack; the value is trimmed in JS.
  */
+function withoutItems(xml) {
+  const open = /<item[\s>]/g;
+  let out = '';
+  let from = 0;
+  let m;
+  while ((m = open.exec(xml))) {
+    out += xml.slice(from, m.index);
+    const close = xml.indexOf('</item>', m.index);
+    if (close === -1) { from = xml.length; break; } // an unclosed item: the rest is item text
+    from = close + '</item>'.length;
+    open.lastIndex = from;
+  }
+  return out + xml.slice(from);
+}
+
 function channelBlocks(xml) {
-  const channel = xml.split(/<item[\s>]/)[0];
-  return [...channel.matchAll(/<podcast:block(\s[^>]*)?>\s*([^<]*?)\s*<\/podcast:block>/g)]
+  const channel = withoutItems(xml);
+  return [...channel.matchAll(/<podcast:block(\s[^>]*)?>([^<]*)<\/podcast:block>/g)]
     .map((m) => ({
       id: /\bid\s*=\s*["']([^"']*)["']/.exec(m[1] || '')?.[1]?.trim().toLowerCase(),
       value: m[2].trim().toLowerCase(),
     }))
     .filter((b) => b.value === 'yes' || b.value === 'no');
 }
+
+/** A remote tag, safe to print: an `id` keeps only slug characters. */
+const describeBlock = (b) =>
+  `${b.id !== undefined ? `id="${b.id.replace(/[^a-z0-9._-]/g, '?').slice(0, 40)}" ` : 'bare '}${b.value}`;
 
 /** The spec's order of discovery for our slug: our `no`, then our `yes`, then a bare `yes`. */
 function blocksStablekraft(blocks) {
@@ -203,12 +226,15 @@ async function main() {
   check(/\|false\|false$/.test(row(`${FEEDS}/bareno.xml`)), 'bare no → blocked=false');
 
   // The real feed: read its tags now, then expect what they say (see the header).
-  const heyCitizenXml = await fetch(HEYCITIZEN, { signal: AbortSignal.timeout(10000) }).then((x) => (x.ok ? x.text() : null), () => null);
-  let heyCitizenBlocked = null; // null: the host is down and the step is skipped
+  // One GET, with the app's User-Agent (workspace rule 17), a time limit and a size limit.
+  const heyCitizenXml = await fetch(HEYCITIZEN, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(10000) })
+    .then((x) => (x.ok ? x.text() : null), () => null)
+    .then((text) => (text !== null && text.length <= 5_000_000 ? text : null), () => null);
+  let heyCitizenBlocked = null; // null: the host is down (or the body is too large) and the step is skipped
   if (heyCitizenXml !== null) {
     const blocks = channelBlocks(heyCitizenXml);
     heyCitizenBlocked = blocksStablekraft(blocks);
-    const said = blocks.length ? blocks.map((b) => `${b.id ? `id="${b.id}" ` : 'bare '}${b.value}`).join(', ') : 'no block tag';
+    const said = blocks.length ? blocks.map(describeBlock).join(', ') : 'no block tag';
     r = await api('POST', '/api/feeds', { originalUrl: HEYCITIZEN, type: 'album' });
     const got = `got ${r.status}${r.json?.error ? ': ' + r.json.error : ''}`;
     if (heyCitizenBlocked) {
