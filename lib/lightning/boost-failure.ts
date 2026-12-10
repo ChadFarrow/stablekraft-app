@@ -22,6 +22,7 @@ export type BoostFailureCategory =
   | 'keysend-unsupported'
   | 'no-v4v-config'
   | 'lnurl-error'
+  | 'invoice-mismatch'
   | 'network'
   | 'unknown';
 
@@ -65,6 +66,11 @@ function matchCategory(text: string): BoostFailureCategory {
   // "wallet", and the no-route message contains "network", so the specific
   // diagnoses have to be tested before the generic ones.
   if (text.includes('value4value') || text.includes('no v4v')) return 'no-v4v-config';
+
+  // The recipient's LNURL server answered with an invoice for another amount, and nothing was
+  // paid (INVOICE_AMOUNT_MISMATCH_ERROR in lnurl.ts). Its own bucket, so the servers that do
+  // this can be found; it is not the sender's to fix.
+  if (text.includes('does not match the requested amount')) return 'invoice-mismatch';
   if (text.includes('insufficient')) return 'insufficient-balance';
 
   if (text.includes('no wallet connected') || text.includes('must be unlocked')) {
