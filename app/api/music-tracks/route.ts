@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { MusicTrackParser } from '@/lib/music-track-parser';
 import { V4VResolver } from '@/lib/v4v-resolver';
 import { logger } from '@/lib/logger';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
+import { parseLimitOffset } from '@/lib/music-tracks/pagination';
+
+/**
+ * GET is open, and one call on a cache miss fetches the caller's feed and the chapters
+ * file of each of its items. Pages call it once per load. Log mode unless
+ * RATE_LIMIT_MODE=enforce (docs/backend-guards.md).
+ */
+const limiter = createRouteLimiter(30);
 
 // In-memory cache for server-side caching
 const cache = new Map<string, { data: any; timestamp: number; ttl: number }>();
@@ -129,6 +138,9 @@ async function getUnifiedDatabaseTracks(limit: number, offset: number): Promise<
 }
 
 export async function GET(request: NextRequest) {
+  const limited = enforceRateLimit(limiter, request.headers, 'music-tracks');
+  if (limited) return limited;
+
   try {
     const { searchParams } = new URL(request.url);
     const feedUrl = searchParams.get('feedUrl');
@@ -149,7 +161,10 @@ export async function GET(request: NextRequest) {
     // Handle database query (local feedUrl means query database)
     if (feedUrl === 'local://database') {
       logger.info('🎵 Loading tracks from Prisma database');
-      
+
+      // Prisma's take and skip: clamped (lib/music-tracks/pagination.ts). The feed branch
+      // below slices an array in memory and keeps the raw numbers, as before.
+      const { limit, offset } = parseLimitOffset(searchParams);
       const databaseTracks = await getUnifiedDatabaseTracks(limit, offset);
       
       return NextResponse.json({

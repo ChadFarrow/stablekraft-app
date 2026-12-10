@@ -4,6 +4,9 @@ import { MusicTrackParser } from '@/lib/music-track-parser';
 import { createErrorLogger } from '@/lib/error-utils';
 import { Prisma } from '@prisma/client';
 import { buildDatabaseStats, createTtlMemo, recentSince, STATS_TTL_MS } from '@/lib/music-tracks/database-stats';
+import { parsePagination } from '@/lib/music-tracks/pagination';
+import { pickTrackUpdates } from '@/lib/music-tracks/track-updates';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 
 const logger = createErrorLogger('MusicTracksDatabaseAPI');
 
@@ -24,7 +27,17 @@ const readDatabaseStats = createTtlMemo(async () => {
   return buildDatabaseStats({ totalTracks, totalFeeds, tracksWithV4V, recentTracks });
 }, STATS_TTL_MS);
 
+/**
+ * GET is open and each call runs a search, a count and (once a minute) four table
+ * counts. The page loads it once per filter or page change. Log mode unless
+ * RATE_LIMIT_MODE=enforce (docs/backend-guards.md).
+ */
+const limiter = createRouteLimiter(60);
+
 export async function GET(request: NextRequest) {
+  const limited = enforceRateLimit(limiter, request.headers, 'music-tracks-database');
+  if (limited) return limited;
+
   try {
     const { searchParams } = new URL(request.url);
     
@@ -36,8 +49,8 @@ export async function GET(request: NextRequest) {
     const source = searchParams.get('source') as any;
     const hasV4VData = searchParams.get('hasV4VData');
     const mediaType = searchParams.get('mediaType');
-    const page = parseInt(searchParams.get('page') || '1');
-    const pageSize = parseInt(searchParams.get('pageSize') || '20');
+    // Clamped: pageSize at most MAX_PAGE_SIZE (100), page at least 1 (lib/music-tracks/pagination.ts).
+    const { page, pageSize, skip } = parsePagination(searchParams);
 
     // A read only. The admin gate lets GET through on this path
     // (lib/admin-route-policy.ts), so extraction — which fetches a caller's feed
@@ -78,8 +91,6 @@ export async function GET(request: NextRequest) {
     logger.info('Searching tracks with filters', { where, page, pageSize });
 
     // Search tracks with Prisma
-    const skip = (page - 1) * pageSize;
-    
     let tracks, total;
     try {
       [tracks, total] = await Promise.all([
@@ -271,17 +282,24 @@ export async function POST(request: NextRequest) {
 
       case 'updateTrack':
         const { trackId, updates } = data;
-        if (!trackId || !updates) {
+        if (typeof trackId !== 'string' || !trackId || !updates) {
           return NextResponse.json(
             { error: 'trackId and updates are required' },
             { status: 400 }
           );
         }
 
+        // Only the display fields, each type-checked; never the request's object as it
+        // came (lib/music-tracks/track-updates.ts).
+        const picked = pickTrackUpdates(updates);
+        if (!picked.ok) {
+          return NextResponse.json({ error: picked.error }, { status: 400 });
+        }
+
         try {
           const updatedTrack = await prisma.track.update({
             where: { id: trackId },
-            data: updates,
+            data: { ...picked.data, updatedAt: new Date() },
             include: {
               Feed: {
                 select: {

@@ -47,6 +47,13 @@ test('the GET handler writes nothing and fetches no feed', () => {
   }
 });
 
+test('the GET handler clamps paging and passes the rate limiter', () => {
+  const get = getHandlerSource();
+  assert.match(get, /parsePagination\(searchParams\)/, 'GET must read page and pageSize through parsePagination');
+  assert.doesNotMatch(get, /parseInt\(searchParams\.get\('page(Size)?'\)/, 'GET reads page or pageSize with a bare parseInt');
+  assert.match(get, /enforceRateLimit\(limiter, request\.headers, 'music-tracks-database'\)/);
+});
+
 test('extraction is still there for the admin, on POST', () => {
   const src = readFileSync(join(process.cwd(), ROUTE), 'utf8');
   const post = src.slice(src.indexOf('export async function POST('));
