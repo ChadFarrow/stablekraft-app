@@ -16,6 +16,7 @@ dotenv.config({ path: '.env.local' });
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { sandboxArgs } from '../lib/probe-chrome.mjs';
 
 const BASE_URL = process.env.LIGHTHOUSE_URL || 'http://localhost:3000';
 
@@ -47,7 +48,9 @@ function runLighthouse(url: string): Promise<LighthouseResult> {
       url,
       '--output=json',
       `--output-path=${outputPath}`,
-      '--chrome-flags="--headless --no-sandbox"',
+      // --mute-audio on every Chrome an agent starts; --no-sandbox only where Chrome needs it
+      // (as root, lib/probe-chrome.mjs).
+      `--chrome-flags="${['--headless', '--mute-audio', ...sandboxArgs()].join(' ')}"`,
       '--only-categories=performance',
       '--quiet',
     ];

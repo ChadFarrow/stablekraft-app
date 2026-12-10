@@ -16,6 +16,7 @@ import { useBitcoinConnect } from '@/components/Lightning/BitcoinConnectProvider
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { ValueRecipient } from '@/lib/lightning/value-parser';
 import { reportBoost } from '@/lib/lightning/report-boost';
+import { hasUnknownPaymentOutcome, AUTO_BOOST_UNCONFIRMED_TOAST } from '@/lib/lightning/keysend-outcome';
 import { blendVtsSplits, boostSplitsFromApi, type BoostSplit } from '@/lib/lightning/vts-splits';
 import { autoBoostToast, unpaidRecipients, type UnpaidRecipient } from '@/lib/lightning/autoboost-outcome';
 import { resolveAutoBoostSenderName, resolveBoostSenderName } from '@/lib/lightning/sender-name';
@@ -715,7 +716,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         const reason = result?.error || 'Unknown error';
         console.warn(`⚠️ Auto-boost failed: ${reason}`);
         await reportBoost({ ...autoBoostReport, status: 'failed', error: reason });
-        toast.error('Auto-boost failed');
+        // A payment the wallet did not confirm may have gone through: not a plain failure.
+        if (hasUnknownPaymentOutcome(reason)) {
+          toast.warning(AUTO_BOOST_UNCONFIRMED_TOAST);
+        } else {
+          toast.error('Auto-boost failed');
+        }
       }
     } catch (error) {
       console.error('❌ Auto-boost error:', error);
@@ -939,7 +945,10 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           errors.includes("doesn't support keysend") ||
           errors.includes('not implemented');
 
-        if (isKeysendUnsupported) {
+        if (hasUnknownPaymentOutcome(errors)) {
+          // A payment the wallet did not confirm may have gone through: not a plain failure.
+          toast.warning(AUTO_BOOST_UNCONFIRMED_TOAST);
+        } else if (isKeysendUnsupported) {
           if (!autoBoostKeysendWarningShownRef.current) {
             toast.error("Auto-boost unavailable: wallet doesn't support keysend");
             autoBoostKeysendWarningShownRef.current = true;

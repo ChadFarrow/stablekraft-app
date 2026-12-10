@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import { safeFetch, readCappedText, MAX_JSON_BYTES } from '@/lib/safe-fetch';
 import { USER_AGENT } from '@/lib/user-agent';
+import { checkInvoiceAmount } from '@/lib/lightning/bolt11-amount';
+import { INVOICE_AMOUNT_MISMATCH_ERROR } from '@/lib/lightning/lnurl';
 
 interface LNURLPayResponse {
   pr: string; // Lightning invoice
@@ -14,11 +17,21 @@ interface LNURLPayResponse {
   routes?: any[];
 }
 
+// Per-IP ceiling (lib/rate-limit-guard.ts; RATE_LIMIT_MODE decides log or enforce). A boost asks
+// for one invoice per recipient paid over LNURL, so one boost with a long split list sends a burst
+// of requests here, and AutoBoost sends one burst per track. 60 a minute leaves room for several
+// such bursts; production peaked at 5 a minute from one address (Railway HTTP logs,
+// 2026-11-13 to 2026-12-09).
+const limiter = createRouteLimiter(60);
+
 /**
  * Server-side proxy for LNURL invoice requests to avoid CORS issues
  * POST /api/lightning/lnurl/invoice
  */
 export async function POST(req: NextRequest) {
+  const limited = enforceRateLimit(limiter, req.headers, 'lnurl-invoice');
+  if (limited) return limited;
+
   try {
     const { callback, amount, comment, payerData } = await req.json();
 
@@ -102,6 +115,14 @@ export async function POST(req: NextRequest) {
         { error: 'No payment request in response' },
         { status: 400 }
       );
+    }
+
+    // Hand back only an invoice for exactly the amount asked for. The client checks it again
+    // (LNURLService.requestInvoice), so a wrong invoice is refused on both sides of the proxy.
+    const amountCheck = checkInvoiceAmount(data.pr, Number(amount));
+    if (!amountCheck.ok) {
+      console.warn(`[LNURL Invoice] invoice refused (${amountCheck.reason}) from ${callbackUrl.hostname}`);
+      return NextResponse.json({ error: INVOICE_AMOUNT_MISMATCH_ERROR }, { status: 502 });
     }
 
     // Return the invoice response

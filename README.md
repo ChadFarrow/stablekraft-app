@@ -260,7 +260,7 @@ Roughly 190 routes under `app/api/`. The ones worth knowing:
 - `POST /api/favorites/sync-shared` — cross-app kind 10333 reconcile
 
 ### Lightning
-- `POST /api/lightning/boost`, `/api/lightning/boostbox`
+- `POST /api/lightning/boostbox`
 - `GET /api/lightning/value-splits` — resolved V4V recipients
 
 ### Nostr

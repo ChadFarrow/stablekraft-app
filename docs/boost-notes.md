@@ -55,6 +55,22 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `sendPlatformFeeMetaboost` runs once, from `sendBoost`, which only the modal's Send click starts. Telegram 599 had
   added the fee to chapter AutoBoost for a few hours; 619 took it back. Pinned by
   `lib/lightning/boost-fee-scope.test.ts`, which also fails when any file but `BoostButton.tsx` reads the fee address.
+- **A keysend is sent once, and a row whose result is unknown is never paid again** (Chad, 2026-12-09: "Keysend
+  should just send once"). A keysend has no invoice, so every call is a new payment. `sendKeysend` makes one wallet
+  call and no retry. An error that does not prove that nothing was sent (a timeout, a generic "payment failed")
+  comes back as `outcome: 'unknown'` with `PAYMENT_OUTCOME_UNKNOWN_ERROR`, and value-splits then skips the LNURL
+  fallback for that row; a row the wallet does not answer in 15 s (30 s on Coinos) is reported the same way.
+  `keysendFailureKind` (`lib/lightning/keysend-outcome.ts`) holds the short list of errors that prove nothing was
+  sent: add a wallet error there only with that proof. The boost dialog and the AutoBoost toast say "may have been
+  paid", and the report has the category `outcome-unknown`. `sendPayment` still retries a timeout with the SAME
+  invoice, which can pay only once. Pinned by `lib/lightning/keysend-once.test.ts`.
+- **A routing record from a feed is checked before it goes into a keysend** (2026-12-09). `buildKeysendCustomRecords`
+  (`lib/lightning/routing-record.ts`) is the one place that writes keysend TLV records. A routing record needs a
+  numeric key from 65536 to 2^64 - 1 that is not a record the wallet or the app writes itself (5482373484, 34349334,
+  7629169), and a non-empty value of at most 1024 characters with no control characters. `payKeysend` checks the
+  same before the call. A refused record fails that row only (`ROUTING_RECORD_REFUSED_ERROR`, category
+  `feed-routing-record`): never send the row without its record, which would credit the shared node's owner. Pinned
+  by `lib/lightning/routing-record.test.ts`.
 - **A track-end AutoBoost that leaves a row unpaid says so** (2026-12-09). `sendMultiRecipientPayment` calls a boost a
   success when ONE row is paid, and `isPartialSuccess` is false below 50% paid, so a real AutoBoost that paid 2 of 5
   rows reported `succeeded` with no `failedRecipients` and toasted the full amount: the unpaid rows reached neither the
