@@ -36,69 +36,6 @@ function setCache(key: string, data: any, ttl: number = CACHE_TTL): void {
   });
 }
 
-async function saveTracksToDatabase(tracks: any[], feedUrl: string): Promise<void> {
-  try {
-    const { prisma } = await import('@/lib/prisma');
-    
-    // Find or create feed
-    let feed = await prisma.feed.findFirst({
-      where: { originalUrl: feedUrl }
-    });
-    
-    if (!feed) {
-      feed = await prisma.feed.create({
-        data: {
-          id: `feed-${Date.now()}`,
-          title: 'Extracted Feed',
-          originalUrl: feedUrl,
-          type: 'album',
-          status: 'active',
-          updatedAt: new Date()
-        }
-      });
-    }
-    
-    // Save tracks to database
-    for (const track of tracks) {
-      try {
-        await prisma.track.upsert({
-          where: { 
-            guid: track.guid || `${feed.id}-${track.title}-${track.artist}` 
-          },
-          create: {
-            id: track.guid || `${feed.id}-${track.title}-${track.artist}`,
-            guid: track.guid || `${feed.id}-${track.title}-${track.artist}`,
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            duration: track.duration,
-            audioUrl: track.audioUrl,
-            image: track.image,
-            publishedAt: track.publishedAt ? new Date(track.publishedAt) : new Date(),
-            feedId: feed.id,
-            updatedAt: new Date()
-          },
-          update: {
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            duration: track.duration,
-            audioUrl: track.audioUrl,
-            image: track.image,
-            updatedAt: new Date()
-          }
-        });
-      } catch (trackError) {
-        console.warn(`Failed to save track: ${track.title}`, trackError);
-      }
-    }
-    
-    logger.info(`💾 Successfully saved ${tracks.length} tracks to database for feed: ${feedUrl}`);
-  } catch (error) {
-    console.error('Failed to save tracks to database:', error);
-  }
-}
-
 async function getUnifiedDatabaseTracks(limit: number, offset: number): Promise<any[]> {
   try {
     const { prisma } = await import('@/lib/prisma');
@@ -137,6 +74,9 @@ async function getUnifiedDatabaseTracks(limit: number, offset: number): Promise<
   }
 }
 
+// GET only reads: the admin gate lets GET through, so a write here would run for every
+// caller (lib/music-tracks/music-tracks-route-get.test.ts). It used to save Feed and Track
+// rows for the caller's feedUrl; the /music-tracks list never needed them.
 export async function GET(request: NextRequest) {
   const limited = enforceRateLimit(limiter, request.headers, 'music-tracks');
   if (limited) return limited;
@@ -148,7 +88,6 @@ export async function GET(request: NextRequest) {
     const offset = parseInt(searchParams.get('offset') || '0');
     const resolveV4V = searchParams.get('resolveV4V') === 'true';
     const forceRefresh = searchParams.get('forceRefresh') === 'true';
-    const saveToDatabase = searchParams.get('saveToDatabase') !== 'false'; // Default to true
     const clearV4VCache = searchParams.get('clearV4VCache') === 'true';
     
     if (!feedUrl) {
@@ -276,11 +215,6 @@ export async function GET(request: NextRequest) {
         
         logger.info(`✅ Successfully resolved ${resolvedCount} V4V tracks`);
       }
-    }
-    
-    // Save tracks to local database for persistence
-    if (saveToDatabase && result?.tracks) {
-      await saveTracksToDatabase(result.tracks, feedUrl);
     }
     
     // Apply pagination
