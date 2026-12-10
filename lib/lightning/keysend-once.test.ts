@@ -150,6 +150,176 @@ test('a row that the wallet does not answer in time is reported as unknown, not 
   resolveKeysend({ preimage: 'late' });
 });
 
+// ── After the row timer: no new payment for that row ─────────────────────────────────────────
+//
+// When the row timer fires, the row is reported as "may have been paid" and the boost moves on, but
+// the wallet call keeps running. A late answer must not start a second payment route for that row,
+// and no wallet call may start for it after the report: the person was told to check the wallet
+// before sending again, so a payment that lands after that check can pay the recipient twice.
+
+const DEFINITE_NO_ROUTE = 'Cannot find payment route to recipient - they may be offline or unreachable via Lightning Network';
+
+/** Lets every pending promise chain run to its end. Only setTimeout is mocked, so setImmediate is real. */
+async function drain() {
+  for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A keysend that answers only when the test says so. */
+function heldKeysend() {
+  let answer: (value: { preimage?: string; error?: string }) => void = () => {};
+  const w = wallet(() => new Promise((resolve) => { answer = resolve; }));
+  return { w, answer: (value: { preimage?: string; error?: string }) => answer(value) };
+}
+
+async function untilCalled(list: unknown[]) {
+  for (let i = 0; i < 50 && list.length === 0; i++) await Promise.resolve();
+  assert.ok(list.length > 0, 'the wallet call started');
+}
+
+test('a node row: a definite error after the row timer starts no LNURL fallback', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const urls = stubLnurl();
+  const { w, answer } = heldKeysend();
+  const recipient: ValueRecipient = { name: 'Artist', type: 'node', address: NODE, split: 100, lnurlFallback: 'artist@pay.example-label.com' };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, w.sendPayment, w.sendKeysend);
+  await untilCalled(w.calls.keysend);
+  mock.timers.tick(15_000);
+  const result = await pending;
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+
+  answer({ error: DEFINITE_NO_ROUTE });
+  await drain();
+
+  assert.equal(urls.length, 0, 'no LNURL request after the row was reported');
+  assert.equal(w.calls.sendPayment.length, 0, 'no LNURL payment after the row was reported');
+});
+
+test('a Lightning Address row: a definite keysend error after the row timer starts no LNURL fallback', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const urls = stubLnurl();
+  const { w, answer } = heldKeysend();
+  const recipient: ValueRecipient = {
+    name: 'Label',
+    type: 'lnaddress',
+    address: 'label@pay.example-label.com',
+    split: 100,
+    keysendFallback: { pubkey: FALLBACK_NODE, customKey: '696969', customValue: 'labelAccount' },
+  };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, w.sendPayment, w.sendKeysend, undefined, undefined, undefined, undefined, true);
+  await untilCalled(w.calls.keysend);
+  mock.timers.tick(15_000);
+  const result = await pending;
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+
+  answer({ error: DEFINITE_NO_ROUTE });
+  await drain();
+
+  assert.deepEqual(w.calls.keysend, [FALLBACK_NODE], 'exactly one keysend');
+  assert.equal(urls.length, 0, 'no LNURL request after the row was reported');
+  assert.equal(w.calls.sendPayment.length, 0, 'no LNURL payment after the row was reported');
+});
+
+test('a Lightning Address row: an invoice that arrives after the row timer is not paid', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  // The first LNURL request answers only when the test says so: a slow Lightning Address server.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    urls.push(url);
+    if (url.includes('/.well-known/lnurlp/')) {
+      await held;
+      return new Response(JSON.stringify({ tag: 'payRequest', callback: 'https://pay.example-label.com/cb', minSendable: 1000, maxSendable: 1e9, metadata: '[]' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ pr: invoiceFor(Number(new URL(url).searchParams.get('amount'))) }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const w = wallet(unknownAnswer);
+  const recipient: ValueRecipient = { name: 'Label', type: 'lnaddress', address: 'label@pay.example-label.com', split: 100 };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, w.sendPayment, w.sendKeysend);
+  await untilCalled(urls);
+  mock.timers.tick(15_000);
+  const result = await pending;
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+
+  release();
+  await drain();
+
+  assert.ok(urls.some((url) => url.includes('/cb')), 'the late invoice was fetched (the test reached the payment step)');
+  assert.equal(w.calls.sendPayment.length, 0, 'an invoice that arrives after the row was reported is not paid');
+  assert.equal(w.calls.keysend.length, 0);
+});
+
+test('Coinos: a definite error before its 30 s row timer still falls back to LNURL, once', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  stubLnurl();
+  const { w, answer } = heldKeysend();
+  const recipient: ValueRecipient = { name: 'Artist', type: 'node', address: NODE, split: 100, lnurlFallback: 'artist@pay.example-label.com' };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, w.sendPayment, w.sendKeysend, undefined, undefined, undefined, 'coinos');
+  await untilCalled(w.calls.keysend);
+  mock.timers.tick(20_000);
+  answer({ error: DEFINITE_NO_ROUTE });
+  await drain();
+  const result = await pending;
+
+  assert.deepEqual(w.calls.sendPayment, [invoiceFor(50_000)], 'the fallback paid once');
+  assert.equal(result.success, true);
+});
+
+test('Coinos: a definite error after its 30 s row timer starts no LNURL fallback', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const urls = stubLnurl();
+  const { w, answer } = heldKeysend();
+  const recipient: ValueRecipient = { name: 'Artist', type: 'node', address: NODE, split: 100, lnurlFallback: 'artist@pay.example-label.com' };
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment([recipient], 50, w.sendPayment, w.sendKeysend, undefined, undefined, undefined, 'coinos');
+  await untilCalled(w.calls.keysend);
+  mock.timers.tick(30_000);
+  const result = await pending;
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+
+  answer({ error: DEFINITE_NO_ROUTE });
+  await drain();
+
+  assert.equal(urls.length, 0);
+  assert.equal(w.calls.sendPayment.length, 0);
+});
+
+test('the stop is per row: the next row is still paid, and the late row is not', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const urls = stubLnurl();
+  const SECOND = '02' + 'd4'.repeat(32);
+  let answerFirst: (value: { preimage?: string; error?: string }) => void = () => {};
+  const w = wallet(() => (w.calls.keysend.length === 1
+    ? new Promise((resolve) => { answerFirst = resolve; })
+    : Promise.resolve({ preimage: 'second' })));
+  const rows: ValueRecipient[] = [
+    { name: 'Slow', type: 'node', address: NODE, split: 50, lnurlFallback: 'slow@pay.example-label.com' },
+    { name: 'Fast', type: 'node', address: SECOND, split: 50, lnurlFallback: 'fast@pay.example-label.com' },
+  ];
+
+  const pending = ValueSplitsService.sendMultiRecipientPayment(rows, 100, w.sendPayment, w.sendKeysend);
+  await untilCalled(w.calls.keysend);
+  mock.timers.tick(15_000);
+  await drain();
+  mock.timers.tick(100); // the pause between rows
+  const result = await pending;
+
+  assert.deepEqual(w.calls.keysend, [NODE, SECOND]);
+  assert.equal(result.successfulPayments.length, 1, 'the next row was paid');
+  assert.equal(result.failedPayments[0].result?.outcome, 'unknown');
+
+  answerFirst({ error: DEFINITE_NO_ROUTE });
+  await drain();
+
+  assert.equal(urls.length, 0, 'the late row starts no LNURL request');
+  assert.equal(w.calls.sendPayment.length, 0, 'the late row is not paid over LNURL');
+});
+
 test('BitcoinConnectProvider sends a keysend once: no retry, and an unknown result says so', () => {
   const source = readFileSync(join(ROOT, 'components/Lightning/BitcoinConnectProvider.tsx'), 'utf8');
   const start = source.indexOf('const sendKeysend = async (');

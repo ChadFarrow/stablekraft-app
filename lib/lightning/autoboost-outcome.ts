@@ -33,16 +33,27 @@ export function unpaidRecipients(result: Pick<MultiRecipientResult, 'failedPayme
 /**
  * The toast for an AutoBoost that paid at least one row: the old success text when every row was
  * paid, else a warning with the sats that went out and the rows that did not.
+ *
+ * A row with `outcome: 'unknown'` (the wallet did not confirm it, keysend-outcome.ts) may have been
+ * paid, so it is not counted as "could not be paid" and its sats are not called "not sent": the
+ * toast then says "confirmed" and asks the listener to check the wallet. With no such row the text
+ * is the same as before.
  */
 export function autoBoostToast(
   result: Pick<MultiRecipientResult, 'successfulPayments' | 'failedPayments'>,
   amount: number,
 ): { type: 'success' | 'warning'; message: string } {
-  const failed = result.failedPayments?.length ?? 0;
-  if (failed === 0) return { type: 'success', message: `Auto-boost: ${amount} sats ⚡` };
+  const failedPayments = result.failedPayments ?? [];
+  if (failedPayments.length === 0) return { type: 'success', message: `Auto-boost: ${amount} sats ⚡` };
   const sent = (result.successfulPayments ?? []).reduce((sum, payment) => sum + payment.amount, 0);
-  return {
-    type: 'warning',
-    message: `Auto-boost: ${sent} of ${amount} sats sent. ${failed} recipient${failed === 1 ? '' : 's'} could not be paid.`,
-  };
+  const unconfirmed = failedPayments.filter((payment) => payment.result?.outcome === 'unknown').length;
+  const failed = failedPayments.length - unconfirmed;
+  const notPaid = `${failed} recipient${failed === 1 ? '' : 's'} could not be paid.`;
+  if (unconfirmed === 0) {
+    return { type: 'warning', message: `Auto-boost: ${sent} of ${amount} sats sent. ${notPaid}` };
+  }
+  const parts = [`Auto-boost: ${sent} of ${amount} sats confirmed.`];
+  if (failed > 0) parts.push(notPaid);
+  parts.push(`${unconfirmed} payment${unconfirmed === 1 ? '' : 's'} could not be confirmed. Check your wallet.`);
+  return { type: 'warning', message: parts.join(' ') };
 }

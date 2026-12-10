@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { autoBoostToast, unpaidRecipients } from './autoboost-outcome';
+import { PAYMENT_OUTCOME_UNKNOWN_ERROR } from './keysend-outcome';
 import type { MultiRecipientResult, ValueSplitPayment } from './value-splits';
 
 const paid = (name: string, address: string, amount: number): ValueSplitPayment => ({
@@ -82,6 +83,40 @@ test('the toast of a partly paid boost says how many sats went out and warns', (
     type: 'warning',
     message: 'Auto-boost: 95 of 100 sats sent. 1 recipient could not be paid.',
   });
+});
+
+// A row whose result the wallet did not confirm may have been paid (keysend-outcome.ts): the toast
+// must not count it as "could not be paid", and must not count its sats as surely not sent.
+const unconfirmed = (name: string, address: string, amount: number): ValueSplitPayment => ({
+  recipient: { name, address, type: 'node', split: amount },
+  amount,
+  result: { success: false, outcome: 'unknown', error: PAYMENT_OUTCOME_UNKNOWN_ERROR, recipient: address, amount },
+});
+
+test('the toast of a boost with an unconfirmed row says "could not be confirmed", not "could not be paid"', () => {
+  const oneUnconfirmed = result([paid('Band Wallet', '03cc', 95)], [unconfirmed('Tip Bot', '02bb', 5)]);
+  assert.deepEqual(autoBoostToast(oneUnconfirmed, 100), {
+    type: 'warning',
+    message: 'Auto-boost: 95 of 100 sats confirmed. 1 payment could not be confirmed. Check your wallet.',
+  });
+
+  const mixed = result(
+    [paid('Mirror Node', '02aa', 5), paid('Tip Bot', '02bb', 1)],
+    [
+      unpaid('Band Wallet', '03cc', 84, 'Cannot find payment route to recipient'),
+      unconfirmed('Host Wallet', '03dd', 5),
+      unconfirmed('Side Project', '03ee', 5),
+    ],
+  );
+  assert.deepEqual(autoBoostToast(mixed, 100), {
+    type: 'warning',
+    message: 'Auto-boost: 6 of 100 sats confirmed. 1 recipient could not be paid. 2 payments could not be confirmed. Check your wallet.',
+  });
+});
+
+test('an unconfirmed row is still reported with its own error', () => {
+  const oneUnconfirmed = result([paid('Band Wallet', '03cc', 95)], [unconfirmed('Tip Bot', '02bb', 5)]);
+  assert.deepEqual(unpaidRecipients(oneUnconfirmed), [{ name: 'Tip Bot', amount: 5, error: PAYMENT_OUTCOME_UNKNOWN_ERROR }]);
 });
 
 // ── The track-end AutoBoost must report its unpaid rows ──────────────────────────────────────
