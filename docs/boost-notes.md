@@ -63,16 +63,21 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   When that row timer fires, the wallet call keeps running, so value-splits sets `rowTimedOut`: after it
   value-splits starts no new wallet call for that row — no LNURL fallback after a late definite error, and no
   invoice handed to `sendPayment` after a slow LNURL server (`sendPaymentForRow`). The person was already told to
-  check the wallet before sending again. A wallet call that started before the timer is not stopped: in
-  `BitcoinConnectProvider` it can still be waiting for `connect()` or `enable()` (a wallet unlock), and
-  `sendPayment` retries the same invoice after 1 s, up to 2 times on "no route" and once on a timeout (that invoice
-  can pay only once). Stopping those would need a
-  check inside the provider (still open).
+  check the wallet before sending again. A wallet call that started before the timer can still be waiting in
+  `BitcoinConnectProvider`: for `connect()` or `enable()` (a wallet unlock), or for the 1 s pause before
+  `sendPayment` retries the same invoice (up to 2 times on "no route", once on a timeout). So the timer also aborts
+  the row's `rowStop` signal, which value-splits hands to every wallet call of the row (`WalletCallOptions`,
+  `lib/lightning/wallet-call.ts`, 2026-12-10). The provider checks it with `walletCallStopped` right before
+  `keysend()` and `sendPayment()`, with no `await` between the check and the call, and before each retry; a stopped
+  call answers `WALLET_CALL_STOPPED_ERROR` and nothing is sent. A payment the wallet already holds cannot be taken
+  back (WebLN has no cancel), so the row keeps "may have been paid". A caller that wraps `sendKeysend` or
+  `sendPayment` must pass the last argument through, or its calls cannot be stopped.
   `keysendFailureKind` (`lib/lightning/keysend-outcome.ts`) holds the short list of errors that prove nothing was
   sent: add a wallet error there only with that proof. The boost dialog and the AutoBoost toast say "may have been
   paid", and the report has the category `outcome-unknown`. `sendPayment` still retries a timeout with the SAME
   invoice, which can pay only once. Pinned by `lib/lightning/keysend-once.test.ts`, and the row timer by
-  `npm run e2e:autoboost` cases E and F (a manual boost in the browser).
+  `npm run e2e:autoboost` cases E and F (a manual boost in the browser), and G to I2 (a wallet that unlocks after
+  the timer, a retry after the timer, and their controls).
 - **A routing record from a feed is checked before it goes into a keysend** (2026-12-09). `buildKeysendCustomRecords`
   (`lib/lightning/routing-record.ts`) is the one place that writes keysend TLV records. A routing record needs a
   numeric key from 65536 to 2^64 - 1 that is not a record the wallet or the app writes itself (5482373484, 34349334,
