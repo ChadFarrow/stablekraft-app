@@ -35,97 +35,10 @@ export async function GET(request: NextRequest) {
     const mediaType = searchParams.get('mediaType');
     const page = parseInt(searchParams.get('page') || '1');
     const pageSize = parseInt(searchParams.get('pageSize') || '20');
-    const extractFromFeed = searchParams.get('extractFromFeed');
 
-    // If extractFromFeed is provided, extract and store tracks
-    if (extractFromFeed) {
-      logger.info('Extracting tracks from feed', { feedUrl: extractFromFeed });
-      
-      try {
-        const result = await MusicTrackParser.extractMusicTracks(extractFromFeed);
-        
-        // Find or create feed in Prisma
-        let feed = await prisma.feed.findFirst({
-          where: { originalUrl: extractFromFeed }
-        });
-        
-        if (!feed) {
-          // Create feed if it doesn't exist
-          feed = await prisma.feed.create({
-            data: {
-              id: `feed-${Date.now()}`,
-              title: 'Extracted Feed',
-              originalUrl: extractFromFeed,
-              type: 'album',
-              status: 'active',
-              updatedAt: new Date()
-            }
-          });
-          logger.info('Created new feed for extraction', { feedId: feed.id });
-        }
-        
-        // Store tracks in Prisma database
-        const storedTracks = [];
-        for (const track of result.tracks) {
-          try {
-            const trackData: any = {
-              id: track.id || `track-${Date.now()}-${Math.random()}`,
-              feedId: feed.id,
-              title: track.title,
-              artist: track.artist || null,
-              album: null,
-              audioUrl: track.audioUrl || '',
-              startTime: track.startTime || null,
-              endTime: track.endTime || null,
-              duration: Math.round(track.duration) || null,
-              image: track.image || null,
-              description: track.description || null,
-              guid: track.episodeId || null,
-              publishedAt: track.episodeDate || null,
-              v4vValue: track.valueForValue ? {
-                lightningAddress: track.valueForValue.lightningAddress,
-                suggestedAmount: track.valueForValue.suggestedAmount,
-                customKey: track.valueForValue.customKey,
-                customValue: track.valueForValue.customValue,
-                remotePercentage: track.valueForValue.remotePercentage,
-                feedGuid: track.valueForValue.feedGuid,
-                itemGuid: track.valueForValue.itemGuid
-              } : null
-            };
-            
-            const storedTrack = await prisma.track.create({
-              data: trackData,
-              include: {
-                Feed: {
-                  select: {
-                    id: true,
-                    title: true,
-                    artist: true,
-                    type: true
-                  }
-                }
-              }
-            });
-            storedTracks.push(storedTrack);
-          } catch (error) {
-            logger.warn('Failed to store track', { trackId: track.id, error: (error as Error).message });
-          }
-        }
-
-        // Note: Extraction results are not stored in Prisma schema
-        // This functionality would require a new table or can be logged separately
-        
-        logger.info('Successfully extracted and stored tracks', { 
-          feedUrl: extractFromFeed, 
-          tracksStored: storedTracks.length 
-        });
-      } catch (error) {
-        logger.error('Failed to extract tracks from feed', { 
-          feedUrl: extractFromFeed, 
-          error: (error as Error).message 
-        });
-      }
-    }
+    // A read only. The admin gate lets GET through on this path
+    // (lib/admin-route-policy.ts), so extraction — which fetches a caller's feed
+    // and creates Feed and Track rows — lives on POST `extractAndStore` alone.
 
     // Build Prisma where clause
     const where: any = {};
