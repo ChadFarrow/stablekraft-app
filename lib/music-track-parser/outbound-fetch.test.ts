@@ -183,4 +183,9 @@ test('the two open GET routes that reach the parser pass a rate limiter', () => 
     const get = src.slice(src.indexOf('export async function GET('), src.indexOf('export async function POST('));
     assert.match(get, new RegExp(`enforceRateLimit\\(limiter, request\\.headers, '${label}'\\)`), `${route}: GET has no rate limiter`);
   }
+  // The POST of the RSS route starts the same fetches unless `fast`: the same limiter, or
+  // a caller steps around the GET's limit.
+  const rss = readFileSync(join(process.cwd(), 'app/api/generate-playlist-rss/route.ts'), 'utf8');
+  const post = rss.slice(rss.indexOf('export async function POST('));
+  assert.match(post, /if \(!fast\) \{\s*const limited = enforceRateLimit\(limiter, request\.headers, 'generate-playlist-rss'\);/);
 });

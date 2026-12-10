@@ -3,6 +3,7 @@ import { MusicTrackParser } from '@/lib/music-track-parser';
 import { V4VResolver } from '@/lib/v4v-resolver';
 import { logger } from '@/lib/logger';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
+import { parseLimitOffset } from '@/lib/music-tracks/pagination';
 
 /**
  * GET is open, and one call on a cache miss fetches the caller's feed and the chapters
@@ -160,7 +161,10 @@ export async function GET(request: NextRequest) {
     // Handle database query (local feedUrl means query database)
     if (feedUrl === 'local://database') {
       logger.info('🎵 Loading tracks from Prisma database');
-      
+
+      // Prisma's take and skip: clamped (lib/music-tracks/pagination.ts). The feed branch
+      // below slices an array in memory and keeps the raw numbers, as before.
+      const { limit, offset } = parseLimitOffset(searchParams);
       const databaseTracks = await getUnifiedDatabaseTracks(limit, offset);
       
       return NextResponse.json({

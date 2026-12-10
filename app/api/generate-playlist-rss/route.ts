@@ -8,10 +8,11 @@ import { USER_AGENT } from '@/lib/user-agent';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 
 /**
- * GET is open, and one call fetches the caller's feed and the chapters file of each of
- * its items. The export page calls it twice per load. Log mode unless
- * RATE_LIMIT_MODE=enforce (docs/backend-guards.md). POST is left out: the app's own
- * server calls it (lib/api/playlist-handler.ts), and every such call shares one bucket.
+ * GET and POST are open, and one call fetches the caller's feed and the chapters file of
+ * each of its items. The export page calls GET twice per load. Log mode unless
+ * RATE_LIMIT_MODE=enforce (docs/backend-guards.md). One limiter for both, so a caller
+ * cannot step around the GET's limit with a POST. A POST with `fast: true` (the playlist
+ * maker page) reads the feed once and fetches nothing else, so it is not counted.
  */
 const limiter = createRouteLimiter(30);
 
@@ -111,6 +112,10 @@ export async function POST(request: NextRequest) {
     const template: string = (body.template || 'minimal').toLowerCase();
     const overrides = body.overrides || {};
     const fast: boolean = !!body.fast;
+    if (!fast) {
+      const limited = enforceRateLimit(limiter, request.headers, 'generate-playlist-rss');
+      if (limited) return limited;
+    }
 
     // Before any fetch: a bad guid or publisher guid is the caller's mistake,
     // a 400 naming the field, and needs nothing from the source feed.

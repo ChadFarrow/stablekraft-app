@@ -21,6 +21,25 @@ function intParam(raw: string | null): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** `limit` of `GET /api/music-tracks?feedUrl=local://database`: Prisma's `take`. Default 100, as before. */
+export const MAX_DB_LIMIT = 100;
+/** Keeps `skip` inside Prisma's 32-bit Int. */
+export const MAX_OFFSET = 100_000_000;
+
+/**
+ * `limit` and `offset` of the open `GET /api/music-tracks?feedUrl=local://database`, which
+ * hands them to Prisma as `take` and `skip`. The same hole as `pageSize` above: a bare
+ * `parseInt` with no bound, and NaN or a negative number reached Prisma. No page of the app
+ * calls this branch with a limit.
+ */
+export function parseLimitOffset(params: URLSearchParams): { limit: number; offset: number } {
+  const rawLimit = intParam(params.get('limit'));
+  const rawOffset = intParam(params.get('offset'));
+  const limit = rawLimit === null || rawLimit < 1 ? MAX_DB_LIMIT : Math.min(rawLimit, MAX_DB_LIMIT);
+  const offset = rawOffset === null || rawOffset < 0 ? 0 : Math.min(rawOffset, MAX_OFFSET);
+  return { limit, offset };
+}
+
 export function parsePagination(params: URLSearchParams): { page: number; pageSize: number; skip: number } {
   const rawPage = intParam(params.get('page'));
   const rawSize = intParam(params.get('pageSize'));
