@@ -406,3 +406,14 @@ test('removing an album returns it to idle', async () => {
 
   assert.equal(mgr.getAlbumStateByOwner('album-1').status, 'idle');
 });
+
+test('an album download stores the album artist on a track that has none', async () => {
+  // The album page's tracks carry no artist (it is on the album), so every record it wrote had
+  // none, and the Downloads page then played the album as "Unknown Artist" (2026-12-11).
+  const { backend, records } = makeFakeBackend();
+  const mgr = new DownloadManager(backend);
+  await mgr.downloadAlbum({ ...album, artist: 'Middle Season', tracks: [trackA, { ...trackB, artist: 'A Guest Band' }] });
+  const byTitle = new Map(Array.from(records.values()).map((r) => [r.title, r.artist]));
+  assert.equal(byTitle.get('A'), 'Middle Season');
+  assert.equal(byTitle.get('B'), 'A Guest Band', 'a track that names its own artist keeps it');
+});

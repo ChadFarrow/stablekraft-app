@@ -19,6 +19,7 @@
     "e2e:signers": "tsx scripts/e2e-signers.ts",
     "e2e:block": "node scripts/e2e-podcast-block.mjs",
     "e2e:autoboost": "node scripts/e2e-autoboost-unpaid.mjs",
+    "e2e:downloads-boost": "node scripts/e2e-downloads-boost.mjs",
     "check-env": "node scripts/check-env.js",
     "test:blob-cache": "node --experimental-strip-types --test scripts/test-audio-blob-cache.ts",
     "test:downloads": "tsx --test lib/downloads/*.test.ts",
