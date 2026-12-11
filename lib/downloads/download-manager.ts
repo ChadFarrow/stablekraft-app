@@ -369,6 +369,8 @@ export class DownloadManager {
     meta: {
       albumId?: string | null;
       albumTitle?: string | null;
+      /** The album's artist, for a track that names none of its own. */
+      artist?: string | null;
       coverArt?: string | null;
       trackOrder?: number | null;
       albumTotal?: number | null;
@@ -438,6 +440,8 @@ export class DownloadManager {
     meta: {
       albumId?: string | null;
       albumTitle?: string | null;
+      /** The album's artist, for a track that names none of its own. */
+      artist?: string | null;
       coverArt?: string | null;
       trackOrder?: number | null;
       albumTotal?: number | null;
@@ -486,7 +490,9 @@ export class DownloadManager {
         trackId: track.id ?? undefined,
         trackGuid: track.guid ?? undefined,
         title: track.title ?? 'Unknown',
-        artist: track.artist ?? undefined,
+        // An album page's tracks carry no artist (it is on the album), so without the album's
+        // the Downloads page played every song as "Unknown Artist" (2026-12-11).
+        artist: track.artist || meta.artist || undefined,
         albumId: meta.albumId ?? undefined,
         albumTitle: meta.albumTitle ?? undefined,
         coverArt: meta.coverArt ?? undefined,
@@ -549,6 +555,7 @@ export class DownloadManager {
     const meta = {
       albumId: album.feedId ?? album.id,
       albumTitle: album.title,
+      artist: album.artist,
       coverArt: album.coverArt,
     };
     const tracks = (album.tracks ?? []).filter(isDownloadable);
