@@ -94,3 +94,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   its toast still says the full amount. A row with `outcome: 'unknown'` may have been paid, so the toast never counts
   it as "could not be paid": with such a row it says "N of M sats confirmed … could not be confirmed. Check your
   wallet." (2026-12-10).
+- **A page that builds its own album for the player must carry the track id, the value block and the feed**
+  (2026-12-11). Now Playing reads the Boost sheet's artist, splits, feed URL, feed guid and people from
+  `currentTrack` and `currentPlayingAlbum` only; with no track id `BoostButton` cannot look anything up either. The
+  Downloads page built its album from the download records alone, so a listener's sheet said "Boosting O Come, O
+  Come by Unknown Artist" and "No V4V payment info" for a song with a 6-row block on the channel and on the item, and
+  the track-end AutoBoost skipped every downloaded song in silence. It now takes each record's row from
+  `/api/music-tracks/[id]` (`lib/downloads/download-group-album.ts`), and puts a feed on the album only when every
+  row names that one feed: "Individual tracks" mixes feeds, and an album-wide feed there would name the wrong feed on
+  the other songs' boosts (#259 to #264). `download-group-album.test.ts` asserts that the props Now Playing hands
+  `BoostButton` from `/downloads` equal the album page's; `npm run e2e:downloads-boost` drives it in a browser.

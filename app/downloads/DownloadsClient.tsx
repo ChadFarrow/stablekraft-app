@@ -10,7 +10,12 @@ import BackButton from '@/components/BackButton';
 import HomeButton from '@/components/HomeButton';
 import type { DownloadRecord } from '@/lib/downloads/downloads-db';
 import type { DownloadableAlbum } from '@/lib/downloads/download-manager';
-import type { RSSAlbum } from '@/lib/rss-parser';
+import {
+  downloadGroupToAlbum,
+  resolveDownloadTracks,
+  type DownloadGroup,
+  type ResolvedDownloadTrack,
+} from '@/lib/downloads/download-group-album';
 import { toast } from '@/components/Toast';
 
 function formatBytes(bytes: number): string {
@@ -20,35 +25,26 @@ function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-interface DownloadGroup {
-  id: string;
-  kind: 'album' | 'loose';
-  title: string;
-  coverArt?: string;
-  records: DownloadRecord[];
+/** GET a same-origin JSON route; a non-2xx answer throws. */
+async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
-/** Build a minimal playable album from a group so in-group next/prev works. */
-function groupToAlbum(group: DownloadGroup): RSSAlbum {
-  return {
-    title: group.title,
-    artist: group.records[0]?.artist || 'Unknown Artist',
-    description: '',
-    coverArt: group.coverArt || null,
-    releaseDate: new Date(0).toISOString(),
-    tracks: group.records.map((r) => ({
-      title: r.title,
-      url: r.key,
-      artist: r.artist,
-      guid: r.trackGuid,
-      duration: r.durationSecs != null ? String(r.durationSecs) : '0',
-    })),
-  } as unknown as RSSAlbum;
+/** Manual Offline mode (the key DownloadsContext and AudioContext read), checked at call time. */
+function offlineModeOn(): boolean {
+  try {
+    return localStorage.getItem('sk_offline_mode') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export default function DownloadsClient() {
   const {
     ready,
+    offlineMode,
     listDownloads,
     removeByKey,
     removeAlbum,
@@ -65,6 +61,28 @@ export default function DownloadsClient() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
   const records = listDownloads();
+
+  // Each downloaded track's row (artist, value block, feed), looked up by the id its record holds
+  // when the page opens, so a tap plays at once with it: a lookup awaited inside the tap would come
+  // after the gesture that lets the phone start the audio. Without it Now Playing showed "Unknown
+  // Artist" and "No V4V payment info" for these songs (lib/downloads/download-group-album.ts).
+  // Not in Offline mode. With no network a lookup just fails, and the song plays as its record has
+  // it: `navigator.onLine` decides nothing here (see the downloads skill).
+  const [resolved, setResolved] = useState<ReadonlyMap<string, ResolvedDownloadTrack>>(() => new Map());
+  const resolvedRef = useRef(resolved);
+  resolvedRef.current = resolved;
+  const trackIdsKey = Array.from(new Set(records.map((r) => r.trackId).filter(Boolean))).sort().join('\n');
+  useEffect(() => {
+    if (!ready || offlineMode || offlineModeOn()) return;
+    const missing = trackIdsKey.split('\n').filter((id) => id && !resolvedRef.current.has(id));
+    if (missing.length === 0) return;
+    const stop = new AbortController();
+    resolveDownloadTracks(missing, fetchJson, { signal: stop.signal }).then((found) => {
+      if (stop.signal.aborted || found.size === 0) return;
+      setResolved((prev) => new Map([...prev, ...found]));
+    });
+    return () => stop.abort();
+  }, [ready, offlineMode, trackIdsKey]);
 
   useEffect(() => {
     getStorageEstimate().then(setEstimate);
@@ -165,7 +183,7 @@ export default function DownloadsClient() {
   const toggleAll = () => setExpandedGroups(allExpanded ? new Set() : new Set(groupKeys));
 
   const playGroupAt = (group: DownloadGroup, index: number) => {
-    playAlbum(groupToAlbum(group), index).catch(() => {
+    playAlbum(downloadGroupToAlbum(group, resolved), index).catch(() => {
       toast.error('Could not start playback.');
     });
   };
