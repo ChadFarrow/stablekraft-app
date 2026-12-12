@@ -42,7 +42,7 @@ export default function RadioLayout({
     <html lang="en">
       <head>
         <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+        {/* No black-translucent status bar: see appleWebApp in app/layout.tsx (iOS 26). */}
         <meta name="apple-mobile-web-app-title" content="StableKraft Radio" />
         <meta name="mobile-web-app-capable" content="yes" />
       </head>

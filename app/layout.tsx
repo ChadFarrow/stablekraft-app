@@ -54,7 +54,14 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'black-translucent',
+    // No statusBarStyle, so Next writes the platform default ('default': an opaque bar,
+    // the page starts below it). 'black-translucent' draws the page under the status bar, and
+    // iOS 26 Home Screen apps with it are reported to be laid out one status-bar height
+    // short (WebKit bugs 301108, 317153). On Chad's iPhone 17 (2026-12-11) the fixed
+    // player bar rose about that much while he scrolled, over an unpainted band.
+    // Apple's answer in 317153: remove the key, and the status bar takes the page's
+    // colour. iOS reads it when the icon is added, so an installed app changes only
+    // after it is added to the Home Screen again.
     title: 'Project StableKraft',
     startupImage: [
       {
@@ -65,7 +72,6 @@ export const metadata: Metadata = {
   },
   other: {
     'apple-mobile-web-app-capable': 'yes',
-    'apple-mobile-web-app-status-bar-style': 'black-translucent',
     'apple-mobile-web-app-title': 'Project StableKraft',
     'mobile-web-app-capable': 'yes',
     'format-detection': 'telephone=no',
@@ -229,7 +235,6 @@ export default function RootLayout({
         {/* PWA Meta Tags */}
         <meta name="theme-color" content="#1f2937" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="Project StableKraft" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-touch-fullscreen" content="yes" />
