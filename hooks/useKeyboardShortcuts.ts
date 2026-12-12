@@ -31,6 +31,18 @@ export function useKeyboardShortcuts() {
         }
       }
 
+      // Inside a dialog, a focused control keeps its own keys: Space presses it,
+      // and the arrows move a slider or a select. The dialogs (Now Playing, the
+      // sign-in and Boost sheets) move focus onto their controls, and without this
+      // Space on the focused close button played or paused instead of closing.
+      // Outside a dialog the shortcuts work as before.
+      const onDialogControl = target.closest?.(
+        '[role="dialog"] :is(button, a[href], select, summary, [role="button"], [role="slider"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"])'
+      );
+      if (onDialogControl && (event.key === ' ' || event.key.startsWith('Arrow'))) {
+        return;
+      }
+
       switch (event.key) {
         case ' ': // Space
           event.preventDefault();

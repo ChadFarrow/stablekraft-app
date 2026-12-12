@@ -118,7 +118,7 @@ function SearchContent() {
         <header className="border-b backdrop-blur-sm bg-black/70 pt-safe-plus pt-6" style={{ borderColor: 'rgba(255, 255, 255, 0.1)' }}>
           <div className="container mx-auto px-6 py-4">
             <div className="flex items-center justify-between mb-4">
-              <Link href="/" className="flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
+              <Link href="/" className="sk-hit-y relative flex items-center gap-2 text-gray-300 hover:text-white transition-colors">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
                 </svg>

@@ -1020,7 +1020,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                 onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onTouchStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
               >
-                <div className="bg-black/80 rounded-full w-8 h-8 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/90 transition-colors">
+                <div className="bg-black/80 rounded-full w-8 h-8 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/90 transition-colors [&>button]:w-full [&>button]:h-full [&>button]:rounded-full">
                   <FavoriteButton feedId={album.feedId || album.id} size={18} className="text-white" singleTrackData={singleTrackFavoriteData(album as any)} />
                 </div>
               </div>
@@ -1211,7 +1211,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                   onClick={(e) => e.stopPropagation()}
                   onTouchStart={(e) => e.stopPropagation()}
                 >
-                  <div className="bg-black/60 backdrop-blur-sm rounded-full w-9 h-9 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/80 transition-colors">
+                  <div className="bg-black/60 backdrop-blur-sm rounded-full w-9 h-9 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/80 transition-colors [&>button]:w-full [&>button]:h-full [&>button]:rounded-full">
                     <FavoriteButton
                       feedId={initialData?.publisherInfo?.feedGuid || initialData?.feedId}
                       favoriteType="publisher"

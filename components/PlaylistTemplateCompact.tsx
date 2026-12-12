@@ -891,7 +891,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                       href={playlistLink}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors duration-200 text-white/80 hover:text-white"
+                      className="sk-hit-y relative inline-flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors duration-200 text-white/80 hover:text-white"
                       title="Visit playlist website"
                     >
                       <ExternalLink className="h-4 w-4" />
@@ -934,7 +934,9 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => setEpisodeViewMode('grouped')}
-                          className={`p-1.5 rounded transition-colors ${
+                          aria-label="Group by episode"
+                          aria-pressed={episodeViewMode === 'grouped'}
+                          className={`sk-hit-y relative p-1.5 rounded transition-colors ${
                             episodeViewMode === 'grouped'
                               ? 'bg-[#00ffd5] text-black'
                               : 'bg-white/10 text-gray-400 hover:bg-white/20'
@@ -945,7 +947,9 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                         </button>
                         <button
                           onClick={() => setEpisodeViewMode('flat')}
-                          className={`p-1.5 rounded transition-colors ${
+                          aria-label="All tracks"
+                          aria-pressed={episodeViewMode === 'flat'}
+                          className={`sk-hit-y relative p-1.5 rounded transition-colors ${
                             episodeViewMode === 'flat'
                               ? 'bg-[#00ffd5] text-black'
                               : 'bg-white/10 text-gray-400 hover:bg-white/20'
@@ -963,13 +967,13 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                     <div className="flex items-center gap-2 mt-2">
                       <button
                         onClick={expandAllEpisodes}
-                        className="text-xs px-3 py-1.5 bg-white/10 hover:bg-white/20 text-gray-300 rounded transition-colors"
+                        className="sk-hit-y relative text-xs px-3 py-1.5 bg-white/10 hover:bg-white/20 text-gray-300 rounded transition-colors"
                       >
                         Expand All
                       </button>
                       <button
                         onClick={collapseAllEpisodes}
-                        className="text-xs px-3 py-1.5 bg-white/10 hover:bg-white/20 text-gray-300 rounded transition-colors"
+                        className="sk-hit-y relative text-xs px-3 py-1.5 bg-white/10 hover:bg-white/20 text-gray-300 rounded transition-colors"
                       >
                         Collapse All
                       </button>
@@ -1079,7 +1083,8 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                                   {/* Share Button */}
                                   {(track.albumTitle || track.feedTitle) && (
                                     <button
-                                      className="flex-shrink-0 p-1 bg-black/40 hover:bg-purple-500/50 text-white rounded transition-colors"
+                                      className="sk-hit-y relative flex-shrink-0 p-1 bg-black/40 hover:bg-purple-500/50 text-white rounded transition-colors"
+                                      aria-label="Copy album link"
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         const albumTitle = track.albumTitle || track.feedTitle || '';
@@ -1109,7 +1114,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                                       trackId={track.itemGuid || track.id}
                                       feedGuidForImport={track.feedGuid || track.valueForValue?.feedGuid}
                                       size={14}
-                                      className="p-1"
+                                      className="sk-hit-y relative p-1"
                                     />
                                   </div>
 
@@ -1258,7 +1263,8 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                     {/* Share Button - copies link to track's album page */}
                     {(track.albumTitle || track.feedTitle) && (
                       <button
-                        className="flex-shrink-0 p-1 text-white/70 hover:text-purple-400 transition-colors"
+                        className="sk-hit-y relative flex-shrink-0 p-1 text-white/70 hover:text-purple-400 transition-colors"
+                        aria-label="Copy album link"
                         onClick={(e) => {
                           e.stopPropagation();
                           const albumTitle = track.albumTitle || track.feedTitle || '';
@@ -1285,7 +1291,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                         trackId={track.itemGuid || track.id}
                         feedGuidForImport={track.feedGuid || track.valueForValue?.feedGuid}
                         size={18}
-                        className="p-1"
+                        className="sk-hit-y relative p-1"
                       />
                     </div>
 
