@@ -25,7 +25,8 @@
  *
  *   G. the wallet unlocks after the row timer → "may have been paid", and no keysend reaches the
  *      wallet after the unlock: nothing is paid after the report.
- *   G2. the wallet unlocks before the row timer (control) → one keysend, the row is paid.
+ *   G2. the wallet unlocks before the row timer (control) → one keysend, the row is paid, and the
+ *       sheet stays open on its result ("Boost sent.", Done, no Send: HIG audit S7).
  *   H. no keysend fallback (the row is paid over LNURL), the wallet unlocks after the row timer →
  *      the invoice does not reach the wallet.
  *   I. no keysend fallback, the wallet answers the invoice "no route" just before the row timer →
@@ -582,6 +583,17 @@ async function main() {
       invoices: window.__invoices,
       enables: window.__enables,
       text: document.body.innerText,
+      // The Boost sheet after the payment (HIG S7: it no longer closes itself on a timer).
+      sheet: (() => {
+        const d = document.querySelector('[role="dialog"][aria-labelledby="sk-boost-title"]');
+        const buttons = d ? [...d.querySelectorAll('button')].map((b) => (b.textContent || '').trim()) : [];
+        return {
+          open: !!d,
+          sent: !!d && /Boost sent\./.test(d.textContent || ''),
+          done: buttons.includes('Done'),
+          send: buttons.some((t) => /^Send \d+ sats$/.test(t)),
+        };
+      })(),
     }));
     const k = state.keysend.find((e) => e.destination === LABEL_NODE);
     console.log(`    keysend to the label node answered after ${k ? k.answeredAt - k.at : '-'} ms`);
@@ -595,6 +607,7 @@ async function main() {
       enables: state.enables,
       clickedAt,
       text: state.text,
+      sheet: state.sheet,
       details: net.details.length - before.details,
       resolve: forLabel(net.resolve).length - before.resolve,
       invoice: forLabel(net.invoice).slice(before.invoice),
@@ -648,6 +661,11 @@ async function main() {
   check(g2.keysend.every((x) => x.at >= unlockedAt(g2)), 'the keysend went after the unlock');
   check(g2.report?.status === 'succeeded', `report status succeeded (got ${g2.report?.status})`);
   check(boostInvoices(g2).length === 0 && g2.resolve === 0, 'no LNURL payment for the row');
+  // S7 of the HIG audit: a paid boost leaves the sheet open on its result (the old 2 s timer
+  // closed it before the read above, at least 6 s later), with Done as the only way forward.
+  check(g2.sheet?.open, 'the Boost sheet stays open on the result');
+  check(g2.sheet?.sent && g2.sheet?.done, 'it says "Boost sent." and offers Done');
+  check(g2.sheet && !g2.sheet.send, 'no Send button after the payment, so the boost cannot go twice');
 
   // H. LNURL only: the invoice is fetched before the timer and waits in the provider for the unlock.
   const h = await manualBoost('10. Case H: manual boost, no keysend fallback, the wallet unlocks after the row timer (invoice)', { unlockAfterMs: 19000, keysendFallback: false });

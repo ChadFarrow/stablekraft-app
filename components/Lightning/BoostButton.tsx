@@ -17,6 +17,7 @@ import { fundingFromJson } from '@/lib/podcast-funding';
 import { Zap, Send, X, Mail, Check, ChevronDown, ChevronUp, AlertCircle, Info } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { toast } from '@/components/Toast';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 
 interface BoostButtonProps {
   trackId?: string;
@@ -89,6 +90,8 @@ export function BoostButton({
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  // Rows of a split boost that were not paid, for the result line (0 when every row was paid).
+  const [unpaidRows, setUnpaidRows] = useState(0);
   const [nostrError, setNostrError] = useState<string | null>(null);
   const [nostrStatus, setNostrStatus] = useState<'idle' | 'connecting' | 'signing' | 'success' | 'failed'>('idle');
   const [paymentStatuses, setPaymentStatuses] = useState<Map<string, { status: 'waiting' | 'pending' | 'sending' | 'success' | 'failed'; error?: string; amount?: number }>>(new Map());
@@ -249,6 +252,18 @@ export function BoostButton({
   // Check if valid V4V payment info exists
   const hasValidV4V = (activeValueSplits && activeValueSplits.length > 0) || !!activeLightningAddress;
 
+  // The sheet as a modal dialog (HIG sheets; the wallet dialog's pattern): focus
+  // moves in, Tab stays in, focus goes back on close. Escape closes it like the X,
+  // except while a payment is in flight, so a stray key cannot cut off a send.
+  // Called here, above the early return, so the hook order never changes;
+  // handleCloseModal is defined further down, so it goes through a ref.
+  const boostDialogRef = useRef<HTMLDivElement>(null);
+  const closeModalRef = useRef<() => void>(() => {});
+  const boostDialogKeys = useDialogFocus(showModal && mounted, boostDialogRef, {
+    onClose: () => closeModalRef.current(),
+    canClose: !isSending,
+  });
+
   // Don't render on server-side
   if (!isClient) {
     return (
@@ -335,6 +350,7 @@ export function BoostButton({
     setIsSending(true);
     setError(null);
     setSuccess(false);
+    setUnpaidRows(0);
     setNostrError(null);
     setNostrStatus('idle');
 
@@ -439,6 +455,7 @@ export function BoostButton({
         });
       } else {
         setSuccess(true);
+        setUnpaidRows(failedRecipients.length);
 
         // Save sender name to localStorage for future boosts. An identifier-shaped
         // value is never persisted — resolveBoostSenderName would skip it on the next
@@ -490,7 +507,6 @@ export function BoostButton({
         // Reset Nostr status
         setNostrError(null);
         setNostrStatus('idle');
-        let nostrPostingFailed = false;
 
         if (LIGHTNING_CONFIG.features.nostrIntegration && (trackId || feedId) && isNostrAuthenticated && nostrUser && postToNostr) {
           console.log('✅ Boost: All conditions met, proceeding to post to Nostr...');
@@ -514,7 +530,6 @@ export function BoostButton({
               console.error('❌ Boost: Signer not available:', reconnectResult.error);
               setNostrError(reconnectResult.error || 'Signer not available. Please try reconnecting.');
               setNostrStatus('failed');
-              nostrPostingFailed = true;
               // Don't return - let execution continue to auto-close the modal
               // Payment already succeeded, Nostr posting is secondary
             } else {
@@ -799,7 +814,6 @@ export function BoostButton({
                 setNostrError(`Signing failed: ${errorMessage}. Please try reconnecting your signer.`);
               }
               setNostrStatus('failed');
-              nostrPostingFailed = true;
 
               // For NIP-46, surface a one-tap Reconnect action so the user doesn't
               // have to walk to Settings → Reconnect signer themselves.
@@ -879,13 +893,11 @@ export function BoostButton({
                   });
                   setNostrError('Boost stored but may not have been published to Nostr relays.');
                   setNostrStatus('failed');
-                  nostrPostingFailed = true;
                 }
               } else {
                 console.error('❌ Boost: API returned success=false:', zapData);
                 setNostrError(zapData.error || 'Failed to post boost to Nostr.');
                 setNostrStatus('failed');
-                nostrPostingFailed = true;
               }
             } else {
               const errorData = await zapResponse.json().catch(() => ({}));
@@ -897,7 +909,6 @@ export function BoostButton({
               });
               setNostrError(errorData.error || `API error: ${zapResponse.statusText}`);
               setNostrStatus('failed');
-              nostrPostingFailed = true;
             }
             } // end if (signedEvent)
             } // end else (reconnectResult.success)
@@ -918,7 +929,6 @@ export function BoostButton({
               setNostrError(`Failed to post to Nostr: ${errorMessage}. Please try reconnecting your signer.`);
             }
             setNostrStatus('failed');
-            nostrPostingFailed = true;
 
             // Don't fail the boost if Nostr posting fails
           }
@@ -927,32 +937,20 @@ export function BoostButton({
         }
 
         // Trigger confetti celebration after everything is complete! 🎉
+        // Not under Reduce Motion (HIG accessibility, Cognitive).
         confetti({
           particleCount: 100,
           spread: 70,
-          origin: { y: 0.6 }
+          origin: { y: 0.6 },
+          disableForReducedMotion: true,
         });
 
-        // Close modal after success
-        // Use longer delay if Nostr posting failed so user can read the warning
-        const closeDelay = nostrPostingFailed ? 4000 : 2000;
-        setTimeout(() => {
-          setShowModal(false);
-          setSuccess(false);
-          setMessage('');
-          setNostrError(null);
-          setNostrStatus('idle');
-          // Reset amount to default from settings
-          if (settings.defaultBoostAmount) {
-            setCustomAmount(settings.defaultBoostAmount.toString());
-          } else {
-            setCustomAmount('');
-          }
-          // Notify parent component that modal is closed
-          if (onClose) {
-            onClose();
-          }
-        }, closeDelay);
+        // The sheet stays open on the result. It used to close itself 2 s later
+        // (4 s with a Nostr warning), which took the payment result and the warning
+        // away before a slow reader got to them (HIG feedback; WCAG 2.2.1). The
+        // person closes it with Done, the X or Escape; handleCloseModal resets the
+        // form and calls onClose, as the timer did. While `success` holds, the
+        // footer shows Done only, so the same boost cannot be sent twice.
       }
     } catch (err) {
       console.error('Boost error:', err);
@@ -1253,6 +1251,7 @@ export function BoostButton({
     setMessage('');
     setError(null);
     setSuccess(false);
+    setUnpaidRows(0);
     setIsSending(false);
     setNostrError(null);
     setNostrStatus('idle');
@@ -1262,6 +1261,8 @@ export function BoostButton({
       onClose();
     }
   };
+
+  closeModalRef.current = handleCloseModal;
 
   const handleBoostClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -1293,9 +1294,19 @@ export function BoostButton({
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-[16px]">
           {/* break-words for the whole card: a title, an error or a status line can carry
               an address or a URL with no break point. It changes nothing that fits. */}
-          <div className="bg-gray-900 rounded-xl max-w-md w-full p-[24px] max-h-[90vh] overflow-y-auto break-words">
+          {/* 90dvh, not 90vh: vh is the viewport with Safari's toolbar hidden, so the
+              card ran under the toolbar while it showed (mobile-layout skill). */}
+          <div
+            ref={boostDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sk-boost-title"
+            tabIndex={-1}
+            onKeyDown={boostDialogKeys.onKeyDown}
+            className="bg-gray-900 rounded-xl max-w-md w-full p-[24px] max-h-[90dvh] overflow-y-auto break-words focus:outline-none"
+          >
             <div className="flex justify-between items-center gap-2 mb-4">
-              <h2 className="text-xl font-bold text-white min-w-0">
+              <h2 id="sk-boost-title" className="text-xl font-bold text-white min-w-0">
                 {activeValueSplits && activeValueSplits.length > 0 && customAmount && parseInt(customAmount) > 0
                   ? `Splitting ${customAmount} sats to ${activeValueSplits.length} recipients ⚡`
                   : customAmount && parseInt(customAmount) > 0
@@ -1684,6 +1695,34 @@ export function BoostButton({
             {/* Action Buttons. flex-wrap: with large text "Send 1000000 sats" and Cancel
                 cannot share a narrow line, and without the wrap they pushed the dialog
                 sideways. At normal sizes they still sit side by side. */}
+            {success && !isSending ? (
+              // After a payment: the result stays on screen until the person closes
+              // it, and Done is the only way forward, so a second tap cannot send
+              // the same boost again.
+              <div className="flex flex-wrap gap-3">
+                {unpaidRows === 0 ? (
+                  <p role="status" className="w-full text-sm text-green-300 flex items-center gap-2">
+                    <Check size={16} className="flex-shrink-0" />
+                    <span>Boost sent.</span>
+                  </p>
+                ) : (
+                  // A split boost counts as sent when one row is paid; say plainly
+                  // that some were not, rather than a bare "Boost sent."
+                  <p role="status" className="w-full text-sm text-yellow-200 flex items-start gap-2">
+                    <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
+                    <span>
+                      Boost sent, but {unpaidRows} {unpaidRows === 1 ? 'recipient was' : 'recipients were'} not paid. The list above shows which.
+                    </span>
+                  </p>
+                )}
+                <button
+                  onClick={handleCloseModal}
+                  className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 text-black rounded-lg font-semibold transition-colors"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
             <div className="flex flex-wrap gap-3">
               <button
                 onClick={handleCloseModal}
@@ -1693,7 +1732,7 @@ export function BoostButton({
               </button>
               <button
                 onClick={sendBoost}
-                disabled={isSending || !customAmount || parseInt(customAmount) < 1 || !hasValidV4V}
+                disabled={isSending || success || !customAmount || parseInt(customAmount) < 1 || !hasValidV4V}
                 className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 disabled:bg-gray-700 disabled:text-gray-500 text-black rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
               >
                 {isSending ? (
@@ -1716,6 +1755,7 @@ export function BoostButton({
                 )}
               </button>
             </div>
+            )}
 
             {/* <podcast:funding> — the feed's non-Lightning support links. Under
                 the boost, never instead of it; placement is a first draft. */}
