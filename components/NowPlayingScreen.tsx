@@ -232,15 +232,14 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
   // where it was on close; Tab stays inside; Escape closes (it did before, through
   // hooks/useKeyboardShortcuts.ts; the dialog now handles it first).
   const sheetRef = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const closeSheet = () => {
     if (onClose) onClose();
     else setFullscreenMode(false);
   };
-  const sheetKeys = useDialogFocus(!!shouldShow, sheetRef, {
-    onClose: closeSheet,
-    initialFocusRef: closeButtonRef,
-  });
+  // Focus goes to the sheet itself, not to the close chevron: a script focus on a
+  // button after a tap shows the browser's focus ring on it (measured in Chrome),
+  // a ring that was never there before. The sheet has focus:outline-none.
+  const sheetKeys = useDialogFocus(!!shouldShow, sheetRef, { onClose: closeSheet });
 
   // Lock body scroll while fullscreen Now Playing is open.
   // Without this, iOS Safari's elastic bounce reveals the main page behind the
@@ -577,7 +576,6 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
             album name can never sit on top of the close button */}
         <div className="flex-shrink-0 flex items-center gap-2 px-4 pt-1 pb-1">
           <button
-            ref={closeButtonRef}
             onClick={closeSheet}
             className="sk-hit relative flex-shrink-0 p-2 rounded-full bg-black/20 backdrop-blur-sm hover:bg-black/30 transition-all duration-200"
             aria-label="Close now playing"

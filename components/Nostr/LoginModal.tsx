@@ -684,7 +684,9 @@ export default function LoginModal({ onClose }: LoginModalProps) {
   // Modal focus (HIG sheets): focus moves into the card, Tab stays in it,
   // Escape closes it, and focus goes back to where it was.
   const dialogRef = useRef<HTMLDivElement>(null);
-  const dialogKeys = useDialogFocus(true, dialogRef, { onClose });
+  // `mounted`, not `true`: the card is not in the DOM until the portal renders, and a
+  // focus that runs first finds no card (the probe caught it in 2 of 5 runs).
+  const dialogKeys = useDialogFocus(mounted, dialogRef, { onClose });
 
   // The card is height-bounded in `dvh`, not `vh`: `vh` is the viewport with
   // mobile browser chrome *hidden*, so `max-h-[90vh]` still overflowed the
