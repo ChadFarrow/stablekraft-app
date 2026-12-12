@@ -23,7 +23,7 @@ export default function SettingsPage() {
         {/* Back Button */}
         <button
           onClick={() => router.back()}
-          className="inline-flex items-center gap-2 text-gray-400 hover:text-white transition-colors mb-4"
+          className="sk-hit-y relative inline-flex items-center gap-2 text-gray-400 hover:text-white transition-colors mb-4"
         >
           <svg
             className="w-5 h-5"

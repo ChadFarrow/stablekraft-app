@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import { useNostr } from '@/contexts/NostrContext';
@@ -144,6 +144,24 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
     refreshBackupStatus();
   }, [showDropdown, refreshBackupStatus]);
 
+  // Escape closes the dropdown and puts focus back on the trigger (HIG modality).
+  // Capture phase plus stopPropagation: the global shortcuts
+  // (hooks/useKeyboardShortcuts.ts) would otherwise also close Now Playing when
+  // the menu is open on top of it.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!showDropdown) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setShowDropdown(false);
+      triggerRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [showDropdown]);
+
   const handleBackupAction = async () => {
     if (backupStatus === 'unknown') {
       // Couldn't reach relays last time — retry the check rather than acting
@@ -225,9 +243,12 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
 
           {/* Menu Trigger Button */}
           <button
+            ref={triggerRef}
             onClick={() => setShowDropdown(!showDropdown)}
             className={`p-2 rounded-lg transition-colors ${getIconColor()} hover:bg-gray-700/50`}
             title="User Menu"
+            aria-expanded={showDropdown}
+            aria-controls="sk-user-menu"
           >
             <Menu className="w-6 h-6" />
           </button>
@@ -265,6 +286,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
                 AppLayout is at `top: calc(1rem + var(--sk-safe-top))` — under
                 the native app's status bar inset the two used to drift apart. */}
             <div
+              id="sk-user-menu"
               className="w-72 sm:w-72 max-w-[calc(100vw-2rem)] bg-gray-900 border-2 border-gray-700 rounded-lg shadow-lg z-[61] overflow-y-auto overscroll-contain"
               style={{
                 position: 'fixed',

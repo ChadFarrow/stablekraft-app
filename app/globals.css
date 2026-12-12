@@ -346,6 +346,40 @@
   animation-play-state: paused;
 }
 
+/* Reduce Motion (HIG accessibility, Cognitive): the title stops and its start
+   stays in view; the parent's overflow-hidden clips the rest. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee {
+    animation: none;
+  }
+}
+
+/* A larger tap area without a larger look (HIG: 44x44 targets).
+   The ::after box is centred on the control and is at least 44px on each axis
+   (`sk-hit`) or on the vertical axis only (`sk-hit-y`, for a control whose
+   neighbours sit closer than 44px side by side). A tap on the extension is a
+   tap on the control. Do not put it on an element that has its own ::after or
+   that clips with overflow: hidden. Where two extensions would overlap, the
+   later control in the DOM takes the shared strip, so keep it to controls with
+   room around them. The control itself must be positioned: give it `relative`
+   (or keep its `absolute`); this class sets no position, so it can never
+   override one. */
+.sk-hit::after,
+.sk-hit-y::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  height: max(100%, 44px);
+}
+.sk-hit::after {
+  width: max(100%, 44px);
+}
+.sk-hit-y::after {
+  width: 100%;
+}
+
 /* Shimmer animation for skeleton loaders */
 @keyframes shimmer {
   0% {

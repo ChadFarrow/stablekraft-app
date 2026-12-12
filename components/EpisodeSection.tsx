@@ -54,7 +54,7 @@ export default function EpisodeSection({
             aria-label={hasPlayingTrack && isPlaying ? 'Pause episode' : 'Play episode'}
             onClick={handlePlayEpisode}
             disabled={tracks.length === 0}
-            className={`flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+            className={`sk-hit relative flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
               tracks.length === 0
                 ? 'bg-white/5 text-gray-600 cursor-not-allowed'
                 : hasPlayingTrack && isPlaying

@@ -16,6 +16,7 @@ import { useDownloadsSafe } from '@/contexts/DownloadsContext';
 import { generateAlbumHref } from '@/lib/url-utils';
 import { formatValueSplitsForBoost, getPrimaryRecipient } from '@/lib/v4v-utils';
 import UserMenu from '@/components/UserMenu';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useUserSettings } from '@/hooks/useUserSettings';
 
 interface NowPlayingScreenProps {
@@ -225,6 +226,21 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
       };
     }
   }, [shouldShow, isVideoMode, videoRef]);
+
+  // Now Playing is a full-screen sheet: a modal dialog for VoiceOver and the
+  // keyboard (HIG sheets). Focus goes to the close chevron on open and back to
+  // where it was on close; Tab stays inside; Escape closes (it did before, through
+  // hooks/useKeyboardShortcuts.ts; the dialog now handles it first).
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const closeSheet = () => {
+    if (onClose) onClose();
+    else setFullscreenMode(false);
+  };
+  const sheetKeys = useDialogFocus(!!shouldShow, sheetRef, {
+    onClose: closeSheet,
+    initialFocusRef: closeButtonRef,
+  });
 
   // Lock body scroll while fullscreen Now Playing is open.
   // Without this, iOS Safari's elastic bounce reveals the main page behind the
@@ -462,15 +478,47 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
     }
   }, [albumArt, currentTrackIndex, originalImageUrl, currentTrack?.title]);
 
-  // Handle progress bar interaction
-  const handleProgressClick = (e: React.MouseEvent) => {
-    if (progressRef.current && duration > 0) {
-      const rect = progressRef.current.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const percentage = x / rect.width;
-      const newTime = percentage * duration;
-      seek(newTime);
-    }
+  // The scrubber. The painted line is 4px, but the target is a 44px tall zone
+  // around it (HIG / WCAG 2.5.5), and it takes a drag as well as a tap: pointer
+  // capture keeps the drag alive when the finger leaves the zone. While a drag
+  // runs, only the knob and the time label follow the finger; the seek happens
+  // once, on release, so a drag does not send a seek for every move.
+  const [dragFraction, setDragFraction] = useState<number | null>(null);
+  const fractionAt = (clientX: number): number => {
+    const el = progressRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+  const handleScrubDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (duration <= 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setDragFraction(fractionAt(e.clientX));
+  };
+  const handleScrubMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragFraction === null) return;
+    setDragFraction(fractionAt(e.clientX));
+  };
+  const handleScrubUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragFraction === null) return;
+    setDragFraction(null);
+    if (duration > 0) seek(fractionAt(e.clientX) * duration);
+  };
+  const handleScrubKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (duration <= 0) return;
+    let target: number | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') target = currentTime - 5;
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') target = currentTime + 5;
+    else if (e.key === 'Home') target = 0;
+    else if (e.key === 'End') target = duration;
+    if (target === null) return;
+    // Stop here: the global shortcuts (hooks/useKeyboardShortcuts.ts) map the
+    // same arrows to previous/next track.
+    e.preventDefault();
+    e.stopPropagation();
+    seek(Math.min(duration, Math.max(0, target)));
   };
 
   const formatTime = (seconds: number) => {
@@ -486,16 +534,28 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
 
   // Clamped: a stale/short duration would otherwise push the knob's `left`
   // past 100% and slide it off the right edge of the screen.
-  const progress = duration > 0
-    ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
-    : 0;
+  const progress = dragFraction !== null
+    ? dragFraction * 100
+    : duration > 0
+      ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+      : 0;
+  const shownTime = dragFraction !== null ? dragFraction * duration : currentTime;
 
   if (!shouldShow || !currentPlayingAlbum || !currentTrack) {
     return null;
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden" style={{ height: '100dvh', overscrollBehavior: 'none', WebkitOverflowScrolling: 'auto' }}>
+    <div
+      ref={sheetRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Now playing"
+      tabIndex={-1}
+      onKeyDown={sheetKeys.onKeyDown}
+      className="fixed inset-0 z-50 overflow-hidden focus:outline-none"
+      style={{ height: '100dvh', overscrollBehavior: 'none', WebkitOverflowScrolling: 'auto' }}
+    >
       {/* Solid Color Background - ITDV Style with good contrast */}
       <div
         className="absolute inset-0 transition-all duration-1000 pointer-events-none"
@@ -517,14 +577,9 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
             album name can never sit on top of the close button */}
         <div className="flex-shrink-0 flex items-center gap-2 px-4 pt-1 pb-1">
           <button
-            onClick={() => {
-              if (onClose) {
-                onClose();
-              } else {
-                setFullscreenMode(false);
-              }
-            }}
-            className="flex-shrink-0 p-2 rounded-full bg-black/20 backdrop-blur-sm hover:bg-black/30 transition-all duration-200"
+            ref={closeButtonRef}
+            onClick={closeSheet}
+            className="sk-hit relative flex-shrink-0 p-2 rounded-full bg-black/20 backdrop-blur-sm hover:bg-black/30 transition-all duration-200"
             aria-label="Close now playing"
           >
             <ChevronDown className="w-6 h-6" />
@@ -609,7 +664,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
         >
           {favoriteTrackId && (
             <div
-              className="backdrop-blur-md rounded-full flex items-center justify-center touch-manipulation active:scale-95 transition-all shadow-xl flex-shrink-0"
+              className="backdrop-blur-md rounded-full flex items-center justify-center touch-manipulation active:scale-95 transition-all shadow-xl flex-shrink-0 [&>button]:w-full [&>button]:h-full [&>button]:rounded-full"
               style={{
                 width: 48, height: 48,
                 backgroundColor: 'rgba(0,0,0,0.6)',
@@ -643,7 +698,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
 
           {!hasVTS && currentTrack?.url ? (
             <div
-              className="backdrop-blur-md rounded-full flex items-center justify-center touch-manipulation active:scale-95 transition-all shadow-xl flex-shrink-0"
+              className="backdrop-blur-md rounded-full flex items-center justify-center touch-manipulation active:scale-95 transition-all shadow-xl flex-shrink-0 [&>button]:w-full [&>button]:h-full [&>button]:rounded-full"
               style={{
                 width: 48, height: 48,
                 backgroundColor: 'rgba(0,0,0,0.6)',
@@ -703,13 +758,30 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
 
         {/* Progress Bar */}
         <div className="flex-shrink-0 px-8 pt-4">
+          {/* The 44px hit zone. Its negative margins give back the 40px it adds,
+              so the line, the labels and every row around it stay where they were. */}
+          <div
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, Math.round(duration))}
+            aria-valuenow={Math.round(shownTime)}
+            aria-valuetext={`${formatTime(shownTime)} of ${formatTime(duration)}`}
+            className="relative flex items-center cursor-pointer touch-none select-none rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-current"
+            style={{ height: 44, marginTop: -20, marginBottom: -20 }}
+            onPointerDown={handleScrubDown}
+            onPointerMove={handleScrubMove}
+            onPointerUp={handleScrubUp}
+            onPointerCancel={() => setDragFraction(null)}
+            onKeyDown={handleScrubKey}
+          >
           <div
             ref={progressRef}
-            className="relative h-1 rounded-full cursor-pointer"
+            className="relative h-1 w-full rounded-full"
             style={{
               backgroundColor: `${contrastColors.textColor}30`
             }}
-            onClick={handleProgressClick}
           >
             <div
               className="absolute h-full rounded-full transition-all duration-100"
@@ -741,10 +813,11 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
               }}
             />
           </div>
-          
+          </div>
+
           {/* Time Labels */}
           <div className="flex justify-between text-sm opacity-60 mt-2">
-            <span>{formatTime(currentTime)}</span>
+            <span>{formatTime(shownTime)}</span>
             <span>{formatTime(duration)}</span>
           </div>
         </div>
@@ -758,7 +831,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
               onClick={toggleShuffle}
               aria-label={isShuffleMode ? 'Turn shuffle off' : 'Turn shuffle on'}
               aria-pressed={isShuffleMode}
-              className="rounded-full transition-all duration-200 flex items-center justify-center flex-shrink-0"
+              className="sk-hit relative rounded-full transition-all duration-200 flex items-center justify-center flex-shrink-0"
               style={{
                 width: 40, height: 40,
                 backgroundColor: isShuffleMode
@@ -828,7 +901,12 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
                 console.log('🔂 Fullscreen repeat button clicked:', { currentMode: repeatMode, nextMode });
                 setRepeatMode(nextMode);
               }}
-              className="rounded-full transition-all duration-200 relative flex items-center justify-center flex-shrink-0"
+              aria-label={
+                repeatMode === 'none' ? 'Turn repeat on' :
+                repeatMode === 'all' ? 'Repeat all (tap for repeat one)' :
+                'Repeat one (tap to turn repeat off)'
+              }
+              className="sk-hit rounded-full transition-all duration-200 relative flex items-center justify-center flex-shrink-0"
               style={{
                 width: 40, height: 40,
                 backgroundColor: repeatMode !== 'none'

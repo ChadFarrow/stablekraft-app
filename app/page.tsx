@@ -1676,7 +1676,7 @@ function HomePageContent() {
                 {/* Favorites Button */}
                 <Link
                   href="/favorites"
-                  className="bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center"
+                  className="sk-hit relative bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center"
                   title="View Favorites"
                   aria-label="View Favorites"
                   style={{ minWidth: '36px', minHeight: '36px' }}
@@ -1689,7 +1689,7 @@ function HomePageContent() {
                 {/* Shuffle Button */}
                 <button
                   onClick={handleShuffle}
-                  className="bg-stablekraft-teal hover:bg-stablekraft-orange text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center"
+                  className="sk-hit relative bg-stablekraft-teal hover:bg-stablekraft-orange text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center"
                   title="Random Shuffle"
                   aria-label="Random Shuffle"
                   style={{ minWidth: '36px', minHeight: '36px' }}
@@ -1702,7 +1702,7 @@ function HomePageContent() {
                 {/* Downloads Button */}
                 <Link
                   href="/downloads"
-                  className="flex bg-amber-500 hover:bg-amber-600 text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 items-center justify-center flex-shrink-0"
+                  className="sk-hit relative flex bg-amber-500 hover:bg-amber-600 text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 items-center justify-center flex-shrink-0"
                   title="Downloads"
                   aria-label="Downloads"
                   style={{ minWidth: '36px', minHeight: '36px' }}
@@ -1716,7 +1716,8 @@ function HomePageContent() {
                 <div className="flex items-center bg-gray-800 rounded-lg p-1 border border-gray-600">
                   <button
                     onClick={() => setViewType('grid')}
-                    className={`p-1.5 rounded transition-all ${
+                    aria-pressed={viewType === 'grid'}
+                    className={`sk-hit-y relative p-1.5 rounded transition-all ${
                       viewType === 'grid' 
                         ? 'bg-stablekraft-teal text-white shadow-sm' 
                         : 'text-gray-300 hover:text-white active:bg-gray-700'
@@ -1730,7 +1731,8 @@ function HomePageContent() {
                   </button>
                   <button
                     onClick={() => setViewType('list')}
-                    className={`p-1.5 rounded transition-all ${
+                    aria-pressed={viewType === 'list'}
+                    className={`sk-hit-y relative p-1.5 rounded transition-all ${
                       viewType === 'list' 
                         ? 'bg-stablekraft-teal text-white shadow-sm' 
                         : 'text-gray-300 hover:text-white active:bg-gray-700'

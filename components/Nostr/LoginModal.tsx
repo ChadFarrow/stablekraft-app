@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import Image from 'next/image';
 import { createPortal } from 'react-dom';
 import { NIP46Client } from '@/lib/nostr/nip46-client';
@@ -680,6 +681,11 @@ export default function LoginModal({ onClose }: LoginModalProps) {
     }
   };
 
+  // Modal focus (HIG sheets): focus moves into the card, Tab stays in it,
+  // Escape closes it, and focus goes back to where it was.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogKeys = useDialogFocus(true, dialogRef, { onClose });
+
   // The card is height-bounded in `dvh`, not `vh`: `vh` is the viewport with
   // mobile browser chrome *hidden*, so `max-h-[90vh]` still overflowed the
   // visible area while Chrome's toolbar was up — and because this backdrop
@@ -699,15 +705,24 @@ export default function LoginModal({ onClose }: LoginModalProps) {
       }}
     >
       <div
-        className="bg-gray-950 rounded-xl p-6 max-w-md w-full shadow-2xl border border-gray-700 relative max-h-[calc(100dvh-2rem-var(--sk-safe-top)-var(--sk-safe-bottom))] overflow-y-auto overscroll-contain"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sk-login-title"
+        tabIndex={-1}
+        onKeyDown={dialogKeys.onKeyDown}
+        className="bg-gray-950 rounded-xl p-6 max-w-md w-full shadow-2xl border border-gray-700 relative max-h-[calc(100dvh-2rem-var(--sk-safe-top)-var(--sk-safe-bottom))] overflow-y-auto overscroll-contain focus:outline-none"
         style={{ zIndex: 2147483647 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex justify-between items-center mb-4">
-          <h2 className="text-xl font-bold text-white">Sign in with Nostr</h2>
+          <h2 id="sk-login-title" className="text-xl font-bold text-white">Sign in with Nostr</h2>
+          {/* 44x44 in px, like the wallet dialog's close. The negative margins give
+              the extra size back, so the header row keeps its height. */}
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-white transition-colors"
+            className="text-gray-400 hover:text-white transition-colors flex items-center justify-center flex-shrink-0"
+            style={{ width: 44, height: 44, marginTop: -10, marginBottom: -10, marginRight: -10 }}
             aria-label="Close"
           >
             ✕
