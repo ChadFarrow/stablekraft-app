@@ -13,6 +13,7 @@ import { LNURLService } from '@/lib/lightning/lnurl';
 import { BoostBoxService } from '@/lib/lightning/boostbox';
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
+import { boostResultLine, type BoostResultLine } from '@/lib/lightning/boost-result-line';
 import { fundingFromJson } from '@/lib/podcast-funding';
 import { Zap, Send, X, Mail, Check, ChevronDown, ChevronUp, AlertCircle, Info } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -90,8 +91,9 @@ export function BoostButton({
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-  // Rows of a split boost that were not paid, for the result line (0 when every row was paid).
-  const [unpaidRows, setUnpaidRows] = useState(0);
+  // The result line after a boost that paid at least one row (lib/lightning/boost-result-line.ts):
+  // refused rows and unconfirmed rows (which may have been paid) are counted apart.
+  const [resultLine, setResultLine] = useState<BoostResultLine | null>(null);
   const [nostrError, setNostrError] = useState<string | null>(null);
   const [nostrStatus, setNostrStatus] = useState<'idle' | 'connecting' | 'signing' | 'success' | 'failed'>('idle');
   const [paymentStatuses, setPaymentStatuses] = useState<Map<string, { status: 'waiting' | 'pending' | 'sending' | 'success' | 'failed'; error?: string; amount?: number }>>(new Map());
@@ -350,7 +352,7 @@ export function BoostButton({
     setIsSending(true);
     setError(null);
     setSuccess(false);
-    setUnpaidRows(0);
+    setResultLine(null);
     setNostrError(null);
     setNostrStatus('idle');
 
@@ -455,7 +457,11 @@ export function BoostButton({
         });
       } else {
         setSuccess(true);
-        setUnpaidRows(failedRecipients.length);
+        const line = boostResultLine(failedRecipients);
+        setResultLine(line);
+        // The per-row list is collapsed by default with several splits; open it when a
+        // row needs a look, so "the list above" is on screen.
+        if (line.showRows) setShowSplitDetails(true);
 
         // Save sender name to localStorage for future boosts. An identifier-shaped
         // value is never persisted — resolveBoostSenderName would skip it on the next
@@ -1251,7 +1257,7 @@ export function BoostButton({
     setMessage('');
     setError(null);
     setSuccess(false);
-    setUnpaidRows(0);
+    setResultLine(null);
     setIsSending(false);
     setNostrError(null);
     setNostrStatus('idle');
@@ -1700,19 +1706,17 @@ export function BoostButton({
               // it, and Done is the only way forward, so a second tap cannot send
               // the same boost again.
               <div className="flex flex-wrap gap-3">
-                {unpaidRows === 0 ? (
+                {!resultLine || resultLine.tone === 'success' ? (
                   <p role="status" className="w-full text-sm text-green-300 flex items-center gap-2">
                     <Check size={16} className="flex-shrink-0" />
                     <span>Boost sent.</span>
                   </p>
                 ) : (
                   // A split boost counts as sent when one row is paid; say plainly
-                  // that some were not, rather than a bare "Boost sent."
+                  // which rows were not paid and which may have been.
                   <p role="status" className="w-full text-sm text-yellow-200 flex items-start gap-2">
                     <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
-                    <span>
-                      Boost sent, but {unpaidRows} {unpaidRows === 1 ? 'recipient was' : 'recipients were'} not paid. The list above shows which.
-                    </span>
+                    <span>{resultLine.text}</span>
                   </p>
                 )}
                 <button

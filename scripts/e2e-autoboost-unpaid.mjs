@@ -666,6 +666,16 @@ async function main() {
   check(g2.sheet?.open, 'the Boost sheet stays open on the result');
   check(g2.sheet?.sent && g2.sheet?.done, 'it says "Boost sent." and offers Done');
   check(g2.sheet && !g2.sheet.send, 'no Send button after the payment, so the boost cannot go twice');
+  // E2E_SHOT_DIR=<folder>: save the result state for a reviewer (desktop, then a phone width).
+  if (process.env.E2E_SHOT_DIR) {
+    await page2.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'boost-result-desktop.png') });
+    // No isMobile or hasTouch: puppeteer reloads the page when either changes, and the sheet would go.
+    await page2.setViewport({ width: 390, height: 844, deviceScaleFactor: 3 });
+    await sleep(800);
+    await page2.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'boost-result-phone.png') });
+    await page2.setViewport({ width: 1280, height: 900 });
+    await sleep(800);
+  }
 
   // H. LNURL only: the invoice is fetched before the timer and waits in the provider for the unlock.
   const h = await manualBoost('10. Case H: manual boost, no keysend fallback, the wallet unlocks after the row timer (invoice)', { unlockAfterMs: 19000, keysendFallback: false });
