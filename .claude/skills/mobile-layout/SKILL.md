@@ -36,7 +36,10 @@ high, the control's own width). They grow only the hit area, so the layout and t
   exists (the sign-in sheet failed 2 of 5 probe runs with `true`). **Focus the sheet, not a button in it**: after a
   tap, a script focus on a button draws the browser's focus ring (the Now Playing chevron got a blue ring); the sheet
   root has `tabIndex={-1}` and `focus:outline-none`. Tailwind's `outline-none` is a transparent 2px outline, so a
-  check for "no ring" reads the colour, not only `outline-style`. `useKeyboardShortcuts` lets Space and the arrows reach a focused control inside
+  check for "no ring" reads the colour, not only `outline-style`. **An overlay portalled to `<body>` and opened from inside an
+  `aria-modal` sheet must be a modal itself**, or VoiceOver ignores it and Tab never reaches it: the user menu over
+  Now Playing was unusable that way until it got `role="dialog"`, `aria-modal`, a label and `useDialogFocus` (review
+  of #354). The probe opens it on Now Playing and checks focus and Tab. `useKeyboardShortcuts` lets Space and the arrows reach a focused control inside
   a `[role="dialog"]`.
 
 ---
