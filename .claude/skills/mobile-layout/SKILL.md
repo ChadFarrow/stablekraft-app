@@ -13,7 +13,34 @@ Layout and chrome, mostly mobile. Verification here is measurement with puppetee
 npx tsx --test lib/album-detail-routes.test.ts      # which routes render AlbumDetailClient
 node lib/ui-menu-scroll.browser-probe.mjs           # UserMenu dropdown + LoginModal reachability (needs `npm run dev`)
 node lib/settings-row-layout.browser-probe.mjs      # Settings rows keep their label width on a phone (needs `npm run dev`)
+node lib/hig-safe-fixes.browser-probe.mjs           # HIG S1-S12: bar sizes, hit areas, dialogs, scrubber (dev on 3001; PROBE_LAYOUT_ONLY=1 vs production)
 ```
+
+---
+
+## A bigger tap target without a bigger look — `.sk-hit` / `.sk-hit-y`, and `useDialogFocus`
+`app/globals.css` has `.sk-hit` (an `::after` at least 44x44 around the control's centre) and `.sk-hit-y` (44px
+high, the control's own width). They grow only the hit area, so the layout and the look stay the same.
+
+- **The class sets no `position`.** Add `relative` (or keep the control's own `absolute`/`fixed`). The first version set
+  `position: relative` in the class, and it beat Tailwind's `absolute` on a control by stylesheet order.
+- **Do not use it inside an `overflow-x-auto` row** (the filter chips): the row clips the `::after`, so the target does
+  not grow. Use `.sk-hit-y` only where the neighbours sit at least 22px from the control's centre, or the two hit
+  areas overlap and the later one in the DOM takes the tap.
+- **Check it by hit test**, not by box size: `elementFromPoint` 21px above and below the centre must land in the
+  control. `lib/hig-safe-fixes.browser-probe.mjs` does that on six pages.
+- **A modal sheet uses `hooks/useDialogFocus.ts`**: `role="dialog"`, `aria-modal`, a label, focus moves in, Tab stays
+  in, Escape closes (not while a payment runs: `canClose`), focus goes back to the opener. Call the hook above any
+  early `return` of the component. **`open` must be true only when the dialog is in the DOM**: pass `mounted` (or
+  `show && mounted`) for a sheet rendered through a portal after a mount flag, or the focus can run before the card
+  exists (the sign-in sheet failed 2 of 5 probe runs with `true`). **Focus the sheet, not a button in it**: after a
+  tap, a script focus on a button draws the browser's focus ring (the Now Playing chevron got a blue ring); the sheet
+  root has `tabIndex={-1}` and `focus:outline-none`. Tailwind's `outline-none` is a transparent 2px outline, so a
+  check for "no ring" reads the colour, not only `outline-style`. **An overlay portalled to `<body>` and opened from inside an
+  `aria-modal` sheet must be a modal itself**, or VoiceOver ignores it and Tab never reaches it: the user menu over
+  Now Playing was unusable that way until it got `role="dialog"`, `aria-modal`, a label and `useDialogFocus` (review
+  of #354). The probe opens it on Now Playing and checks focus and Tab. `useKeyboardShortcuts` lets Space and the arrows reach a focused control inside
+  a `[role="dialog"]`.
 
 ---
 

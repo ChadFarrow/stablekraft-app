@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import dynamic from 'next/dynamic';
 import { useNostr } from '@/contexts/NostrContext';
 import { useBitcoinConnect } from '@/components/Lightning/BitcoinConnectProvider';
@@ -144,6 +145,34 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
     refreshBackupStatus();
   }, [showDropdown, refreshBackupStatus]);
 
+  // Escape closes the dropdown and puts focus back on the trigger (HIG modality).
+  // Capture phase plus stopPropagation: the global shortcuts
+  // (hooks/useKeyboardShortcuts.ts) would otherwise also close Now Playing when
+  // the menu is open on top of it.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!showDropdown) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setShowDropdown(false);
+      triggerRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [showDropdown]);
+
+  // The dropdown is portalled to <body>, so on Now Playing (an aria-modal dialog)
+  // it sat outside the modal: VoiceOver ignored it and Tab never reached it. It
+  // is a labelled modal of its own: later in the DOM than the sheet, so assistive
+  // tech treats it as the top one. Focus moves in, Tab stays in, and focus goes
+  // back to the trigger when it closes. Escape is handled above.
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const dropdownKeys = useDialogFocus(showDropdown, dropdownRef, {
+    onClose: () => setShowDropdown(false),
+  });
+
   const handleBackupAction = async () => {
     if (backupStatus === 'unknown') {
       // Couldn't reach relays last time — retry the check rather than acting
@@ -225,9 +254,13 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
 
           {/* Menu Trigger Button */}
           <button
+            ref={triggerRef}
             onClick={() => setShowDropdown(!showDropdown)}
             className={`p-2 rounded-lg transition-colors ${getIconColor()} hover:bg-gray-700/50`}
             title="User Menu"
+            aria-haspopup="dialog"
+            aria-expanded={showDropdown}
+            aria-controls="sk-user-menu"
           >
             <Menu className="w-6 h-6" />
           </button>
@@ -265,7 +298,14 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
                 AppLayout is at `top: calc(1rem + var(--sk-safe-top))` — under
                 the native app's status bar inset the two used to drift apart. */}
             <div
-              className="w-72 sm:w-72 max-w-[calc(100vw-2rem)] bg-gray-900 border-2 border-gray-700 rounded-lg shadow-lg z-[61] overflow-y-auto overscroll-contain"
+              id="sk-user-menu"
+              ref={dropdownRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Menu"
+              tabIndex={-1}
+              onKeyDown={dropdownKeys.onKeyDown}
+              className="w-72 sm:w-72 max-w-[calc(100vw-2rem)] bg-gray-900 border-2 border-gray-700 rounded-lg shadow-lg z-[61] overflow-y-auto overscroll-contain focus:outline-none"
               style={{
                 position: 'fixed',
                 top: 'calc(var(--sk-safe-top) + 80px)',

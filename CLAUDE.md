@@ -54,7 +54,8 @@ npm run e2e:autoboost            # track-end AutoBoost with a stub wallet: 2 of 
                                  # and warns; all paid and none paid unchanged; an unconfirmed row says "could not be
                                  # confirmed"; a manual boost whose keysend answers after the 15 s row timer starts no
                                  # LNURL fallback; a wallet that unlocks after that timer gets no keysend and no
-                                 # invoice, and no retry starts after it — LOCAL database, Lightning requests
+                                 # invoice, and no retry starts after it; a paid manual boost leaves the sheet open
+                                 # on its result (Done, no Send) — LOCAL database, Lightning requests
                                  # answered in the browser, no payment leaves
 npm run e2e:downloads-boost      # a song played from /downloads: Now Playing's Boost sheet names the artist and the
                                  # splits, as on the album page, for an album and for a single saved track; no

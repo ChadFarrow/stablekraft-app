@@ -109,6 +109,7 @@ export default function ControlsBar({
                 <button
                   key={filter.value}
                   onClick={() => onFilterChange(filter.value)}
+                  aria-pressed={activeFilter === filter.value}
                   disabled={isFilterLoading}
                   className={`px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-all touch-manipulation flex-shrink-0 ${
                     activeFilter === filter.value
@@ -176,7 +177,9 @@ export default function ControlsBar({
               <div className="flex items-center bg-gray-800 rounded-lg p-1 border border-gray-600">
                 <button
                   onClick={() => onViewChange('grid')}
-                  className={`p-1 rounded transition-all touch-manipulation ${
+                  aria-pressed={viewType === 'grid'}
+                  aria-label="Grid view"
+                  className={`sk-hit-y relative p-1 rounded transition-all touch-manipulation ${
                     viewType === 'grid' 
                       ? 'bg-stablekraft-teal text-white shadow-sm' 
                       : 'text-gray-300 hover:text-white active:bg-gray-700'
@@ -187,7 +190,9 @@ export default function ControlsBar({
                 </button>
                 <button
                   onClick={() => onViewChange('list')}
-                  className={`p-1 rounded transition-all touch-manipulation ${
+                  aria-pressed={viewType === 'list'}
+                  aria-label="List view"
+                  className={`sk-hit-y relative p-1 rounded transition-all touch-manipulation ${
                     viewType === 'list' 
                       ? 'bg-stablekraft-teal text-white shadow-sm' 
                       : 'text-gray-300 hover:text-white active:bg-gray-700'
@@ -214,6 +219,7 @@ export default function ControlsBar({
                   <button
                     key={filter.value}
                     onClick={() => onFilterChange(filter.value)}
+                    aria-pressed={activeFilter === filter.value}
                     disabled={isFilterLoading}
                     className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-all touch-manipulation ${
                       activeFilter === filter.value
@@ -279,7 +285,9 @@ export default function ControlsBar({
           <div className="flex items-center bg-gray-800 rounded-lg p-1 border border-gray-600">
             <button
               onClick={() => onViewChange('grid')}
-              className={`p-1.5 rounded transition-all touch-manipulation ${
+              aria-pressed={viewType === 'grid'}
+              aria-label="Grid view"
+              className={`sk-hit-y relative p-1.5 rounded transition-all touch-manipulation ${
                 viewType === 'grid' 
                   ? 'bg-stablekraft-teal text-white shadow-sm' 
                   : 'text-gray-300 hover:text-white active:bg-gray-700'
@@ -290,7 +298,9 @@ export default function ControlsBar({
             </button>
             <button
               onClick={() => onViewChange('list')}
-              className={`p-1.5 rounded transition-all touch-manipulation ${
+              aria-pressed={viewType === 'list'}
+              aria-label="List view"
+              className={`sk-hit-y relative p-1.5 rounded transition-all touch-manipulation ${
                 viewType === 'list' 
                   ? 'bg-stablekraft-teal text-white shadow-sm' 
                   : 'text-gray-300 hover:text-white active:bg-gray-700'

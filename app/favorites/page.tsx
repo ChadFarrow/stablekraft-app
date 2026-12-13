@@ -1030,8 +1030,10 @@ function FavoritesPageContent() {
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-2 sm:gap-4 border-b border-gray-700 overflow-x-auto scrollbar-hide -mx-4 px-4">
+        <div role="tablist" aria-label="Favorites" className="flex gap-2 sm:gap-4 border-b border-gray-700 overflow-x-auto scrollbar-hide -mx-4 px-4">
           <button
+            role="tab"
+            aria-selected={activeTab === 'albums'}
             onClick={() => handleTabChange('albums')}
             className={`px-3 sm:px-4 py-2 font-medium transition-colors flex items-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'albums'
@@ -1047,6 +1049,8 @@ function FavoritesPageContent() {
               hold none at all, and an empty tab is just noise on a music app. */}
           {favoritePodcasts.length > 0 && (
             <button
+              role="tab"
+              aria-selected={activeTab === 'podcasts'}
               onClick={() => handleTabChange('podcasts')}
               className={`px-3 sm:px-4 py-2 font-medium transition-colors flex items-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${
                 activeTab === 'podcasts'
@@ -1060,6 +1064,8 @@ function FavoritesPageContent() {
             </button>
           )}
           <button
+            role="tab"
+            aria-selected={activeTab === 'publishers'}
             onClick={() => handleTabChange('publishers')}
             className={`px-3 sm:px-4 py-2 font-medium transition-colors flex items-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'publishers'
@@ -1072,6 +1078,8 @@ function FavoritesPageContent() {
             <span className="text-xs sm:text-sm text-gray-500">({favoritePublishers.length})</span>
           </button>
           <button
+            role="tab"
+            aria-selected={activeTab === 'tracks'}
             onClick={() => handleTabChange('tracks')}
             className={`px-3 sm:px-4 py-2 font-medium transition-colors flex items-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'tracks'
@@ -1084,6 +1092,8 @@ function FavoritesPageContent() {
             <span className="text-xs sm:text-sm text-gray-500">({favoriteTracks.length})</span>
           </button>
           <button
+            role="tab"
+            aria-selected={activeTab === 'playlists'}
             onClick={() => handleTabChange('playlists')}
             className={`px-3 sm:px-4 py-2 font-medium transition-colors flex items-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'playlists'
@@ -1096,6 +1106,8 @@ function FavoritesPageContent() {
             <span className="text-xs sm:text-sm text-gray-500">({favoritePlaylists.length})</span>
           </button>
           <button
+            role="tab"
+            aria-selected={activeTab === 'community'}
             onClick={() => handleTabChange('community')}
             className={`px-3 sm:px-4 py-2 font-medium transition-colors flex items-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'community'

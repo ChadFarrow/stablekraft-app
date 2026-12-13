@@ -786,6 +786,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
             <div className="absolute inset-0 flex items-center justify-center">
               <button
                 onClick={globalIsPlaying && currentPlayingAlbum?.title === album?.title ? togglePlay : playAlbum}
+                aria-label={globalIsPlaying && currentPlayingAlbum?.title === album?.title ? 'Pause' : `Play ${album?.title ?? 'album'}`}
                 className="bg-white/95 hover:bg-white active:bg-white text-black rounded-full p-4 transform hover:scale-110 active:scale-95 transition-all duration-200 shadow-2xl border-2 border-white/30 z-10 touch-manipulation"
                 style={{ minWidth: '64px', minHeight: '64px' }}
               >
@@ -896,7 +897,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                       type="button"
                       onClick={() => setDescriptionExpanded(!descriptionExpanded)}
                       aria-expanded={descriptionExpanded}
-                      className="flex items-center justify-center gap-1.5 mx-auto text-sm text-gray-300 hover:text-white transition-colors"
+                      className="sk-hit-y relative flex items-center justify-center gap-1.5 mx-auto text-sm text-gray-300 hover:text-white transition-colors"
                     >
                       <span>{aboutLabel}</span>
                       <ChevronDown
@@ -1338,7 +1339,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                           actions above open to its left and it stays put when toggled. */}
                       <button
                         type="button"
-                        className="lg:hidden flex-shrink-0 -mr-1 flex items-center justify-center rounded-full active:bg-white/10 transition-colors"
+                        className="sk-hit-y relative lg:hidden flex-shrink-0 -mr-1 flex items-center justify-center rounded-full active:bg-white/10 transition-colors"
                         style={{ width: 32, height: 32, color: expandedTrackKey === trackKey ? '#fff' : undefined }}
                         aria-label={expandedTrackKey === trackKey ? 'Hide track actions' : 'Show track actions'}
                         aria-expanded={expandedTrackKey === trackKey}

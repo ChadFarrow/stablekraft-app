@@ -447,7 +447,7 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
                 decision itself now, from the track list when there is one and
                 from `downloadableTrackCount` when there is not. */}
             {!isPublisherCard && !isPlaylistCard && (album as any).feedId ? (
-              <div className="bg-black/80 rounded-full w-8 h-8 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/90 transition-colors">
+              <div className="bg-black/80 rounded-full w-8 h-8 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/90 transition-colors [&>button]:w-full [&>button]:h-full [&>button]:rounded-full">
                 <DownloadButton
                   downloadTarget={{
                     type: 'album',
@@ -459,7 +459,7 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
                 />
               </div>
             ) : null}
-            <div className="bg-black/80 rounded-full w-8 h-8 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/90 transition-colors">
+            <div className="bg-black/80 rounded-full w-8 h-8 flex items-center justify-center pointer-events-auto touch-manipulation hover:bg-black/90 transition-colors [&>button]:w-full [&>button]:h-full [&>button]:rounded-full">
               <FavoriteButton
                 feedId={(album as any).feedId}
                 size={18}
