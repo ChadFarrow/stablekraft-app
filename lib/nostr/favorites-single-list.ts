@@ -82,7 +82,7 @@
  * `i`/`k` in pairs sees an empty library rather than an error.
  */
 
-import type { Filter } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
 
 import {
   ITEM_KIND,
@@ -99,6 +99,7 @@ import {
   type FavoriteEntry,
 } from './pc20-identifiers';
 import { readReplaceableEvent } from './relay-read';
+import { resendPlan, type RelayCopy } from './replaceable-copy';
 
 /**
  * Self-assigned, and unclaimed in the NIPs registry as of 2026-08-13.
@@ -281,6 +282,14 @@ export interface SingleList extends ParsedSingleList {
    * reordering would never be published. See `frameForCompare`.
    */
   tags: string[][];
+  /**
+   * The old-copy rule (PC20-Nostr vector 35), decided and NOT done: the newest
+   * event exactly as read, and the relays this read found holding an older copy
+   * of it. Absent or empty `relays` means every relay that returned a copy is
+   * current. Reading never sends — `favorites-sync-client.ts` does, so a
+   * read-only probe of real relays stays read-only.
+   */
+  resend?: { event: Event; relays: string[] };
 }
 
 /** The medium a node sits under — the running value at its position. */
@@ -1505,10 +1514,18 @@ export function suppressOwnRemovals<
   };
 }
 
+/** The old-copy plan, sent with the very event the read chose. */
+function resendTo(copies: RelayCopy<Event>[], event: Event) {
+  const plan = resendPlan(copies);
+  // The newest of each relay's newest is the read's newest; if that ever
+  // disagreed, sending would be wrong, so send nothing.
+  return { event, relays: plan.event === event ? plan.relays : [] };
+}
+
 /** Read the user's kind:10333 event. Plain replaceable — no `d` tag. */
 export async function fetchSingleList(pubkey: string, relays: string[]): Promise<SingleList> {
   const filter: Filter = { kinds: [SINGLE_LIST_KIND], authors: [pubkey], limit: 1 };
-  const { event, trustworthy } = await readReplaceableEvent({ pubkey, relays, filter });
+  const { event, trustworthy, copies } = await readReplaceableEvent({ pubkey, relays, filter });
 
   if (!event) {
     return { ...EMPTY_PARSED, updatedAt: 0, exists: false, trustworthy, content: '', tags: [] };
@@ -1521,5 +1538,6 @@ export async function fetchSingleList(pubkey: string, relays: string[]): Promise
     // Verbatim, and never parsed. See `SingleList.content`.
     content: event.content,
     tags: event.tags,
+    resend: resendTo(copies, event),
   };
 }

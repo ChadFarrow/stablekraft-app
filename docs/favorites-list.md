@@ -62,6 +62,22 @@ Note: "This file used to state" names `CLAUDE.md`.
   publish paths sign with `nextCreatedAt(read, now)` = `max(now, read.created_at + 1)`; before, they signed with
   `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
   newer, may still answer OK, and the published record then claims a list that never landed.
+- **An older copy on a relay gets the newest event back, UNCHANGED** (spec vector 35, the old-copy rule,
+  `resendPlan` in `lib/nostr/replaceable-copy.ts`). `readReplaceableEvent` returns one row per relay that returned
+  a copy (`copies`: that relay's own newest), `fetchSingleList` decides the plan (`SingleList.resend`) and does
+  NOT send, and `readSingleList` in `favorites-sync-client.ts` sends: the very event read — same `id`, `sig`,
+  `created_at`, tags and `content`, no signer call — to each relay whose copy is older or a tie with a higher
+  `id`. Reading never sends, so `favorites.relay-probe.ts` and `e2e:favorites` stay read-only. Only a device with
+  a stored mode of public or private sends (`'off'` and "not answered yet" send nothing; the withdraw sets `'off'`
+  first), only to relays in the read set (which is the publish set, so `dev:isolated` reaches loopback only), each
+  (relay, event) once per page, fire and forget. A relay that returned no copy is not sent anything: the rule
+  covers an OLDER copy, not a missing one. Pins: `replaceable-copy.test.ts`, `relay-read.test.ts`, conformance
+  vector 35, `npm run e2e:signers` old-copy phase (two more local relays; it times out without the send).
+- **No URL in what this app writes** (spec 5b705e1b). A feed entry is two elements, the feed-first item spends
+  position 2 on the item, and when item-first writing is turned on (step 4) its hint is `""`. A hint another
+  writer put there is carried byte for byte. **Size warning, not a rule:** a private list of more than 40,960 bytes
+  of plaintext makes an event over 65,536 bytes, strfry's default limit, so such relays refuse it. The 60,000-byte
+  refusal (`PRIVATE_PLAINTEXT_MAX`) stays the only cap.
 - **Rule 5 compares the read PUT THROUGH THIS WRITER'S OWN FRAMING, never as it arrived, and that is a different
   question from the digest.** The digest asks "did WE publish exactly this before"; rule 5 asks "does the RELAY
   already hold it" — and only the second notices another app editing the event, while a device that has never

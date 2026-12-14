@@ -57,9 +57,9 @@ import {
   parseShowGuid,
   showId,
 } from './pc20-identifiers';
-import { newestCopy, nextCreatedAt as realNextCreatedAt } from './replaceable-copy';
+import { newestCopy, nextCreatedAt as realNextCreatedAt, resendPlan } from './replaceable-copy';
 
-// --- which copy, and when (vector 33) ---------------------------------------
+// --- which copy, and when (vectors 33 and 35) ---------------------------------------
 
 /** The real tie rule `readReplaceableEvent` applies to every copy it is sent. */
 export const newest = <T extends { id?: string; created_at: number }>(events: T[]): T | null =>
@@ -68,6 +68,14 @@ export const newest = <T extends { id?: string; created_at: number }>(events: T[
 /** The real `created_at` rule both publish paths in `favorites-sync-client.ts` use. */
 export const nextCreatedAt = (read: { created_at?: number } | null, now: number): number =>
   realNextCreatedAt(read?.created_at ?? null, now);
+
+/**
+ * The real old-copy rule (vector 35): what `favorites-sync-client.ts` sends back
+ * after a read, and to which relays. The event is the read object itself.
+ */
+export const resend = <T extends { id: string; created_at: number }>(
+  copies: { relay: string; event: T }[]
+): { event: T | null; relays: string[] } => resendPlan(copies ?? []);
 
 // --- the signer stand-in ----------------------------------------------------
 

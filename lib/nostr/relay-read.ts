@@ -4,7 +4,7 @@ import {
   noteUnreachableRelays,
   partitionByRecentHealth,
 } from './relay-health';
-import { isNewerCopy } from './replaceable-copy';
+import { isNewerCopy, type RelayCopy } from './replaceable-copy';
 
 /** `wss://relay.damus.io/` → `relay.damus.io`, for the diagnostic line. */
 function short(url: string): string {
@@ -64,6 +64,13 @@ export interface TrustedRead {
    * looks exactly like the user having deleted everything.
    */
   trustworthy: boolean;
+  /**
+   * One row per relay that returned a copy authored by `pubkey`: the newest copy
+   * THAT relay holds. A relay that answered with nothing, failed, or was held
+   * back for health is not here. The old-copy rule (PC20-Nostr vector 35) reads
+   * these to find a relay that is behind; nothing here sends anything.
+   */
+  copies: RelayCopy<Event>[];
 }
 
 /**
@@ -145,7 +152,7 @@ export async function readReplaceableEvent(opts: {
 }): Promise<TrustedRead> {
   const { pubkey, relays, filter } = opts;
   const timeoutMs = opts.timeoutMs ?? RELAY_QUERY_TIMEOUT_MS;
-  const empty: TrustedRead = { event: null, trustworthy: false };
+  const empty: TrustedRead = { event: null, trustworthy: false, copies: [] };
   if (!pubkey || relays.length === 0) return empty;
 
   // Relays that failed us in the last few minutes, held back so they cannot
@@ -159,6 +166,7 @@ export async function readReplaceableEvent(opts: {
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   let best: Event | null = null;
+  const perRelay = new Map<string, Event>(); // the newest authored copy each relay returned
   let reached = 0; // relays that accepted a connection
   let answered = 0; // ...of those, the ones that sent a REAL eose in time
   const failed: string[] = []; // never connected, or connected and stayed silent
@@ -235,6 +243,8 @@ export async function readReplaceableEvent(opts: {
               eoseTimeout: eoseWait + 1_000,
               onevent(e: Event) {
                 best = preferAuthoredEvent(best, e, pubkey);
+                const mine = preferAuthoredEvent(perRelay.get(url) ?? null, e, pubkey);
+                if (mine) perRelay.set(url, mine);
               },
               oneose() {
                 answered += 1;
@@ -264,14 +274,15 @@ export async function readReplaceableEvent(opts: {
     }
 
     const event = best as Event | null;
+    const copies = [...perRelay].map(([relay, copy]) => ({ relay, event: copy }));
     if (!event) {
       // Trustworthy only if every relay we actually reached said "I have
       // nothing", and there was at least one. A bare timeout, a hung relay, or
       // no connectivity at all is not evidence of anything.
-      return { event: null, trustworthy: reached > 0 && answered === reached };
+      return { event: null, trustworthy: reached > 0 && answered === reached, copies };
     }
     // An event in hand is its own proof the query worked.
-    return { event, trustworthy: true };
+    return { event, trustworthy: true, copies };
   } catch {
     return empty;
   } finally {

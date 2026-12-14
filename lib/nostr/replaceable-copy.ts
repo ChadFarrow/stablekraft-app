@@ -51,3 +51,34 @@ export function newestCopy<T extends Copy>(events: Array<T | null | undefined>):
 export function nextCreatedAt(readCreatedAt: number | null | undefined, now: number): number {
   return typeof readCreatedAt === 'number' ? Math.max(now, readCreatedAt + 1) : now;
 }
+
+/** One relay's answer to a read: the newest copy THAT relay returned. */
+export interface RelayCopy<T extends Copy> {
+  relay: string;
+  event: T;
+}
+
+/**
+ * Which relays to send the list back to, and what to send them. PC20-Nostr
+ * `pc20-favorites.md`, "Which copy is the list" (the old-copy rule); vector 35.
+ *
+ * `copies` is one row per relay the read reached that returned a copy. The
+ * event to send is the newest of them EXACTLY AS READ — the same object, so the
+ * same `id`, `created_at`, `sig`, tags and `content`: nothing is signed again,
+ * and no signer is asked. It goes to every relay whose copy is not that event,
+ * which is the same test as `newestCopy`: an older `created_at`, or the same
+ * one with a higher `id`. A relay replaces a copy only with a newer one, so the
+ * send cannot lose an entry.
+ *
+ * A relay that answered with no copy, or did not answer, is not a row, and this
+ * says nothing about it: the rule covers an OLDER copy, not a missing one.
+ */
+export function resendPlan<T extends Copy>(
+  copies: Array<RelayCopy<T> | null | undefined>
+): { event: T | null; relays: string[] } {
+  const rows = (copies ?? []).filter((c): c is RelayCopy<T> => !!c && !!c.event);
+  const event = newestCopy(rows.map((c) => c.event));
+  if (!event) return { event: null, relays: [] };
+  const relays = rows.filter((c) => c.event.id !== event.id).map((c) => c.relay);
+  return { event, relays: [...new Set(relays)] };
+}

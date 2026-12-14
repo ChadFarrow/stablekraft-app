@@ -46,7 +46,9 @@
  * E2E_ONLY=nip46 runs one signer; E2E_ONLY=item-first runs only the item-first
  * phase (PC20-Nostr #59: an item-first tag another app wrote is read with its
  * own feed, matched by the pair, and carried byte for byte with no feed-first
- * twin). On a failure the app, relay and nak logs are
+ * twin), then the old-copy phase (vector 35: two more local relays, one
+ * behind and one on a tie, get the newest event back unchanged; ports
+ * E2E_RELAY_PORT+2..+5). On a failure the app, relay and nak logs are
  * kept in $TMPDIR/sk-e2e-signers-logs and the path is printed.
  */
 
@@ -75,6 +77,15 @@ const TLS_PORT = RELAY_PORT + 1;
 const APP = `http://localhost:${APP_PORT}`;
 const RELAY_WS = `ws://127.0.0.1:${RELAY_PORT}`;
 const RELAY_WSS = `wss://127.0.0.1:${TLS_PORT}`;
+// Two more relays the app reads and publishes to, each behind its own TLS
+// front, so the old-copy phase (PC20-Nostr vector 35) can leave one BEHIND and
+// one on a TIE and watch the app send them the newest event back.
+const STALE_PORT = RELAY_PORT + 2;
+const TIE_PORT = RELAY_PORT + 4;
+const STALE_WS = `ws://127.0.0.1:${STALE_PORT}`;
+const TIE_WS = `ws://127.0.0.1:${TIE_PORT}`;
+const STALE_WSS = `wss://127.0.0.1:${STALE_PORT + 1}`;
+const TIE_WSS = `wss://127.0.0.1:${TIE_PORT + 1}`;
 const DB_NAME = 'sk_e2e_signers';
 const DIST_DIR = '.next-e2e-signers';
 const TOOLS = process.env.E2E_TOOLS_DIR || path.join(os.homedir(), '.cache', 'stablekraft-e2e');
@@ -456,9 +467,9 @@ async function seedCatalog(prisma: PrismaClient, albums: Album[]) {
 // Relay: the repo's local relay, plus a TLS front for the NIP-46 client
 // ---------------------------------------------------------------------------
 
-function startTlsProxy(): Promise<void> {
-  const key = path.join(RUN, 'relay.key');
-  const cert = path.join(RUN, 'relay.crt');
+function startTlsProxy(upstreamPort = RELAY_PORT, listenPort = TLS_PORT): Promise<void> {
+  const key = path.join(RUN, `relay-${listenPort}.key`);
+  const cert = path.join(RUN, `relay-${listenPort}.crt`);
   const made = run('openssl', [
     'req',
     '-x509',
@@ -477,7 +488,7 @@ function startTlsProxy(): Promise<void> {
   if (!made.ok) fatal(`openssl could not make a certificate: ${made.out}`);
   const sockets = new Set<net.Socket>();
   const server = tls.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (client) => {
-    const upstream = net.connect(RELAY_PORT, '127.0.0.1');
+    const upstream = net.connect(upstreamPort, '127.0.0.1');
     sockets.add(client);
     sockets.add(upstream);
     client.pipe(upstream).pipe(client);
@@ -500,13 +511,13 @@ function startTlsProxy(): Promise<void> {
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(TLS_PORT, '127.0.0.1', () => resolve());
+    server.listen(listenPort, '127.0.0.1', () => resolve());
   });
 }
 
-function relayRequest(filter: Record<string, unknown>): Promise<Event[]> {
+function relayRequest(filter: Record<string, unknown>, url = RELAY_WS): Promise<Event[]> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(RELAY_WS);
+    const ws = new WebSocket(url);
     const events: Event[] = [];
     const t = setTimeout(() => {
       ws.close();
@@ -529,9 +540,9 @@ function relayRequest(filter: Record<string, unknown>): Promise<Event[]> {
   });
 }
 
-function relayPublish(event: Event): Promise<void> {
+function relayPublish(event: Event, url = RELAY_WS): Promise<void> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(RELAY_WS);
+    const ws = new WebSocket(url);
     const t = setTimeout(() => {
       ws.close();
       reject(new Error('no OK from the local relay within 5s'));
@@ -1349,7 +1360,81 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
   await sleep(15000);
   const after = await readList(ctx);
   check(after?.event.id === before, `the list is the same event after a reload and 15s (${after?.event.id.slice(0, 12)}…)`);
-  await p.close();
+  return p;
+}
+
+/**
+ * The old-copy rule (PC20-Nostr vector 35). One relay holds an OLDER copy of the
+ * list, one a copy with the same `created_at` and a HIGHER `id`, and the main
+ * relay the newest. A page load reads all three, and must send the newest event
+ * to the two that are behind EXACTLY AS READ: the same `id`, `sig`,
+ * `created_at`, tags and `content`, with no signer call and no new publish.
+ */
+async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
+  const [A] = ctx.albums;
+  section('Old copy (PC20-Nostr vector 35): two relays are behind and get the newest event back, unchanged');
+  const current = (await readList(ctx)) ?? fatal('no list on the main relay');
+  const at = Math.max(Math.floor(Date.now() / 1000), current.event.created_at + 1);
+  // The same list, newer: the page reads it, finds nothing to change, and so
+  // publishes nothing — anything that lands on the other relays is the resend.
+  const newest = finalizeEvent(
+    { kind: SINGLE_LIST_KIND, created_at: at, content: current.event.content, tags: current.event.tags },
+    ctx.sk,
+  );
+  let tie: Event;
+  do {
+    tie = finalizeEvent(
+      {
+        kind: SINGLE_LIST_KIND,
+        created_at: at,
+        content: current.event.content,
+        tags: [...current.event.tags, ['i', `podcast:guid:${crypto.randomUUID()}`]],
+      },
+      ctx.sk,
+    );
+  } while (tie.id <= newest.id);
+  await relayPublish(newest, RELAY_WS);
+  await relayPublish(tie, TIE_WS);
+  const held = async (url: string) =>
+    (await relayRequest({ kinds: [SINGLE_LIST_KIND], authors: [ctx.pk] }, url))[0] ?? null;
+  const staleBefore = await held(STALE_WS);
+  check(!!staleBefore && staleBefore.created_at < newest.created_at, `the stale relay holds an older copy (${staleBefore?.created_at} < ${newest.created_at})`);
+  check((await held(TIE_WS))?.id === tie.id, `the tie relay holds the same created_at with a higher id (${tie.id.slice(0, 8)}… > ${newest.id.slice(0, 8)}…)`);
+  const signs = () => (tail(nakLog, 5000).match(/sign_event/g) ?? []).length;
+  const signsBefore = signs();
+
+  const loadedAt = (Date.now() - STARTED) / 1000;
+  await openAlbum(p, A);
+  await until(
+    async () => {
+      const [s, t] = await Promise.all([held(STALE_WS), held(TIE_WS)]);
+      return s?.id === newest.id && t?.id === newest.id ? true : null;
+    },
+    60000,
+    'both relays that were behind to hold the newest event',
+  );
+  for (const [name, url] of [['stale', STALE_WS], ['tie', TIE_WS]] as const) {
+    const e = (await held(url))!;
+    check(
+      e.id === newest.id && e.sig === newest.sig && e.created_at === newest.created_at &&
+        JSON.stringify(e.tags) === JSON.stringify(newest.tags) && e.content === newest.content,
+      `the ${name} relay now holds the newest event byte for byte (same id, sig, created_at, tags, content)`,
+    );
+  }
+  await sleep(5000);
+  const main = await readList(ctx);
+  check(main?.event.id === newest.id, `no new publish: the main relay still holds ${newest.id.slice(0, 8)}… (${main?.event.id.slice(0, 8)}…)`);
+  check(signs() === signsBefore, `the signer was not asked: nak sign_event count ${signsBefore} -> ${signs()}`);
+  const sent = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= loadedAt);
+  check(sent.length >= 1, `the page logged the resend (${sent.length} line(s))`);
+
+  section('Old copy: every relay current, so a reload sends nothing');
+  const reloadAt = (Date.now() - STARTED) / 1000;
+  await openAlbum(p, A);
+  await sleep(10000);
+  const again = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= reloadAt);
+  check(again.length === 0, `no resend once every relay holds the newest event (${again.length} line(s))`);
+  check((await readList(ctx))?.event.id === newest.id, 'and still no new publish');
 }
 
 // ---------------------------------------------------------------------------
@@ -1360,7 +1445,8 @@ async function main() {
   if (!fs.existsSync(path.join(ROOT, 'scripts', 'e2e-signers.ts'))) fatal('run this from the repo root: npm run e2e:signers');
   if (!fs.existsSync(path.join(ROOT, 'node_modules', '.bin', 'next'))) fatal('node_modules is missing — run `npm ci` first');
   if (!CHROME || !fs.existsSync(CHROME)) fatal(`no Chrome found${CHROME ? ` at ${CHROME}` : ''} (set CHROME_PATH)`);
-  for (const port of [APP_PORT, RELAY_PORT, TLS_PORT]) if (!(await portFree(port))) fatal(`port ${port} is in use`);
+  for (const port of [APP_PORT, RELAY_PORT, TLS_PORT, STALE_PORT, STALE_PORT + 1, TIE_PORT, TIE_PORT + 1])
+    if (!(await portFree(port))) fatal(`port ${port} is in use`);
 
   const tsconfig = fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf8');
   cleanups.push({
@@ -1400,6 +1486,15 @@ async function main() {
   await until(() => relayRequest({ kinds: [0], limit: 1 }).then(() => true), 15000, 'the local relay');
   await startTlsProxy();
   ok(`local relay ${RELAY_WS}, and ${RELAY_WSS} in front of it`);
+  for (const [name, port, url] of [['stale', STALE_PORT, STALE_WS], ['tie', TIE_PORT, TIE_WS]] as const) {
+    start(`local relay (${name})`, 'node', [path.join(ROOT, 'scripts', 'local-relay.mjs')], {
+      env: { PORT: String(port) },
+      log: path.join(RUN, `relay-${name}.log`),
+    });
+    await until(() => relayRequest({ kinds: [0], limit: 1 }, url).then(() => true), 15000, `the ${name} relay`);
+    await startTlsProxy(port, port + 1);
+  }
+  ok(`two more local relays for the old-copy phase: ${STALE_WSS}, ${TIE_WSS}`);
 
   const ctx: Ctx = {
     taps: { total: 0, lost: [] },
@@ -1422,7 +1517,7 @@ async function main() {
     env: {
       DATABASE_URL: dbUrl,
       NEXT_DIST_DIR: DIST_DIR,
-      NEXT_PUBLIC_NOSTR_RELAYS: RELAY_WSS,
+      NEXT_PUBLIC_NOSTR_RELAYS: [RELAY_WSS, STALE_WSS, TIE_WSS].join(','),
       NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: pk,
       SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
       ADMIN_SECRET: crypto.randomBytes(24).toString('hex'),
@@ -1438,7 +1533,7 @@ async function main() {
     fn: () => void (failures && console.log(`\n--- app log (last lines) ---\n${tail(appLog)}`)),
   });
   await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
-  ok(`app on ${APP} (next dev, DATABASE_URL on loopback, relays ${RELAY_WSS} only)`);
+  ok(`app on ${APP} (next dev, DATABASE_URL on loopback, relays ${RELAY_WSS}, ${STALE_WSS}, ${TIE_WSS} only)`);
 
   const browser = await Browser.launch();
   const { prompts } = await setUpNos2x(browser, nos2xDir, nip19.nsecEncode(sk));
@@ -1497,7 +1592,9 @@ async function main() {
 
   // ---------------------------------------------------------------- item-first
   if (!ONLY || ONLY === 'item-first') {
-    await itemFirstPhase(ctx, browser, await startBunker());
+    const p = await itemFirstPhase(ctx, browser, await startBunker());
+    await resendPhase(ctx, p, nakLog);
+    await p.close();
   }
 
   section('Isolation');

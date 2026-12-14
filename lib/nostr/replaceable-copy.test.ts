@@ -1,14 +1,15 @@
 /**
  * npx tsx --test lib/nostr/replaceable-copy.test.ts
  *
- * The two rules of PC20-Nostr spec vector 33: which copy of a replaceable
- * event IS the list, and the `created_at` to sign the next one with.
+ * The rules of PC20-Nostr spec vectors 33 and 35: which copy of a replaceable
+ * event IS the list, the `created_at` to sign the next one with, and which
+ * relays get the newest copy back, unchanged.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isNewerCopy, newestCopy, nextCreatedAt } from './replaceable-copy';
+import { isNewerCopy, newestCopy, nextCreatedAt, resendPlan } from './replaceable-copy';
 import { preferAuthoredEvent } from './relay-read';
 
 const ID = (c: string) => c.repeat(64);
@@ -40,4 +41,48 @@ test('the next created_at is later than the copy read, always', () => {
   assert.equal(nextCreatedAt(500, 500), 501, 'an equal clock signed a tie with the read');
   assert.equal(nextCreatedAt(500, 9000), 9000, 'a correct clock was not used');
   assert.equal(nextCreatedAt(null, 9000), 9000, 'with nothing read, now is the time');
+});
+
+test('an older copy on a relay gets the newest event back, unchanged (vector 35)', () => {
+  const oldest = { id: ID('0'), created_at: 100, sig: 'a'.repeat(128), tags: [['i', 'x']], content: '' };
+  const tieHigh = { id: ID('d'), created_at: 200, sig: 'b'.repeat(128), tags: [['i', 'y']], content: '' };
+  const best = { id: ID('c'), created_at: 200, sig: 'c'.repeat(128), tags: [['i', 'x'], ['i', 'y']], content: 'opaque' };
+  const bytes = JSON.stringify(best);
+
+  const out = resendPlan([
+    { relay: 'wss://stale.example', event: oldest },
+    { relay: 'wss://current.example', event: best },
+    { relay: 'wss://tie.example', event: tieHigh },
+  ]);
+  assert.equal(out.event, best, 'the event sent back is not the one read');
+  assert.equal(JSON.stringify(best), bytes, 'the read event was changed');
+  assert.deepEqual([...out.relays].sort(), ['wss://stale.example', 'wss://tie.example']);
+
+  const reversed = resendPlan([
+    { relay: 'wss://tie.example', event: tieHigh },
+    { relay: 'wss://current.example', event: best },
+    { relay: 'wss://stale.example', event: oldest },
+  ]);
+  assert.equal(reversed.event, best, 'the first copy to arrive was sent');
+  assert.deepEqual([...reversed.relays].sort(), ['wss://stale.example', 'wss://tie.example']);
+
+  // Every relay current, or no copy at all: nothing is sent.
+  assert.deepEqual(
+    resendPlan([
+      { relay: 'wss://one.example', event: best },
+      { relay: 'wss://two.example', event: { ...best } },
+    ]).relays,
+    []
+  );
+  assert.deepEqual(resendPlan([]), { event: null, relays: [] });
+
+  // A relay listed twice is sent once.
+  assert.deepEqual(
+    resendPlan([
+      { relay: 'wss://stale.example', event: oldest },
+      { relay: 'wss://stale.example', event: oldest },
+      { relay: 'wss://current.example', event: best },
+    ]).relays,
+    ['wss://stale.example']
+  );
 });
