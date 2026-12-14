@@ -4,6 +4,7 @@ import {
   noteUnreachableRelays,
   partitionByRecentHealth,
 } from './relay-health';
+import { isNewerCopy } from './replaceable-copy';
 
 /** `wss://relay.damus.io/` → `relay.damus.io`, for the diagnostic line. */
 function short(url: string): string {
@@ -80,7 +81,8 @@ export interface TrustedRead {
  *      could be changed by a custom verifier or a version bump.
  *   2. Otherwise the highest `created_at` wins — a relay that is merely behind,
  *      serving a real but stale version, looks exactly as reachable as one that
- *      is current.
+ *      is current. ON A TIE THE LOWEST `id` WINS (NIP-01, spec vector 33), so
+ *      the answer does not depend on which relay happened to answer first.
  *
  * Rule 1 must be applied at INTAKE rather than to the winner. A foreign event
  * with a high `created_at` would otherwise take the `best` slot and displace
@@ -94,8 +96,7 @@ export function preferAuthoredEvent(
   pubkey: string
 ): Event | null {
   if (candidate.pubkey !== pubkey) return best;
-  if (!best || candidate.created_at > best.created_at) return candidate;
-  return best;
+  return isNewerCopy(candidate, best) ? candidate : best;
 }
 
 /**

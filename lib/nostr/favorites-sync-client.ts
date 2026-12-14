@@ -57,6 +57,7 @@ import {
   type PrivacyBaseline,
 } from './favorites-privacy';
 import { nip44Encrypt } from './nip44';
+import { nextCreatedAt } from './replaceable-copy';
 
 /**
  * What the last cross-app sync attempt did, for the UI.
@@ -807,7 +808,12 @@ async function publishSingleList(
     const content = await buildContent(pubkey, plan.privateTags, privateHalf, timer);
     if (content === null) return false;
 
-    const template = templateFromTags(plan.tags, Math.floor(Date.now() / 1000), content);
+    // LATER THAN THE COPY WE READ, ALWAYS (spec vector 33). A device whose clock
+    // runs behind would otherwise sign an event older than the one on the
+    // relay; the relay keeps the newer, may still answer OK, and the published
+    // record below would then claim a list that never landed.
+    const createdAt = nextCreatedAt(read.exists ? read.updatedAt : null, Math.floor(Date.now() / 1000));
+    const template = templateFromTags(plan.tags, createdAt, content);
     const signed = timer
       ? await timer.time('sign', signSharedEvent(template))
       : await signSharedEvent(template);
@@ -1109,7 +1115,9 @@ export async function withdrawFromSharedFavorites(opts: {
   }
 
   try {
-    const template = templateFromTags(plan.tags, Math.floor(Date.now() / 1000), content);
+    // Later than the copy we read — the same rule as the publish above.
+    const createdAt = nextCreatedAt(read.updatedAt, Math.floor(Date.now() / 1000));
+    const template = templateFromTags(plan.tags, createdAt, content);
     const signed = await signSharedEvent(template);
     if (!(await publishToRelays(signed, relayUrls))) {
       setSyncHealth('write', true);

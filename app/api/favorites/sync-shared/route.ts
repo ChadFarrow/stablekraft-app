@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SHOW_PREFIX, ITEM_PREFIX } from '@/lib/nostr/pc20-identifiers';
 import { requireUser } from '@/lib/auth/require-user';
+import { matchSharedTracks } from '@/lib/favorites/shared-track-match';
 
 /**
  * Inbound half of the cross-app favorites sync. Spec:
@@ -141,7 +142,9 @@ export async function POST(request: NextRequest) {
       wantedItemGuids.length
         ? prisma.track.findMany({
             where: { guid: { in: wantedItemGuids } },
-            select: { id: true, guid: true },
+            // The feed's guid too: an entry that names its feed matches only a
+            // track of THAT feed — see `matchSharedTracks`.
+            select: { id: true, guid: true, Feed: { select: { guid: true } } },
           })
         : Promise.resolve([]),
     ]);
@@ -156,12 +159,17 @@ export async function POST(request: NextRequest) {
     const localMediumByGuid = new Map(
       matchedFeeds.filter((f) => f.medium).map((f) => [f.guid as string, f.medium as string])
     );
-    const trackIdByGuid = new Map(matchedTracks.map((t) => [t.guid as string, t.id]));
+    // BY THE PAIR, never by the item guid alone, for every entry that names its
+    // feed — feed-first or item-first. An item guid is unique only inside its
+    // feed, so a guid-only match can favorite a track of a different album.
+    const { trackIdByGuid, unresolvedItemGuids } = matchSharedTracks(
+      tracks,
+      matchedTracks.map((t) => ({ id: t.id, guid: t.guid, feedGuid: t.Feed?.guid ?? null }))
+    );
 
     // Feed guids we've never seen. Returned so the client can hand them to the
     // existing PI import path rather than silently losing the favorite.
     const unresolvedFeedGuids = wantedFeedGuids.filter((g) => !feedIdByGuid.has(g));
-    const unresolvedItemGuids = wantedItemGuids.filter((g) => !trackIdByGuid.has(g));
 
     // --- what this user already has ----------------------------------------
     const [existingAlbums, existingTracks] = await Promise.all([
@@ -353,7 +361,7 @@ export async function POST(request: NextRequest) {
     // uses this to decide whether to push — on first run it is the user's whole
     // library, which is exactly what needs to go up.
     const localOnly =
-      matchedFeeds.length + matchedTracks.length <
+      matchedFeeds.length + trackIdByGuid.size <
       existingAlbums.filter((f) => !UNSYNCED_FAVORITE_TYPES.has(f.type || 'album')).length +
         existingTracks.length;
 

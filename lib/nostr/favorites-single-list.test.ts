@@ -1719,3 +1719,140 @@ test('a run holding a tag we cannot classify is emitted in wire order', () => {
   // Proof it is a real choice: banding that run WOULD move the feed entry up.
   assert.notDeepEqual(out[0], ['i', showId(MUSIC_A)]);
 });
+
+// --- the item-first form (PC20-Nostr #59) -----------------------------------
+//
+// `['i', 'podcast:item:guid:<item>', <URL hint or ''>, 'podcast:guid:<feed>']`.
+// READ here, never originated. Before this, the tag parsed as a loose node and
+// projected as an ORPHAN: the sync resolved it by the item guid alone, and the
+// next publish appended a feed-first copy of the same pair beside it.
+
+const itemFirst = (item: string, feed: string, hint = '') => ['i', itemId(item), hint, showId(feed)];
+
+test('an item-first tag is an item of the feed it names, never an orphan', () => {
+  const read = parseSingleList([
+    ['medium', 'music'],
+    itemFirst('t1', MUSIC_A),
+    itemFirst('t2', MUSIC_C, 'https://example.com/t2?x=1'),
+  ]);
+  assert.deepEqual(read.orphanItemGuids, [], 'an item-first tag was read as an orphan');
+  assert.deepEqual(
+    read.nodes.map((n) => (n.t === 'item' ? [n.item.feedGuid, n.item.itemGuid] : n.t)),
+    [
+      [MUSIC_A, 't1'],
+      [MUSIC_C, 't2'],
+    ]
+  );
+  // What the reconcile is handed: each track WITH its own feed, so the route
+  // matches the pair and never the item guid alone.
+  const { tracks } = partitionSingleList(read);
+  assert.deepEqual(tracks, [
+    { itemGuid: 't1', feedGuid: MUSIC_A, medium: 'music' },
+    { itemGuid: 't2', feedGuid: MUSIC_C, medium: 'music' },
+  ]);
+});
+
+test('an item-first tag neither opens nor closes a legacy run', () => {
+  const read = parseSingleList([
+    ['medium', 'music'],
+    ['i', showId(MUSIC_A)],
+    itemFirst('t9', MUSIC_C),
+    ['i', itemId('t1')],
+  ]);
+  const a = read.groups.find((g) => g.feedGuid === MUSIC_A);
+  assert.deepEqual(a?.itemGuids, ['t1'], 'the legacy item lost the feed entry above both');
+  const c = read.groups.find((g) => g.feedGuid === MUSIC_C);
+  assert.deepEqual(c?.itemGuids, ['t9']);
+  assert.equal(c?.favorited, false, 'an item-first item favorited its feed');
+});
+
+test('a held item-first pair is carried byte for byte and never gets a feed-first twin', () => {
+  const HINT = 'https://example.com/ep/t2';
+  const wire = [
+    ['alt', LIST_ALT],
+    ['medium', 'music'],
+    itemFirst('t1', MUSIC_A),
+    itemFirst('t2', MUSIC_A, HINT),
+    ['k', 'podcast:item:guid'],
+  ];
+  // This device holds both pairs (the reconcile added them) and one new track.
+  const local = [track('t1', MUSIC_A, 'music'), track('t2', MUSIC_A, 'music'), track('t3', MUSIC_A, 'music')];
+  const out = mergedTags(parseSingleList(wire), local);
+  assert.deepEqual(out.filter((t) => t[0] === 'i'), [
+    itemFirst('t1', MUSIC_A),
+    itemFirst('t2', MUSIC_A, HINT),
+    // A NEW item is still written feed-first: this app does not originate
+    // item-first (rollout step 4, after a separate yes).
+    ['i', showId(MUSIC_A), itemId('t3')],
+  ]);
+  // (naive) The old reader appended a feed-first copy of each held pair.
+  assert.equal(
+    out.filter((t) => t[0] === 'i' && t.includes(itemId('t1'))).length,
+    1,
+    'a held pair was written a second time'
+  );
+  // And it converges: our own output, read back with the same local state,
+  // is the same bytes — so rule 5 publishes nothing on the next load.
+  const again = mergedTags(parseSingleList(out), local);
+  assert.deepEqual(
+    frameForCompare(again, statedVisibility(again)),
+    frameForCompare(out, statedVisibility(out))
+  );
+});
+
+test('a list of only item-first items still declares podcast:item:guid', () => {
+  const tags = tagsFromNodes(parseSingleList([['medium', 'music'], itemFirst('https://x.test/ep/1', MUSIC_A)]).nodes);
+  assert.deepEqual(
+    tags.filter((t) => t[0] === 'k'),
+    [['k', 'podcast:item:guid']],
+    '`tag[2] ?? tag[1]` read the empty hint and dropped the kind'
+  );
+  // The comparison frame derives the same `k`, or rule 5 sees a change on
+  // every load of such a list.
+  assert.deepEqual(frameForCompare(tags), tags);
+});
+
+test('an item-first item bands with the items of its feed, after the albums', () => {
+  const wire = [
+    ['medium', 'music'],
+    itemFirst('t1', MUSIC_C),
+    ['i', showId(MUSIC_C), itemId('t2')],
+    ['i', showId(MUSIC_A)],
+    ['i', showId(MUSIC_A), itemId('t3')],
+    itemFirst('t4', MUSIC_A),
+  ];
+  const out = mergedTags(parseSingleList(wire), []).filter((t) => t[0] === 'i');
+  assert.deepEqual(out, [
+    ['i', showId(MUSIC_A)],
+    itemFirst('t1', MUSIC_C),
+    ['i', showId(MUSIC_C), itemId('t2')],
+    ['i', showId(MUSIC_A), itemId('t3')],
+    itemFirst('t4', MUSIC_A),
+  ]);
+});
+
+test('an item tag with a URL hint, or an unreadable position 3, is carried and is not an orphan', () => {
+  const HINT_ONLY = ['i', itemId('t1'), 'https://example.com/ep/t1'];
+  const BAD_FEED = ['i', itemId('t2'), '', 'podcast:guid:not-a-uuid'];
+  const wire = [['medium', 'music'], ['i', showId(MUSIC_A)], HINT_ONLY, BAD_FEED];
+  const read = parseSingleList(wire);
+  // Neither names a feed we can trust, so neither may be resolved by its item
+  // guid alone — the orphan path does exactly that.
+  assert.deepEqual(read.orphanItemGuids, []);
+  assert.deepEqual(read.groups.find((g) => g.feedGuid === MUSIC_A)?.itemGuids, []);
+  const out = mergedTags(read, []);
+  assert.ok(out.some((t) => JSON.stringify(t) === JSON.stringify(HINT_ONLY)));
+  assert.ok(out.some((t) => JSON.stringify(t) === JSON.stringify(BAD_FEED)));
+  // A genuine two-element orphan is still one.
+  assert.deepEqual(parseSingleList([['i', itemId('t5')]]).orphanItemGuids, ['t5']);
+});
+
+test('withdrawing an item-first item this device claimed removes it', () => {
+  const wire = [['medium', 'music'], ['i', showId(MUSIC_A)], itemFirst('t1', MUSIC_A)];
+  const merged = mergeSingleList(parseSingleList(wire), groupForSingleList([album(MUSIC_A, 'music')]), {
+    feeds: [MUSIC_A],
+    items: [itemClaim('t1', MUSIC_A)],
+  });
+  const out = tagsFromNodes(merged.nodes, merged.foreignTags, merged.foreignKinds);
+  assert.deepEqual(out.filter((t) => t[0] === 'i'), [['i', showId(MUSIC_A)]]);
+});

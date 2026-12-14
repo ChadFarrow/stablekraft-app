@@ -34,6 +34,34 @@ Note: "This file used to state" names `CLAUDE.md`.
   legacy form stays mandatory — every list published before the revision writes items that way, and dropping the
   path makes them unresolvable rather than unlabelled → `favorites-cross-app`,
   [`pc20-favorites-feed-guid-migration.md`](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites-feed-guid-migration.md).
+- **The ITEM-FIRST item is READ, carried byte for byte, and never written here yet** (PC20-Nostr #59, rollout step 2).
+  `['i','podcast:item:guid:<item>',<NIP-73 URL hint or ''>,'podcast:guid:<feed>']` is the same entry as the
+  feed-first item — the pair — so it parses to an `item` node (`itemFirstOf`), projects under the feed it names,
+  and the reconcile matches it by that pair. Before 2026-12-13 it parsed as a `loose` node and projected as an
+  ORPHAN: `/api/favorites/sync-shared` then favorited whatever local track had that item guid, under any feed,
+  and the next publish appended a feed-first twin of the same pair beside it (`e2e:signers` item-first phase
+  reproduced both on the old code). Four places read an `i` tag by position and each needed it: the parser,
+  `bandOf` (band 3), band 3's grouping key (`namedFeedOf`: position 3, not 1) and the `k` derivation in BOTH
+  `tagsFromNodes` and `frameForCompare` (`entryKind`) — `tag[2] ?? tag[1]` does not fall back on the empty hint,
+  so a list of only item-first items lost `k podcast:item:guid`, and rule 5 must derive the same `k` or it
+  republishes on every load. **Only a two-element legacy tag is an orphan**: an item identifier with anything
+  after it (a URL hint, an unreadable position 3) is carried and never resolved by its item guid alone. **This
+  app originates item-first only at rollout step 4, after Chad's separate yes** — until then a new item is
+  written feed-first. Pins: the item-first tests in `favorites-single-list.test.ts`, conformance vectors 6, 26,
+  27, 32, `npm run e2e:signers` (`E2E_ONLY=item-first`).
+- **An entry that names its feed is matched by the PAIR, never by the item guid alone.** `Track.guid` is unique
+  in this database, but an item guid is unique only inside its feed, so the one row a guid finds can belong to
+  another album. `matchSharedTracks` (`lib/favorites/shared-track-match.ts`) requires the row's `Feed.guid` to
+  match (letter case ignored; the item guid byte for byte), with no guid-only fallback: a pair we cannot match
+  is reported unresolved. This applies to feed-first entries too, so a track whose feed has a null `Feed.guid`
+  no longer resolves from the list. Only an entry that names no feed (a legacy orphan) still matches by item
+  guid alone.
+- **Which copy is the list, and the `created_at` of the next one** (spec vector 33,
+  `lib/nostr/replaceable-copy.ts`). The read takes the highest `created_at` and, on a tie, the LOWEST `id`
+  (`preferAuthoredEvent` → `isNewerCopy`); before 2026-12-13 a tie went to whichever relay answered first. Both
+  publish paths sign with `nextCreatedAt(read, now)` = `max(now, read.created_at + 1)`; before, they signed with
+  `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
+  newer, may still answer OK, and the published record then claims a list that never landed.
 - **Rule 5 compares the read PUT THROUGH THIS WRITER'S OWN FRAMING, never as it arrived, and that is a different
   question from the digest.** The digest asks "did WE publish exactly this before"; rule 5 asks "does the RELAY
   already hold it" — and only the second notices another app editing the event, while a device that has never

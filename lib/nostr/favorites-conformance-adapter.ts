@@ -3,7 +3,7 @@
  *
  *   npm run check:conformance
  *
- * `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's 24 vectors as
+ * `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's vectors as
  * code, driven through the contract in `conformance/adapter.d.ts`. This file
  * is the shim: it maps that contract onto the real `favorites-single-list.ts`
  * and `favorites-privacy.ts`, so a failure is this app's merge disagreeing
@@ -57,6 +57,17 @@ import {
   parseShowGuid,
   showId,
 } from './pc20-identifiers';
+import { newestCopy, nextCreatedAt as realNextCreatedAt } from './replaceable-copy';
+
+// --- which copy, and when (vector 33) ---------------------------------------
+
+/** The real tie rule `readReplaceableEvent` applies to every copy it is sent. */
+export const newest = <T extends { id?: string; created_at: number }>(events: T[]): T | null =>
+  newestCopy(events ?? []);
+
+/** The real `created_at` rule both publish paths in `favorites-sync-client.ts` use. */
+export const nextCreatedAt = (read: { created_at?: number } | null, now: number): number =>
+  realNextCreatedAt(read?.created_at ?? null, now);
 
 // --- the signer stand-in ----------------------------------------------------
 
@@ -176,7 +187,7 @@ export function parseTags(tags: string[][]) {
         id: item,
         kind: ITEM_KIND,
         medium: node.item.medium ?? null,
-        // Off position 1 of its OWN tag.
+        // Off its OWN tag, in either form — feed-first or item-first.
         feed: node.item.feedGuid,
         key: itemClaim(item, node.item.feedGuid),
         index: indexOf(node.item.tag),

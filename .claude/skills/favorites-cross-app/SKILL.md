@@ -15,7 +15,7 @@ npx tsx --test lib/nostr/relay-read.test.ts              # the read, against scr
 npx tsx --test lib/nostr/relay-health.test.ts            # the dead-relay memo and the three limits that bound it
 npx tsx lib/nostr/favorites.relay-probe.ts               # read-only smoke check against the REAL default relays (network; not in --test runs)
 npx tsx scripts/backup-favorites.ts dump > fav.json      # snapshot favorites before enabling SHARED_FAVORITES_APPLY_DELETES
-npm run check:conformance                                # the SPEC's 24 vectors against this merge (needs ../PC20-Nostr)
+npm run check:conformance                                # the SPEC's vectors against this merge (needs ../PC20-Nostr, or PC20_NOSTR_DIR)
 ```
 
 **`check:conformance` runs the document's own vectors, not ours.** `PC20-Nostr/conformance/vectors.test.mjs`
