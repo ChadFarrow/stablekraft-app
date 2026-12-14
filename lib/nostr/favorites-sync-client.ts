@@ -40,6 +40,7 @@ import {
   type SingleListGroup,
 } from './favorites-single-list';
 import { RelayManager, resolvePublishRelays } from './relay';
+import { resendTargets, resentKey } from './replaceable-copy';
 import { FAVORITE_STATUSES_INVALIDATED_EVENT } from '../favorite-status-cache';
 import { npubToPublicKey } from './keys';
 import { isUsable, readPrivateHalf, type PrivateHalf } from './favorites-private-half';
@@ -416,11 +417,14 @@ function resendToOlderCopies(pubkey: string, read: SingleList): void {
   const plan = read.resend;
   if (!plan || plan.relays.length === 0 || typeof window === 'undefined') return;
   const mode = getFavoritesPrivacy(pubkey);
-  if (mode !== 'public' && mode !== 'private') return;
-  if (plan.event.pubkey !== pubkey) return;
-  const relays = plan.relays.filter((r) => !resentToRelay.has(`${r} ${plan.event.id}`));
+  const relays = resendTargets({
+    plan,
+    pubkey,
+    writes: mode === 'public' || mode === 'private',
+    sent: resentToRelay,
+  });
   if (relays.length === 0) return;
-  for (const r of relays) resentToRelay.add(`${r} ${plan.event.id}`);
+  for (const r of relays) resentToRelay.add(resentKey(r, plan.event.id));
   void publishToRelays(plan.event, relays)
     .then((stored) =>
       // `warn`, not `log`: production strips `log`.

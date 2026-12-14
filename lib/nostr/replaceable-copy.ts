@@ -82,3 +82,26 @@ export function resendPlan<T extends Copy>(
   const relays = rows.filter((c) => c.event.id !== event.id).map((c) => c.relay);
   return { event, relays: [...new Set(relays)] };
 }
+
+/**
+ * The relays a device actually sends to, out of a `resendPlan`.
+ *
+ * Nothing unless this device WRITES the list (`writes`: a stored mode of public
+ * or private — not `'off'`, which the withdraw sets first, and not "not answered
+ * yet"), nothing for an event another key signed, and never a (relay, event)
+ * pair already in `sent`. Pure, so the gate is pinned by a test rather than
+ * stated in a comment.
+ */
+export function resendTargets(opts: {
+  plan: { event: { id: string; pubkey: string }; relays: string[] } | null | undefined;
+  pubkey: string;
+  writes: boolean;
+  sent: ReadonlySet<string>;
+}): string[] {
+  const { plan, pubkey, writes, sent } = opts;
+  if (!writes || !plan || plan.event.pubkey !== pubkey) return [];
+  return plan.relays.filter((r) => !sent.has(resentKey(r, plan.event.id)));
+}
+
+/** The key `resendTargets` checks in `sent`. */
+export const resentKey = (relay: string, id: string): string => `${relay} ${id}`;

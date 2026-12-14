@@ -63,7 +63,7 @@ Note: "This file used to state" names `CLAUDE.md`.
   `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
   newer, may still answer OK, and the published record then claims a list that never landed.
 - **An older copy on a relay gets the newest event back, UNCHANGED** (spec vector 35, the old-copy rule,
-  `resendPlan` in `lib/nostr/replaceable-copy.ts`). `readReplaceableEvent` returns one row per relay that returned
+  `resendPlan` and `resendTargets` in `lib/nostr/replaceable-copy.ts`). `readReplaceableEvent` returns one row per relay that returned
   a copy (`copies`: that relay's own newest), `fetchSingleList` decides the plan (`SingleList.resend`) and does
   NOT send, and `readSingleList` in `favorites-sync-client.ts` sends: the very event read — same `id`, `sig`,
   `created_at`, tags and `content`, no signer call — to each relay whose copy is older or a tie with a higher

@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isNewerCopy, newestCopy, nextCreatedAt, resendPlan } from './replaceable-copy';
+import { isNewerCopy, newestCopy, nextCreatedAt, resendPlan, resendTargets, resentKey } from './replaceable-copy';
 import { preferAuthoredEvent } from './relay-read';
 
 const ID = (c: string) => c.repeat(64);
@@ -85,4 +85,23 @@ test('an older copy on a relay gets the newest event back, unchanged (vector 35)
     ]).relays,
     ['wss://stale.example']
   );
+});
+
+test('only a device that writes the list sends, only its own event, and each relay once', () => {
+  const PK = 'f'.repeat(64);
+  const plan = { event: { id: ID('c'), pubkey: PK }, relays: ['wss://a.example', 'wss://b.example'] };
+  const none = new Set<string>();
+  assert.deepEqual(resendTargets({ plan, pubkey: PK, writes: true, sent: none }), plan.relays);
+  // Mode 'off' (the withdraw sets it first) or not answered yet: nothing.
+  assert.deepEqual(resendTargets({ plan, pubkey: PK, writes: false, sent: none }), []);
+  // Another key's event: nothing.
+  assert.deepEqual(resendTargets({ plan, pubkey: 'e'.repeat(64), writes: true, sent: none }), []);
+  // A pair already sent in this page is not sent again; another event to it is.
+  const sent = new Set([resentKey('wss://a.example', ID('c'))]);
+  assert.deepEqual(resendTargets({ plan, pubkey: PK, writes: true, sent }), ['wss://b.example']);
+  assert.deepEqual(
+    resendTargets({ plan: { ...plan, event: { ...plan.event, id: ID('b') } }, pubkey: PK, writes: true, sent }),
+    plan.relays
+  );
+  assert.deepEqual(resendTargets({ plan: null, pubkey: PK, writes: true, sent: none }), []);
 });

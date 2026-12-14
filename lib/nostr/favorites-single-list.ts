@@ -1517,9 +1517,10 @@ export function suppressOwnRemovals<
 /** The old-copy plan, sent with the very event the read chose. */
 function resendTo(copies: RelayCopy<Event>[], event: Event) {
   const plan = resendPlan(copies);
-  // The newest of each relay's newest is the read's newest; if that ever
-  // disagreed, sending would be wrong, so send nothing.
-  return { event, relays: plan.event === event ? plan.relays : [] };
+  // The newest of each relay's newest is the read's newest. Compared by `id`:
+  // two relays send two objects for one event. If they ever disagreed, sending
+  // would be wrong, so send nothing.
+  return { event, relays: plan.event?.id === event.id ? plan.relays : [] };
 }
 
 /** Read the user's kind:10333 event. Plain replaceable — no `d` tag. */
