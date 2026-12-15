@@ -1196,6 +1196,24 @@ async function runSigner(ctx: Ctx, name: string, p: Page, how: 'extension' | 'bu
   };
   section(`${name}: sign in`);
   await signIn(p, how, ctx, bunkerUri);
+  if (how === 'bunker') {
+    // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts): after a real
+    // bunker login no private key may sit in plain localStorage or sessionStorage.
+    const plain = await p.evaluate<{ marker: string | null; withKey: string[] }>(`(() => {
+      const withKey = [];
+      for (const s of [localStorage, sessionStorage]) {
+        for (let i = 0; i < s.length; i++) {
+          const k = s.key(i);
+          if (/"privateKey"\s*:/.test(s.getItem(k) || '')) withKey.push(k);
+        }
+      }
+      return { marker: localStorage.getItem('sk_nip46_keys_encrypted'), withKey };
+    })()`);
+    check(
+      plain.marker === '1' && plain.withKey.length === 0,
+      `the app key is encrypted at rest (marker ${plain.marker}; plain keys in: ${plain.withKey.join(', ') || 'none'})`,
+    );
+  }
   const start = await readList(ctx);
   check(!!start && ctx.foreign.every((t) => has(start.pub, t)), "the other app's list is there after sign-in");
 

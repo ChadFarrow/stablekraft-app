@@ -46,7 +46,11 @@ export interface SignedLoginEvent {
  */
 export async function preserveWalletConnection(): Promise<void> {
   try {
-    const hasBitcoinConnectData = Object.keys(localStorage).some(key => key.startsWith('bc:'));
+    // `sk_wallet_meta` marks the encrypted saved wallet (lib/lightning/wallet-store.ts);
+    // a `bc:` key is a plain one from before it, not yet migrated.
+    const hasBitcoinConnectData = Object.keys(localStorage).some(
+      key => key.startsWith('bc:') || key === 'sk_wallet_meta'
+    );
     if (hasBitcoinConnectData) {
       console.log('💾 Preserving wallet connection before Nostr login reload...');
       localStorage.setItem('wallet_restore_after_login', 'true');

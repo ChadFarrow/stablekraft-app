@@ -176,10 +176,11 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     }
     setNip46Client(null);
 
-    // Get or create a persistent app key pair
-    const { getOrCreateAppKeyPair } = await import('@/lib/nostr/nip46-storage');
+    // Get or create a persistent app key pair (encrypted at rest: load it first)
+    const { getOrCreateAppKeyPair, ensureAppKeysLoaded } = await import('@/lib/nostr/nip46-storage');
+    await ensureAppKeysLoaded();
     const keyPair = getOrCreateAppKeyPair();
-    const { privateKey, publicKey } = keyPair;
+    const { publicKey } = keyPair;
 
     // Get default relay for connection
     const { getDefaultRelays } = await import('@/lib/nostr/relay');
@@ -193,10 +194,11 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     // Generate connection token
     const token = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
 
-    // Store connection info temporarily in sessionStorage
+    // Store connection info temporarily in sessionStorage, for Nip46Connect's debug
+    // panel. NO private key: it is encrypted at rest (lib/nostr/nip46-app-keys.ts), and
+    // a plain copy here would undo that.
     const connectionInfo = {
       token,
-      privateKey,
       publicKey,
       relayUrl,
       createdAt: Date.now(),

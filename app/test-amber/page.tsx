@@ -267,7 +267,8 @@ export default function AmberTestPage() {
       setNip46Client(client);
       
       // Get or create persistent app key pair (reused across sessions)
-      const { getOrCreateAppKeyPair } = await import('@/lib/nostr/nip46-storage');
+      const { getOrCreateAppKeyPair, ensureAppKeysLoaded } = await import('@/lib/nostr/nip46-storage');
+      await ensureAppKeysLoaded();
       const keyPair = getOrCreateAppKeyPair();
       const { privateKey, publicKey } = keyPair;
       const token = customToken || `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;

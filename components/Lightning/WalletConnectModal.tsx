@@ -25,8 +25,9 @@ import {
  * their boosts fail.
  *
  * This is a UI-only replacement. It drives the same library connectors
- * (`connect()` / `connectNWC()`), which persist to localStorage['bc:config'] and
- * fire the same `onConnected` event BitcoinConnectProvider already listens for.
+ * (`connect()` / `connectNWC()`), which fire the same `onConnected` event
+ * BitcoinConnectProvider already listens for. That listener keeps the connection,
+ * encrypted (`lib/lightning/wallet-store.ts`); the library itself persists nothing.
  * The WebLNProvider that reaches sendKeysend/sendPayment is unchanged.
  */
 
@@ -229,10 +230,10 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   /** Save the currently connected NWC string to Nostr, encrypted to the user. */
   const handleSaveBackup = useCallback(async () => {
     if (!pubkey) return;
-    // Read from bc:config rather than component state: it's the source of truth
-    // for what's actually connected, and covers the post-login entry point where
-    // this modal never saw the string typed.
-    const uri = getConnectedNwcUri();
+    // Read the saved connection rather than component state: it's the source of
+    // truth for what's actually connected, and covers the post-login entry point
+    // where this modal never saw the string typed.
+    const uri = await getConnectedNwcUri();
     if (!uri) {
       setError('No NWC wallet is connected, so there is nothing to save.');
       return;
@@ -506,7 +507,14 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
               autoCorrect="off"
               className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent disabled:opacity-50 font-mono text-xs mb-2 resize-none break-all"
               autoFocus
+              aria-describedby="nwc-uri-advice"
             />
+            {/* Security review 2026-12-15 (M7): a connection string is a spending credential, and
+                Disconnect only removes this device's copy. One line, not a lecture. */}
+            <p id="nwc-uri-advice" className="text-xs text-gray-300 mb-3">
+              Give this connection a small budget in your wallet. To revoke it, delete the connection in your
+              wallet: Disconnect here only removes it from this device.
+            </p>
 
             {canPaste && (
               <button

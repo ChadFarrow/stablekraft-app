@@ -3,8 +3,9 @@
 /**
  * Encrypted NWC-connection backup on Nostr.
  *
- * An NWC connection string lives only in localStorage on the device that pasted
- * it (bitcoin-connect keeps it in `bc:config`). New phone, cleared site data, or
+ * An NWC connection string lives only on the device that pasted it (encrypted at
+ * rest by `lib/lightning/wallet-store.ts`; bitcoin-connect used to keep it in plain
+ * `bc:config`). New phone, cleared site data, or
  * a second browser and the user has to mint a fresh connection in Alby Hub or
  * Coinos. This publishes it, encrypted to the user's own key, so signing in
  * elsewhere can pull it back.
@@ -97,10 +98,19 @@ export function readNwcUriFromConfig(rawConfig: string | null): string | null {
 
 // ── browser-side operations ───────────────────────────────────────────────
 
-/** The connection string currently in use, or null (not connected / extension). */
-export function getConnectedNwcUri(): string | null {
+/**
+ * The connection string currently in use, or null (not connected / extension).
+ *
+ * Asynchronous because the saved connection is encrypted at rest
+ * (`lib/lightning/wallet-store.ts`); it used to be read straight out of plain
+ * `bc:config`. Waits for a save or a clear in flight, so a caller never sees a
+ * false "no wallet" while the store loads.
+ */
+export async function getConnectedNwcUri(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
-  return readNwcUriFromConfig(localStorage.getItem('bc:config'));
+  const { getSavedWalletConfig } = await import('../lightning/wallet-store');
+  const config = await getSavedWalletConfig();
+  return config?.nwcUrl || null;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {

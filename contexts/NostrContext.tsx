@@ -93,6 +93,14 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [user?.loginType]);
 
+  // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts). Move plain
+  // copies from before that on load, signed in or not; a no-op when there are none.
+  useEffect(() => {
+    import('@/lib/nostr/nip46-storage')
+      .then(({ migratePlainAppKeys }) => migratePlainAppKeys())
+      .catch((err) => console.warn('⚠️ NIP-46 key migration failed, will retry on next load:', err));
+  }, []);
+
   // Run any favorites sync that was deferred from a login flow. The previous
   // pattern fired sync before window.location.reload(), which aborted the
   // in-flight fetches. Now completeLogin / NIP-46 login sets a localStorage

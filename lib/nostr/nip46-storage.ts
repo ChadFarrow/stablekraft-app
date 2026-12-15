@@ -7,6 +7,8 @@
  */
 
 import { generateKeyPair } from './keys';
+import { getBrowserSecretStore } from '../secure-store';
+import { AppKeyStore, readLegacyKeys, type AppKeyPair } from './nip46-app-keys';
 
 /**
  * NIP-46 Connection interface
@@ -298,115 +300,74 @@ export function loadNIP46ConnectionByPubkey(userPubkey: string): NIP46Connection
   return loadNIP46Connection(userPubkey);
 }
 
-const APP_KEY_PAIR_STORAGE_KEY = 'nostr_nip46_app_keypair';
-const APP_KEY_PAIR_HISTORY_KEY = 'nostr_nip46_app_keypair_history';
-const MAX_KEYPAIR_HISTORY = 10; // Keep last 10 keypairs to handle Amber's cache issues
+/**
+ * The app keypair this client uses with the user's bunker. Encrypted at rest since the
+ * 2026-12-15 security review (M1); the logic, and why "not loaded" is not "absent", is in
+ * `lib/nostr/nip46-app-keys.ts`. These wrappers keep the old call sites working.
+ */
+export type { AppKeyPair } from './nip46-app-keys';
 
-export interface AppKeyPair {
-  privateKey: string;
-  publicKey: string;
-  createdAt: number;
+let appKeyStore: AppKeyStore | null = null;
+
+function getAppKeyStore(): AppKeyStore {
+  if (!appKeyStore) {
+    appKeyStore = new AppKeyStore({
+      storage: window.localStorage,
+      store: getBrowserSecretStore(),
+      generate: generateKeyPair,
+    });
+  }
+  return appKeyStore;
 }
 
 /**
- * Get all historical app keypairs (for handling Amber's cache)
- * Returns an array of all stored keypairs, newest first
+ * Load the app keys (and move plain copies into the encrypted store). Every async entry
+ * point of the NIP-46 client awaits this before it reads a key.
+ */
+export async function ensureAppKeysLoaded(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  await getAppKeyStore().ensureLoaded();
+}
+
+/**
+ * Move plain app keys into the encrypted store now, if there are any. Called once on
+ * app load, so the plain copies do not wait for the next NIP-46 use (a signed-out user
+ * may not have one for months). Costs one localStorage read when there is nothing to do.
+ */
+export async function migratePlainAppKeys(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (!readLegacyKeys(window.localStorage)) return;
+  await getAppKeyStore().ensureLoaded();
+}
+
+/**
+ * All stored app keypairs, newest first: the current key and one older one (for a
+ * signer that cached an older app pubkey).
  */
 export function getAppKeyPairHistory(): AppKeyPair[] {
   if (typeof window === 'undefined') {
     return [];
   }
-
-  try {
-    const stored = localStorage.getItem(APP_KEY_PAIR_HISTORY_KEY);
-    if (stored) {
-      const history: AppKeyPair[] = JSON.parse(stored);
-      return history.sort((a, b) => b.createdAt - a.createdAt); // Newest first
-    }
-  } catch (error) {
-    console.warn('⚠️ Failed to load app keypair history:', error);
-  }
-
-  return [];
-}
-
-/**
- * Add a keypair to the history
- * Keeps only the MAX_KEYPAIR_HISTORY most recent keypairs
- */
-function addToKeyPairHistory(keyPair: AppKeyPair): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  try {
-    const history = getAppKeyPairHistory();
-
-    // Check if this pubkey already exists in history
-    const existingIndex = history.findIndex(kp => kp.publicKey === keyPair.publicKey);
-    if (existingIndex >= 0) {
-      // Update existing entry
-      history[existingIndex] = keyPair;
-    } else {
-      // Add new entry
-      history.unshift(keyPair);
-    }
-
-    // Keep only MAX_KEYPAIR_HISTORY most recent
-    const trimmed = history.slice(0, MAX_KEYPAIR_HISTORY);
-
-    localStorage.setItem(APP_KEY_PAIR_HISTORY_KEY, JSON.stringify(trimmed));
-    console.log(`📚 NIP-46: Stored keypair in history (total: ${trimmed.length}, pubkey: ${keyPair.publicKey.slice(0, 16)}...)`);
-  } catch (error) {
-    console.error('❌ Failed to store keypair history:', error);
-  }
+  return getAppKeyStore().getHistory();
 }
 
 /**
  * Get or generate a persistent app key pair for NIP-46
- * This ensures the same key pair is used across sessions, preventing pubkey mismatches
+ * This ensures the same key pair is used across sessions, preventing pubkey mismatches.
+ * Throws NIP46_KEYS_NOT_LOADED when the encrypted keys are not loaded yet: await
+ * ensureAppKeysLoaded() first. It never makes a new key in that case.
  */
 export function getOrCreateAppKeyPair(): AppKeyPair {
   if (typeof window === 'undefined') {
     throw new Error('Cannot access localStorage on server');
   }
+  return getAppKeyStore().getOrCreate();
+}
 
-  try {
-    // Try to load existing key pair
-    const stored = localStorage.getItem(APP_KEY_PAIR_STORAGE_KEY);
-    if (stored) {
-      const keyPair: AppKeyPair = JSON.parse(stored);
-      // Validate the key pair has required fields
-      if (keyPair.privateKey && keyPair.publicKey) {
-        console.log('✅ NIP-46: Using existing app key pair (pubkey:', keyPair.publicKey.slice(0, 16) + '...)');
-        // Make sure it's in history
-        addToKeyPairHistory(keyPair);
-        return keyPair;
-      }
-    }
-  } catch (error) {
-    console.warn('⚠️ Failed to load app key pair, generating new one:', error);
-  }
-
-  // Generate new key pair if none exists or if loading failed
-  const { privateKey, publicKey } = generateKeyPair();
-
-  const keyPair: AppKeyPair = {
-    privateKey,
-    publicKey,
-    createdAt: Date.now(),
-  };
-
-  // Store in localStorage for persistence
-  try {
-    localStorage.setItem(APP_KEY_PAIR_STORAGE_KEY, JSON.stringify(keyPair));
-    addToKeyPairHistory(keyPair);
-    console.log('✅ NIP-46: Generated and stored new app key pair (pubkey:', publicKey.slice(0, 16) + '...)');
-  } catch (error) {
-    console.error('❌ Failed to store app key pair:', error);
-  }
-
-  return keyPair;
+/** Make a stored keypair the current one again (the signer answered to it). */
+export function setCurrentAppKeyPair(keyPair: AppKeyPair): void {
+  if (typeof window === 'undefined') return;
+  getAppKeyStore().setCurrent(keyPair);
 }
 
 /**
@@ -416,13 +377,8 @@ export function clearAppKeyPair(): void {
   if (typeof window === 'undefined') {
     return;
   }
-
-  try {
-    localStorage.removeItem(APP_KEY_PAIR_STORAGE_KEY);
-    console.log('✅ NIP-46: Cleared app key pair');
-  } catch (error) {
-    console.error('❌ Failed to clear app key pair:', error);
-  }
+  getAppKeyStore().clearCurrent();
+  console.log('✅ NIP-46: Cleared app key pair');
 }
 
 /**
