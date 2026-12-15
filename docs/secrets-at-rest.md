@@ -44,7 +44,9 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
 - The change reaches a phone only with the new APK: an installed APK older than v1.6 still backs up.
   A backup that v1.5 or earlier already made (Google backup, or Seedvault on GrapheneOS) stays where
   it is, with the ciphertext and the wrap key; v1.6 does not delete it. A user who had backup on and
-  wants that copy useless revokes the NWC connection in the wallet and pairs the signer again.
+  wants that copy useless revokes the NWC connection in the wallet, and removes the StableKraft
+  connection in the signer app (Amber, Clave) before pairing again: the signer keeps the old NIP-46 app
+  key authorized until that connection is removed, and a new pairing alone does not remove it.
 
 ## Rules (each one was a real failure mode)
 
