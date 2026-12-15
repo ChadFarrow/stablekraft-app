@@ -5,6 +5,7 @@ import { isSafePublicUrl } from '@/lib/url-security';
 import { safeFetch, declaredLengthExceeds, MAX_AUDIO_BYTES } from '@/lib/safe-fetch';
 import { forwardableContentLength } from '@/lib/forwarded-framing';
 import { USER_AGENT } from '@/lib/user-agent';
+import { safeAudioContentType, withMediaSafety } from '@/lib/proxy-safe-response';
 
 /**
  * Per-IP ceiling on this route. Module scope so the buckets survive between
@@ -12,7 +13,15 @@ import { USER_AGENT } from '@/lib/user-agent';
  */
 const limiter = createRouteLimiter(240);
 
+/**
+ * Every answer gets the media safety headers (lib/proxy-safe-response.ts): the
+ * body comes from a caller-named host and is served from this origin.
+ */
 export async function GET(request: NextRequest) {
+  return withMediaSafety(await handleGet(request));
+}
+
+async function handleGet(request: NextRequest): Promise<NextResponse> {
   const limited = enforceRateLimit(limiter, request.headers, 'proxy-audio');
   if (limited) return limited;
 
@@ -125,15 +134,13 @@ export async function GET(request: NextRequest) {
     // Restricting the type to media keeps the wildcard usable for the audio
     // element (it is needed for cross-origin media in the WebView) while
     // closing the read-anything hole.
+    //
+    // The answer carries the type safeAudioContentType chose — one bare media
+    // essence — never the upstream string: a header that starts with audio/
+    // can still name a second type after a comma (lib/proxy-safe-response.ts).
     const upstreamType = (response.headers.get('content-type') || '').toLowerCase();
-    const isMediaType =
-      upstreamType === '' ||
-      upstreamType.startsWith('audio/') ||
-      upstreamType.startsWith('video/') ||
-      upstreamType.startsWith('application/octet-stream') ||
-      upstreamType.startsWith('application/ogg') ||
-      upstreamType.startsWith('binary/');
-    if (!isMediaType) {
+    const contentType = safeAudioContentType(upstreamType);
+    if (!contentType) {
       console.warn(`⚠️ [Audio Proxy] Refused non-media content-type "${upstreamType}" for ${url.substring(0, 150)}`);
       return NextResponse.json({ error: 'Not an audio resource' }, { status: 415 });
     }
@@ -149,7 +156,6 @@ export async function GET(request: NextRequest) {
 
     // Get the response headers with comprehensive CORS support
     const headers = new Headers();
-    const contentType = response.headers.get('content-type') || 'audio/mpeg';
     headers.set('Content-Type', contentType);
     headers.set('Accept-Ranges', 'bytes');
 

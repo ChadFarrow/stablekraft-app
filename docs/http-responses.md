@@ -1,6 +1,6 @@
 # Route responses: gzip and the Next pin
 
-Read before you return JSON from a route handler, edit `lib/compressed-json.ts` or `lib/forwarded-framing.ts`, change `compress` in `next.config.js`, stream a fetched body from a route, or move the `next` version in `package.json`.
+Read before you return JSON from a route handler, edit `lib/compressed-json.ts`, `lib/forwarded-framing.ts` or `lib/proxy-safe-response.ts`, change `compress` in `next.config.js`, stream a fetched body from a route, return a body that this app did not write (a fetched feed, a proxied image or audio file, text from the query string), or move the `next` version in `package.json`.
 
 Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
 
@@ -22,3 +22,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   above), and that is Chad's call because the alternative is raw JSON egress. The advisory 15.5.29 fixes is the
   proxies copying an upstream `Content-Length` beside a body `fetch()` decoded; `lib/forwarded-framing.ts` closes it
   in our two proxies, and its test fails if a route streams a fetched body without it → `auth-and-security`.
+- **A body this app did not write never goes out under a type this app did not choose, and never without the
+  sandbox.** `/api/fetch-rss`, `/api/podcastindex`, `/api/proxy-image`, `/api/proxy-audio` and
+  `/api/placeholder-image` serve fetched or caller-supplied content from this origin, so each wraps its whole
+  `GET` in `lib/proxy-safe-response.ts`: `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff` on
+  every answer (errors and cache hits too), and `Content-Disposition: attachment` on the feed routes and the SVG.
+  Feeds go out as `text/plain; charset=utf-8` (every caller reads `.text()` and parses the string). The proxies
+  answer with a type from a fixed list (`safeImageContentType` sniffs the bytes first; `safeAudioContentType` gives
+  one bare essence), never the upstream string: a check such as `startsWith('image/')` passes a header that names
+  a second type after a comma, and a browser uses the last one. Query text that goes into markup is escaped.
+  `/api/fetch-rss` also refuses a navigation (`Sec-Fetch-Mode: navigate`): only code reads it. Set `nosniff` in the
+  route even though `next.config.js` sends it: a route test calls `GET()` and never sees config headers. Pins:
+  `lib/proxy-safe-routes.test.ts` (each route end to end) and `lib/proxy-safe-response.test.ts` → `auth-and-security`.

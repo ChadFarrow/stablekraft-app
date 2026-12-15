@@ -1,6 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { withDownloadSafety } from '@/lib/proxy-safe-response';
 
+/**
+ * An SVG is a document that can hold script, and this one is built from query
+ * text and served from this origin. So the text is escaped before it goes in,
+ * and every answer gets the download safety headers
+ * (lib/proxy-safe-response.ts). An <img> ignores both, so the picture is the
+ * same; Next sends the same sandbox and `attachment` for SVG on /_next/image.
+ */
 export async function GET(request: NextRequest) {
+  return withDownloadSafety(await handleGet(request));
+}
+
+async function handleGet(request: NextRequest): Promise<NextResponse> {
   try {
     const { searchParams } = new URL(request.url);
     const title = searchParams.get('title') || 'Album';
@@ -20,9 +32,9 @@ export async function GET(request: NextRequest) {
         </defs>
         <rect width="400" height="400" fill="url(#bg)" />
         <circle cx="200" cy="160" r="60" fill="rgba(255,255,255,0.2)" />
-        <text x="200" y="175" font-family="system-ui, sans-serif" font-size="36" font-weight="bold" text-anchor="middle" fill="white">${initials}</text>
-        <text x="200" y="280" font-family="system-ui, sans-serif" font-size="18" font-weight="600" text-anchor="middle" fill="white" opacity="0.9">${truncateText(title, 20)}</text>
-        <text x="200" y="320" font-family="system-ui, sans-serif" font-size="14" text-anchor="middle" fill="white" opacity="0.7">${truncateText(artist, 25)}</text>
+        <text x="200" y="175" font-family="system-ui, sans-serif" font-size="36" font-weight="bold" text-anchor="middle" fill="white">${escapeXml(initials)}</text>
+        <text x="200" y="280" font-family="system-ui, sans-serif" font-size="18" font-weight="600" text-anchor="middle" fill="white" opacity="0.9">${escapeXml(truncateText(title, 20))}</text>
+        <text x="200" y="320" font-family="system-ui, sans-serif" font-size="14" text-anchor="middle" fill="white" opacity="0.7">${escapeXml(truncateText(artist, 25))}</text>
       </svg>
     `;
 
@@ -87,6 +99,16 @@ function adjustBrightness(hslColor: string, adjustment: number): string {
   const newL = Math.max(0, Math.min(100, parseInt(l) + adjustment));
   
   return `hsl(${h}, ${s}%, ${newL}%)`;
+}
+
+// Text placed between SVG tags: every character that can open or end markup.
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
 // Truncate text to fit in placeholder
