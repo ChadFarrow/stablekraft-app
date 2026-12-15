@@ -173,7 +173,13 @@ const withPWA = require('next-pwa')({
 // Read package.json to get version for build
 const fs = require('fs');
 const path = require('path');
-const { API_CSP, STATIC_HTML_CSP } = require('./lib/csp-policy');
+const {
+  API_CSP,
+  STATIC_FILE_CSP,
+  STATIC_FILE_EXTENSIONS,
+  STATIC_HTML_CSP,
+  STATIC_HTML_PAGES,
+} = require('./lib/csp-policy');
 const packageJsonPath = path.join(__dirname, 'package.json');
 let packageVersion = '1.2a000000';
 let buildVersion = '1.2a000000';
@@ -828,8 +834,8 @@ const nextConfig = {
         ],
       },
       // The page policy is NOT here: it needs a nonce per request, so middleware.ts
-      // sets it (lib/csp-policy.js, docs/content-security-policy.md). These two cover
-      // what middleware does not see. On the proxies, this value REPLACES the sandbox
+      // sets it (lib/csp-policy.js, docs/content-security-policy.md). These three cover
+      // exactly what middleware's matcher skips, and no two of them match one path. On the proxies, this value REPLACES the sandbox
       // that lib/proxy-safe-response.ts sets (measured on a production build): API_CSP
       // holds every directive of it, and lib/csp.test.ts pins that.
       {
@@ -837,9 +843,15 @@ const nextConfig = {
         headers: [{ key: 'Content-Security-Policy', value: API_CSP }],
       },
       {
+        // The top-level files of public/, and any top-level URL that only looks like one
+        // (its 404 page has no nonce, so no script may run there). Not public/sw.js.
+        source: `/:file((?!sw\\.js$)[^/]+\\.(?:${STATIC_FILE_EXTENSIONS}))`,
+        headers: [{ key: 'Content-Security-Policy', value: STATIC_FILE_CSP }],
+      },
+      {
         // public/*.html: hand-written tools (clear-cache.html and the others) with inline
         // <script> and onclick. They cannot carry a nonce; middleware's matcher skips them.
-        source: '/:file([^/]+\\.html)',
+        source: `/:file((?:${STATIC_HTML_PAGES.join('|')})\\.html)`,
         headers: [{ key: 'Content-Security-Policy', value: STATIC_HTML_CSP }],
       },
     ];

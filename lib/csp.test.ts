@@ -14,7 +14,10 @@ import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { middleware } from '../middleware';
 import { SANDBOX_CSP } from './proxy-safe-response';
-import { API_CSP, CONNECT_SRC, CSP_NONCE_HEADER, STATIC_HTML_CSP, documentCsp, makeNonce, pageCspHeaderName } from './csp-policy';
+import {
+  API_CSP, CONNECT_SRC, CSP_NONCE_HEADER, STATIC_FILE_CSP, STATIC_FILE_EXTENSIONS, STATIC_HTML_CSP, STATIC_HTML_PAGES,
+  documentCsp, makeNonce, pageCspHeaderName,
+} from './csp-policy';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const require = createRequire(import.meta.url);
@@ -167,34 +170,78 @@ test('middleware: an /api request gets no page policy (next.config.js gives it A
   assert.equal(res.headers.get('content-security-policy'), null);
 });
 
-test('middleware matcher: public/*.html is left out, so it gets exactly one policy', () => {
+// The matcher and the next.config.js sources go through Next's own path-to-regexp, as Next
+// compiles them, not a hand-made conversion.
+const { pathToRegexp } = require('next/dist/compiled/path-to-regexp');
+
+function pageMatcher(): RegExp {
   const source = readFileSync(join(ROOT, 'middleware.ts'), 'utf8');
   const first = source.match(/matcher:\s*\[\s*(?:\/\/[^\n]*\n\s*)*'([^']+)'/);
   assert.ok(first, 'could not read the page matcher');
-  const pattern = new RegExp(`^${first![1].replace(/\\\\/g, '\\')}$`);
-  for (const file of readdirSync(join(ROOT, 'public')).filter((f) => f.endsWith('.html'))) {
-    assert.doesNotMatch(`/${file}`, pattern, `${file} would get the page policy`);
+  return pathToRegexp(first![1].replace(/\\\\/g, '\\'));
+}
+
+const PUBLIC_FILES = readdirSync(join(ROOT, 'public')).filter((f) => !f.startsWith('.'));
+// Page routes, real or not, whose last segment ends like a file. Each must reach middleware.
+const PAGE_LIKE = ['/', '/about', '/album/some-album', '/album/x.css', '/album/x.png', '/album/x.html',
+  '/playlist/a.js', '/publisher/p.svg', '/x.html', '/search.html', '/radio'];
+
+test('middleware matcher: every page path reaches middleware, also one that ends like a file', () => {
+  const page = pageMatcher();
+  for (const p of PAGE_LIKE) assert.match(p, page, `${p} would skip middleware: no nonce, no policy`);
+});
+
+test('middleware matcher: skips exactly the top-level public/ files, by the same list as lib/csp-policy.js', () => {
+  const page = pageMatcher();
+  for (const file of PUBLIC_FILES) assert.doesNotMatch(`/${file}`, page, `/${file} would run middleware`);
+  const source = readFileSync(join(ROOT, 'middleware.ts'), 'utf8');
+  assert.ok(source.includes(`\\\\.(?:${STATIC_FILE_EXTENSIONS})$`), 'the matcher\'s ending list differs from STATIC_FILE_EXTENSIONS');
+  assert.ok(source.includes(`(?:${STATIC_HTML_PAGES.join('|')})\\\\.html$`), 'the matcher\'s .html names differ from STATIC_HTML_PAGES');
+  assert.deepEqual(
+    [...STATIC_HTML_PAGES].sort(),
+    PUBLIC_FILES.filter((f) => f.endsWith('.html')).map((f) => f.replace(/\.html$/, '')).sort(),
+    'STATIC_HTML_PAGES must list exactly public/*.html',
+  );
+});
+
+test('static-file policy: no script runs, no report, every other directive as on a page', () => {
+  const file = directives(STATIC_FILE_CSP);
+  assert.equal(file.get('script-src'), "'none'");
+  assert.equal(file.has('report-uri'), false);
+  for (const [name, value] of directives(documentCsp(makeNonce()))) {
+    if (name !== 'script-src' && name !== 'report-uri') assert.equal(file.get(name), value, name);
   }
-  assert.match('/album/some-album', pattern);
-  assert.match('/', pattern);
 });
 
 // ── next.config.js ─────────────────────────────────────────────────────────────
 
-test('next.config.js: no Report-Only header, no page policy, API_CSP on /api, STATIC_HTML_CSP on public/*.html', async () => {
+test('next.config.js: no Report-Only header, no page policy; /api, the public/ files and public/*.html each get one', async () => {
   const config = require(join(ROOT, 'next.config.js'));
   const rules: Array<{ source: string; headers: Array<{ key: string; value: string }> }> = await config.headers();
   const csp = rules.flatMap((r) =>
     r.headers.filter((h) => /^content-security-policy/i.test(h.key)).map((h) => ({ source: r.source, ...h })),
   );
-  assert.deepEqual(csp, [
-    { source: '/api/:path*', key: 'Content-Security-Policy', value: API_CSP },
-    { source: '/:file([^/]+\\.html)', key: 'Content-Security-Policy', value: STATIC_HTML_CSP },
+  assert.deepEqual(csp.map((r) => [r.key, r.value]), [
+    ['Content-Security-Policy', API_CSP],
+    ['Content-Security-Policy', STATIC_FILE_CSP],
+    ['Content-Security-Policy', STATIC_HTML_CSP],
   ]);
-  const htmlSource = /^[^/]+\.html$/;
-  for (const file of readdirSync(join(ROOT, 'public')).filter((f) => f.endsWith('.html'))) {
-    assert.match(file, htmlSource);
+  const page = pageMatcher();
+  const [api, files, html] = csp.map((r) => pathToRegexp(r.source));
+  const policiesOf = (p: string) => [
+    page.test(p) && !p.startsWith('/api/') ? 'page' : null,
+    api.test(p) ? 'api' : null,
+    files.test(p) ? 'file' : null,
+    html.test(p) ? 'html' : null,
+  ].filter(Boolean);
+  for (const file of PUBLIC_FILES) {
+    const want = file === 'sw.js' ? [] : file.endsWith('.html') ? ['html'] : ['file'];
+    assert.deepEqual(policiesOf(`/${file}`), want, `/${file}`);
   }
+  for (const p of PAGE_LIKE) assert.deepEqual(policiesOf(p), ['page'], p);
+  // A top-level URL that only looks like a file is Next's 404 page with no nonce: no script.
+  for (const p of ['/x.css', '/x.js', '/apple-touch-icon.png', '/robots.txt']) assert.deepEqual(policiesOf(p), ['file'], p);
+  for (const p of ['/api/version', '/api/proxy-image', '/api/x.png']) assert.deepEqual(policiesOf(p), ['api'], p);
 });
 
 // ── inline scripts ─────────────────────────────────────────────────────────────

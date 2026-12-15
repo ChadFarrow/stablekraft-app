@@ -8,21 +8,24 @@ Read this before you edit `lib/csp-policy.js`, the CSP part of `middleware.ts`, 
 
 Since 2026-12-15 the policy is **enforced**. It was `Content-Security-Policy-Report-Only` from the 2026-08-12
 security audit until then. One file, `lib/csp-policy.js` (CommonJS, so `next.config.js` can `require` it),
-holds all three policies:
+holds all four policies:
 
 | Response | Policy | Set by |
 | --- | --- | --- |
 | Every page | `documentCsp(nonce)`: `script-src 'self' 'nonce-…' 'strict-dynamic'`, no `'unsafe-inline'`, no `'unsafe-eval'` | `middleware.ts`, per request |
-| `public/*.html` (clear-cache.html and the other hand-written tools) | `STATIC_HTML_CSP`: `script-src 'self' 'unsafe-inline'`, every other directive as on a page | `next.config.js` |
+| `public/*.html` (`STATIC_HTML_PAGES`: clear-cache.html and the other hand-written tools) | `STATIC_HTML_CSP`: `script-src 'self' 'unsafe-inline'`, every other directive as on a page | `next.config.js` |
+| The other top-level files of `public/`, and any top-level URL with one of their endings (`STATIC_FILE_EXTENSIONS`) | `STATIC_FILE_CSP`: `script-src 'none'`, no `report-uri` | `next.config.js` |
 | `/api/*` | `API_CSP`: `default-src 'none'; frame-ancestors 'none'; sandbox` | `next.config.js` |
 
-`sw.js` and the other static files get no policy, as before.
+`public/sw.js` and `/_next/static` get no policy. Every path gets at most one: `lib/csp.test.ts` runs each
+`public/` file and a list of page-like paths through the matcher and the three `next.config.js` sources, with
+Next's own path-to-regexp.
 
 ## Rules
 
 - **Every page renders per request.** The root layout reads the request headers (`x-nonce`), which makes
   every route dynamic. A page prerendered at build time would carry no nonce, and the policy would refuse all of
-  its scripts: a blank page. After a build, the route table must show no `○` page.
+  its scripts: a blank page. After a build, the route table must show no `○`, `●` or `◐` page.
 - **The middleware puts the policy on the request AND the response, in both exits** (`next()` and the radio
   `rewrite()`). Next finds the nonce in the REQUEST's `Content-Security-Policy` header and adds it to its own
   `<script>` tags; the layout reads `x-nonce` for its inline script. `lib/csp.test.ts` calls the real middleware
@@ -41,8 +44,16 @@ holds all three policies:
   fails silently. `contexts/AudioContext.tsx` asks hls.js for a worker; hls.js 1.6's ESM build (the one webpack
   takes) has no worker bundle and transmuxes on the main thread (measured 2026-12-15: no worker during HLS
   playback), but its UMD build runs in a `blob:` worker. The probe starts a `blob:` worker under the policy.
-- **`public/*.html` is out of the middleware matcher** (`.*\\.html`), so each of those files gets exactly one
-  policy. They use inline `<script>` and `onclick`, which no nonce can cover.
+- **The middleware matcher skips the `public/` files at the TOP LEVEL only** (`[^/]+\\.(?:…)$` and the exact
+  `.html` names). A page route can end in anything: before 2026-12-15 the matcher skipped `.*\\.css` and the
+  other endings at any depth, so `/album/x.css` rendered the album page with no nonce and no policy. A top-level
+  URL with such an ending that is not a file is Next's 404 page, which middleware never saw: `STATIC_FILE_CSP`
+  lets no script run there. The matcher is a literal, so it repeats `STATIC_FILE_EXTENSIONS` and
+  `STATIC_HTML_PAGES`; a test fails when they differ, or when `public/` gets an `.html` file the list lacks.
+- **`public/sw.js` gets no policy on purpose.** A policy on the service worker script applies inside the
+  worker (its `importScripts` and every `fetch` it makes). The imported `workbox-*.js` ignore theirs.
+- **The `public/*.html` tools use inline `<script>` and `onclick`**, which no nonce can cover, so they get
+  `STATIC_HTML_CSP`.
 - **On the proxies, `next.config.js`'s `API_CSP` replaces the sandbox that `lib/proxy-safe-response.ts` sets**
   (one header goes out; measured on a production build). `API_CSP` must hold every directive of `SANDBOX_CSP`;
   `lib/csp.test.ts` pins that.
@@ -83,12 +94,19 @@ Measured on a production build on the Mac mini, 2026-12-15 (origin/main against 
   `private, no-cache, no-store`.
 - A client-side link to a page that was static now waits for one server round trip: Next can no longer
   prefetch the whole page. The pages are client shells that load their data from the API anyway.
+- No database work moved to request time: none of the 43 pages that were static on origin/main had a
+  revalidate time, and none of their `page.tsx` or `layout.tsx` files calls Prisma, `fetch` or
+  `generateMetadata` (checked 2026-12-15).
 
 ## Tests
 
 - `npx tsx --test lib/csp.test.ts`: every directive, the nonce, `CSP_MODE`, the real middleware (both exits,
-  `/api`, a new nonce per request), the matcher against `public/*.html`, the `next.config.js` rules, every
-  `<script>` in `app/` and `components/`, `API_CSP` against `SANDBOX_CSP`.
+  `/api`, a new nonce per request), the matcher and the `next.config.js` sources against every `public/` file
+  and a list of page-like paths (one policy each, at most), every `<script>` in `app/` and `components/`,
+  `API_CSP` against `SANDBOX_CSP`.
+- `npm run e2e:signers` (both legs: nos2x and a `nak bunker`), `npm run e2e:autoboost` and
+  `npm run e2e:downloads-boost` run under the policy too. They use `next dev`, so `'unsafe-eval'` is present
+  there; the nos2x leg is the one that shows an extension's injected provider still works.
 - `lib/csp.browser-probe.mjs` (its header has the setup): against a production standalone build on a LOCAL
   database, 15 pages (policy, every `<script>` carries the nonce, the app's scripts run, no violation), two
   controls (an injected inline script without the nonce is refused and reported; one with the nonce runs, its
