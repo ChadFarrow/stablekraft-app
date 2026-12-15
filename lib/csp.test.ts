@@ -184,7 +184,7 @@ function pageMatcher(): RegExp {
 const PUBLIC_FILES = readdirSync(join(ROOT, 'public')).filter((f) => !f.startsWith('.'));
 // Page routes, real or not, whose last segment ends like a file. Each must reach middleware.
 const PAGE_LIKE = ['/', '/about', '/album/some-album', '/album/x.css', '/album/x.png', '/album/x.html',
-  '/playlist/a.js', '/publisher/p.svg', '/x.html', '/search.html', '/radio'];
+  '/playlist/a.js', '/publisher/p.svg', '/x.html', '/search.html', '/radio', '/apixyz', '/api-docs'];
 
 test('middleware matcher: every page path reaches middleware, also one that ends like a file', () => {
   const page = pageMatcher();

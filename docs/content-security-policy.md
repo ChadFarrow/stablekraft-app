@@ -75,6 +75,11 @@ Before enforcement, `/api/admin/diagnostics?days=30` (2026-11-15 to 2026-12-15) 
 for scripts. After the deploy, a `csp` report on the diagnostics panel is a refusal a user's browser made, not
 one it would have made.
 
+**`frame-src` is not set, so it falls back to `default-src 'self'`**: no third-party iframe loads. nostr-login can
+open a hidden iframe for a signer that names an `iframeUrl` (the nsec.app flow), and that flow now fails closed.
+The Report-Only data says nobody used it: an iframe refused under that policy would have sent a `frame-src`
+report, and 30 days held none. If a signer needs it, add its exact origin to `frame-src`, never `https:`.
+
 ## Android (Capacitor): the APK gets no policy
 
 The APK loads `https://stablekraft.app` through Capacitor's `WebViewLocalServer`. For a page navigation,

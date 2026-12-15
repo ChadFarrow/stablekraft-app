@@ -63,14 +63,15 @@ function withCsp(response: NextResponse, csp: string): NextResponse {
  */
 export const config = {
   matcher: [
-    // Every page: all paths except api routes, Next.js internals and the top-level files of
+    // Every page: all paths except api routes (`api(?:/|$)`: a page such as /apixyz still
+    // gets its policy), Next.js internals and the top-level files of
     // public/. Those are matched by name or ending at the TOP LEVEL only ($, no slash): a
     // page route can end in anything (/album/x.css), and a page skipped here would get no
     // nonce and no policy. The ending list is STATIC_FILE_EXTENSIONS and the .html names
     // are STATIC_HTML_PAGES (lib/csp-policy.js); a matcher must be a literal, so it repeats
     // them, and lib/csp.test.ts fails when they differ. next.config.js gives the skipped
     // paths their own policy (docs/content-security-policy.md).
-    '/((?!api|_next/static|_next/image|[^/]+\\.(?:png|jpe?g|gif|svg|webp|ico|js|css|json|xml|txt|mp3|map)$|(?:clear-cache|clear-all-caches|test-debug)\\.html$).*)',
+    '/((?!api(?:/|$)|_next/static|_next/image|[^/]+\\.(?:png|jpe?g|gif|svg|webp|ico|js|css|json|xml|txt|mp3|map)$|(?:clear-cache|clear-all-caches|test-debug)\\.html$).*)',
     // Admin-auth-gated API surfaces (requiresAdminAuth decides per method/query)
     '/api/admin/:path*',
     '/api/feeds',

@@ -110,9 +110,11 @@ export async function POST(req: NextRequest) {
     collapsed.forEach(({ message, path, count }) => {
       if (shouldLog(message)) {
         const repeat = count > 1 ? ` (x${count})` : '';
-        // 'warn', not 'error': while the policy is report-only nothing is actually
-        // broken for the user, and logging it as an error would make a policy that
-        // needs tuning look like an outage.
+        // 'warn', not 'error'. Since 2026-12-15 the policy is enforced, so a report is
+        // a load the browser refused, and it can break something for the user. It
+        // stays 'warn' because most reports are a policy that needs tuning (or a
+        // page the user's own extension changed), and logging each as an error
+        // would make that look like an outage. The diagnostics panel counts them.
         console.warn(`🛡️ [csp] ${message}${repeat} | path=${path}`);
       }
     });
