@@ -4,14 +4,15 @@ import { persistClientReport } from '@/lib/admin/client-error-store';
 import { parseCspReport, violationKey, CSP_CATEGORY } from '@/lib/csp-report';
 
 /**
- * Sink for CSP violation reports (`report-uri` in next.config.js).
+ * Sink for CSP violation reports (`report-uri` in lib/csp-policy.js).
  *
- * The policy has shipped as `Content-Security-Policy-Report-Only` since the
- * security audit, with the intention that someone would watch for violations
- * before promoting it to enforcing. Nothing was ever watching: there was no
- * `report-uri`, so violations went only to each user's own browser console. This
- * endpoint is what turns "watch the console on eight surfaces by hand" into data
- * on the /admin diagnostics panel.
+ * The policy shipped as `Content-Security-Policy-Report-Only` from the security
+ * audit until 2026-12-15, with the intention that someone would watch for
+ * violations before promoting it to enforcing. Nothing was watching at first:
+ * there was no `report-uri`, so violations went only to each user's own browser
+ * console. This endpoint is what turns "watch the console on eight surfaces by
+ * hand" into data on the /admin diagnostics panel. Since enforcement, a report
+ * here is something a user's browser REFUSED, not only something it would have.
  *
  * Reports land in `ClientErrorReport` under category `csp`, reusing the table
  * `/api/client-log` already writes to — deliberately, because a new table means a

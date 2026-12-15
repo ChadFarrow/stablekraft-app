@@ -25,7 +25,8 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 - **A body this app did not write never goes out under a type this app did not choose, and never without the
   sandbox.** `/api/fetch-rss`, `/api/podcastindex`, `/api/proxy-image`, `/api/proxy-audio` and
   `/api/placeholder-image` serve fetched or caller-supplied content from this origin, so each wraps its whole
-  `GET` in `lib/proxy-safe-response.ts`: `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff` on
+  `GET` in `lib/proxy-safe-response.ts`: `Content-Security-Policy: sandbox; default-src 'none'` (on the wire,
+  `next.config.js`'s stricter `/api` policy replaces it: `docs/content-security-policy.md`) and `nosniff` on
   every answer (errors and cache hits too), and `Content-Disposition: attachment` on the feed routes and the SVG.
   Feeds go out as `text/plain; charset=utf-8` (every caller reads `.text()` and parses the string). The proxies
   answer with a type from a fixed list (`safeImageContentType` sniffs the bytes first; `safeAudioContentType` gives

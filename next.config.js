@@ -173,6 +173,7 @@ const withPWA = require('next-pwa')({
 // Read package.json to get version for build
 const fs = require('fs');
 const path = require('path');
+const { API_CSP, STATIC_HTML_CSP } = require('./lib/csp-policy');
 const packageJsonPath = path.join(__dirname, 'package.json');
 let packageVersion = '1.2a000000';
 let buildVersion = '1.2a000000';
@@ -695,8 +696,10 @@ const nextConfig = {
           },
           {
             // 0, not 1. The legacy auditor is deprecated everywhere and its
-            // blocking mode was itself an XSS vector in older browsers. CSP
-            // below is the real control.
+            // blocking mode was itself an XSS vector in older browsers. The
+            // Content-Security-Policy is the real control: middleware.ts sets it
+            // on every page, the two rules at the end of this list cover /api
+            // and public/*.html.
             key: 'X-XSS-Protection',
             value: '0',
           },
@@ -822,46 +825,22 @@ const nextConfig = {
             key: 'X-DNS-Prefetch-Control',
             value: 'on',
           },
-          {
-            // REPORT-ONLY STILL, deliberately. A wrong script-src white-screens
-            // the entire app, this repo has no preview environment, and
-            // app/layout.tsx ships an inline <script> alongside Next's own
-            // inline bootstrap.
-            //
-            // Promotion to 'Content-Security-Policy' is gated on
-            // /api/admin/diagnostics showing no `csp` category reports from real
-            // traffic. The `report-uri` below is what makes that observable —
-            // until it was added, this header had no reporting destination at
-            // all, so "watch the browser console for violations" meant someone
-            // browsing eight surfaces by hand, and nothing was ever collected.
-            //
-            // worker-src is NOT redundant with default-src. Without it, workers
-            // fall back to `default-src 'self'` and a blob: worker is refused —
-            // measured in Chromium, and the Worker constructor does NOT throw, so
-            // it fails silently. contexts/AudioContext.tsx builds hls.js with
-            // `enableWorker: true`, so enforcing without this line would kill HLS
-            // playback with no error anywhere.
-            //
-            // connect-src is copied verbatim from the previous enforcing policy
-            // so no relay or wallet socket changes behaviour.
-            key: 'Content-Security-Policy-Report-Only',
-            value: [
-              "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-              "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-              "font-src 'self' https://fonts.gstatic.com data:",
-              "img-src 'self' data: blob: https:",
-              "media-src 'self' blob: https:",
-              "worker-src 'self' blob:",
-              "frame-ancestors 'none'",
-              "object-src 'none'",
-              "base-uri 'self'",
-              "form-action 'self'",
-              "connect-src 'self' https: ws: wss: wss://localrelay.link:28443 wss://relay.nsec.app wss://nos.lol wss://relay.snort.social wss://nostr.oxtr.dev wss://relay.primal.net wss://theforest.nostr1.com wss://relay.damus.io",
-              'report-uri /api/csp-report',
-            ].join('; '),
-          },
         ],
+      },
+      // The page policy is NOT here: it needs a nonce per request, so middleware.ts
+      // sets it (lib/csp-policy.js, docs/content-security-policy.md). These two cover
+      // what middleware does not see. On the proxies, this value REPLACES the sandbox
+      // that lib/proxy-safe-response.ts sets (measured on a production build): API_CSP
+      // holds every directive of it, and lib/csp.test.ts pins that.
+      {
+        source: '/api/:path*',
+        headers: [{ key: 'Content-Security-Policy', value: API_CSP }],
+      },
+      {
+        // public/*.html: hand-written tools (clear-cache.html and the others) with inline
+        // <script> and onclick. They cannot carry a nonce; middleware's matcher skips them.
+        source: '/:file([^/]+\\.html)',
+        headers: [{ key: 'Content-Security-Policy', value: STATIC_HTML_CSP }],
       },
     ];
   },
