@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { checkAdminAuth } from '@/lib/admin-auth';
 import { requiresAdminAuth } from '@/lib/admin-route-policy';
+import { CSP_NONCE_HEADER, documentCsp, makeNonce, pageCspHeaderName } from '@/lib/csp-policy';
 
 export async function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
@@ -13,6 +14,17 @@ export async function middleware(request: NextRequest) {
     }
     return NextResponse.next();
   }
+
+  // Every page gets an enforced Content-Security-Policy with a fresh nonce
+  // (docs/content-security-policy.md). Next reads the nonce from the REQUEST's
+  // Content-Security-Policy header and puts it on its own <script> tags; the root
+  // layout reads x-nonce for its inline script. So both go on the request headers,
+  // and the policy goes on the response. Both exits below must carry them.
+  const nonce = makeNonce();
+  const csp = documentCsp(nonce, { dev: process.env.NODE_ENV === 'development' });
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(CSP_NONCE_HEADER, nonce);
+  requestHeaders.set('Content-Security-Policy', csp);
 
   const url = request.nextUrl.clone();
 
@@ -29,10 +41,17 @@ export async function middleware(request: NextRequest) {
     // Rewrite all radio subdomain requests to /radio page
     // This keeps the URL as radio.stablekraft.app but serves /radio page
     url.pathname = '/radio';
-    return NextResponse.rewrite(url);
+    return withCsp(NextResponse.rewrite(url, { request: { headers: requestHeaders } }), csp);
   }
 
-  return NextResponse.next();
+  return withCsp(NextResponse.next({ request: { headers: requestHeaders } }), csp);
+}
+
+function withCsp(response: NextResponse, csp: string): NextResponse {
+  // Enforced unless CSP_MODE=report-only (the emergency exit). The REQUEST header above stays
+  // Content-Security-Policy either way: Next only needs it to find the nonce.
+  response.headers.set(pageCspHeaderName(), csp);
+  return response;
 }
 
 /**
@@ -44,8 +63,15 @@ export async function middleware(request: NextRequest) {
  */
 export const config = {
   matcher: [
-    // Match all paths except static files, api routes, and Next.js internals
-    '/((?!api|_next/static|_next/image|favicon.ico|manifest.json|stablekraft-rocket.png|app-icon-new.png|.*\\.png|.*\\.jpg|.*\\.svg|.*\\.webp|.*\\.ico|.*\\.js|.*\\.css).*)',
+    // Every page: all paths except api routes (`api(?:/|$)`: a page such as /apixyz still
+    // gets its policy), Next.js internals and the top-level files of
+    // public/. Those are matched by name or ending at the TOP LEVEL only ($, no slash): a
+    // page route can end in anything (/album/x.css), and a page skipped here would get no
+    // nonce and no policy. The ending list is STATIC_FILE_EXTENSIONS and the .html names
+    // are STATIC_HTML_PAGES (lib/csp-policy.js); a matcher must be a literal, so it repeats
+    // them, and lib/csp.test.ts fails when they differ. next.config.js gives the skipped
+    // paths their own policy (docs/content-security-policy.md).
+    '/((?!api(?:/|$)|_next/static|_next/image|[^/]+\\.(?:png|jpe?g|gif|svg|webp|ico|js|css|json|xml|txt|mp3|map)$|(?:clear-cache|clear-all-caches|test-debug)\\.html$).*)',
     // Admin-auth-gated API surfaces (requiresAdminAuth decides per method/query)
     '/api/admin/:path*',
     '/api/feeds',

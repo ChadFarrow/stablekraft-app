@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
 import { Inter } from 'next/font/google'
 import './globals.css'
 import ServiceWorkerRegistration from '@/components/ServiceWorkerRegistration'
@@ -27,6 +28,7 @@ import GlobalErrorHandler from '@/components/GlobalErrorHandler'
 import { BackToTop } from '@/components/BackToTop'
 import KeyboardShortcutsProvider from '@/components/KeyboardShortcutsProvider'
 import LayoutRocketBackground from '@/components/LayoutRocketBackground'
+import { CSP_NONCE_HEADER } from '@/lib/csp-policy'
 
 
 
@@ -80,16 +82,21 @@ export const viewport = {
   viewportFit: 'cover',
 }
 
-export default function RootLayout({
+// Async, and it reads the request headers: that makes every page render per request, which
+// the nonce needs. A page prerendered at build time would carry no nonce, and the enforced
+// policy would refuse all of its scripts (docs/content-security-policy.md).
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
+  const nonce = (await headers()).get(CSP_NONCE_HEADER) ?? undefined
   return (
     <html lang="en">
       <head>
         {/* Early error suppression - runs before React loads */}
         <script
+          nonce={nonce}
           dangerouslySetInnerHTML={{
             __html: `
               (function() {
