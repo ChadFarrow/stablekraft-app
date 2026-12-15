@@ -104,10 +104,12 @@ test('fetch-rss: a browser navigation is refused; fetch() and server calls are n
   const nav = await GET(req(path, { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }));
   assert.equal(nav.status, 403);
   assertDownloadSafety(nav, 'navigation');
+  assert.match(nav.headers.get('vary') ?? '', /sec-fetch-mode/i);
   assert.equal(seen.length, 0, 'a refused navigation fetches nothing');
 
   const browserFetch = await GET(req(path, { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }));
   assert.equal(browserFetch.status, 200);
+  assert.match(browserFetch.headers.get('vary') ?? '', /sec-fetch-mode/i, 'a cached 200 must not answer a navigation');
   assert.equal(await browserFetch.text(), FEED_WITH_SCRIPT);
 });
 

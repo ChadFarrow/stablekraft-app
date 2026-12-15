@@ -151,7 +151,11 @@ async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
  * so the plain-text type changes nothing for them.
  */
 export async function GET(request: NextRequest) {
-  return withDownloadSafety(await handleGet(request));
+  const response = withDownloadSafety(await handleGet(request));
+  // A navigation gets a 403 and fetch() gets the feed, so the answer depends
+  // on Sec-Fetch-Mode: a cached 200 must not answer a navigation.
+  response.headers.append('Vary', 'Sec-Fetch-Mode');
+  return response;
 }
 
 async function handleGet(request: NextRequest): Promise<NextResponse> {
