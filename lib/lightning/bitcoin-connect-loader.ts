@@ -7,7 +7,7 @@
  *
  *   1. migrate a plain `bc:config` into the encrypted store (`wallet-store.ts`);
  *   2. import the library;
- *   3. `init()` with persistence off.
+ *   3. `init()` with persistence off and no connect from the page hash.
  *
  * Memoised: the first call does the work, every later call gets the same promise. A
  * failed import is not cached, so the next call tries again. `wallet-store.test.ts`
@@ -35,7 +35,11 @@ export function loadBitcoinConnect(): Promise<LoadedBitcoinConnect> {
       return 'kept-plain' as const;
     });
     const bc = await import('@getalby/bitcoin-connect');
-    bc.init({ appName: APP_NAME, showBalance: true, persistConnection: false });
+    // autoConnect: false — the library default (true) makes init() connect to an NWC string
+    // in the page hash (#/?nwc=…) when no connect is in progress. A saved wallet now
+    // reconnects only AFTER init(), so a crafted link would race it, and the first connect to
+    // finish is the one saved. This app never uses the hash flow.
+    bc.init({ appName: APP_NAME, showBalance: true, persistConnection: false, autoConnect: false });
     return { bc, migration };
   })();
   loading.catch(() => {

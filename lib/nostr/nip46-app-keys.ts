@@ -24,7 +24,7 @@
  * Tests: `lib/nostr/nip46-app-keys.test.ts`.
  */
 
-import { putVerified, type SecretStore } from '../secure-store';
+import { putVerified, type SecretStore, isSecretUnreadable } from '../secure-store';
 
 export interface AppKeyPair {
   privateKey: string;
@@ -215,6 +215,9 @@ export class AppKeyStore {
     try {
       await this.ensureLoaded();
     } catch (err) {
+      // Only a record that can never be read is dropped. A backend error (IndexedDB busy,
+      // quota) may pass, and the record may hold keys that other pairings still use.
+      if (!isSecretUnreadable(err)) throw err;
       console.warn('⚠️ NIP-46 app keys unreadable; starting a new key for this pairing:', err);
       await this.enqueue(async () => {
         if (this.deps.store) await this.deps.store.delete(SECRET_NAME);
@@ -256,9 +259,24 @@ export class AppKeyStore {
     return legacy ? trimHistory(legacy.current, legacy.history) : [];
   }
 
+  /**
+   * The state to change, or NOT_LOADED when the keys are in the encrypted store and not loaded:
+   * a write then would replace the saved keys with a near-empty set.
+   */
+  private stateForWrite(): KeyState {
+    if (this.state) return this.state;
+    const legacy = readLegacyKeys(this.deps.storage);
+    if (legacy) return legacy;
+    if (this.deps.storage.getItem(ENCRYPTED_MARKER_KEY) !== null) {
+      void this.ensureLoaded().catch(() => undefined);
+      throw new Error(NIP46_KEYS_NOT_LOADED);
+    }
+    return { current: null, history: [] };
+  }
+
   /** Make an older key current again (the signer answered to it). */
   setCurrent(keyPair: AppKeyPair): void {
-    const base = this.state ?? readLegacyKeys(this.deps.storage) ?? { current: null, history: [] };
+    const base = this.stateForWrite();
     const current = normalizeKeyPair(keyPair);
     this.state = { current, history: trimHistory(current, base.history) };
     this.persist();
@@ -266,7 +284,7 @@ export class AppKeyStore {
 
   /** Forget the current key (the history stays, for a signer that cached it). */
   clearCurrent(): void {
-    if (!this.state) this.state = readLegacyKeys(this.deps.storage) ?? { current: null, history: [] };
+    this.state = this.stateForWrite();
     this.state.current = null;
     this.persist();
   }

@@ -270,13 +270,12 @@ export default function AmberTestPage() {
       const { getOrCreateAppKeyPair, ensureAppKeysLoaded } = await import('@/lib/nostr/nip46-storage');
       await ensureAppKeysLoaded();
       const keyPair = getOrCreateAppKeyPair();
-      const { privateKey, publicKey } = keyPair;
+      const { publicKey } = keyPair;
       const token = customToken || `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
       
       // Store connection info (for backward compatibility with sessionStorage)
       const connectionInfo = {
         token,
-        privateKey,
         publicKey,
         relayUrl,
         createdAt: Date.now(),
@@ -297,14 +296,13 @@ export default function AmberTestPage() {
   const testNip46UriGeneration = async () => {
     addTestResult('NIP-46 URI Generation', 'pending', 'Generating nostrconnect:// URI...');
     try {
-      const { privateKey, publicKey } = generateKeyPair();
+      const { publicKey } = generateKeyPair();
       const relayUrl = customRelayUrl || getDefaultRelays()[0] || 'wss://relay.damus.io';
       const token = customToken || `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
       
       // Store connection info for later use
       const connectionInfo = {
         token,
-        privateKey,
         publicKey,
         relayUrl,
         createdAt: Date.now(),

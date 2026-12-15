@@ -127,6 +127,21 @@ test('the loader migrates before the import and turns persistence off', () => {
   assert.ok(migrateAt > 0 && importAt > migrateAt, 'the migration must run before the library is imported');
   const afterImport = src.slice(importAt);
   assert.match(afterImport, /\.init\(\{[^}]*persistConnection:\s*false/, 'init() must turn the library persistence off after the import');
+  assert.match(afterImport, /\.init\(\{[^}]*autoConnect:\s*false/, 'init() must not connect to an NWC string in the page hash');
+});
+
+test('every page that clears localStorage also deletes the encrypted store', () => {
+  // Before the store, localStorage.clear() removed the wallet and the app keys with it.
+  const offenders: string[] = [];
+  for (const file of readdirSync(join(ROOT, 'public'))) {
+    if (!/\.(html|js)$/.test(file) || /^(sw|workbox-.*)\.js$/.test(file)) continue;
+    // Comments out: a commented-out delete must not count.
+    const src = readFileSync(join(ROOT, 'public', file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const clearsAll = /localStorage\.clear\(\)/.test(src);
+    const deletesStore = /deleteDatabase\(\s*['"]stablekraft-secure['"]\s*\)|deleteDatabase\(\s*db\.name\s*\)/.test(src);
+    if (clearsAll && !deletesStore) offenders.push(file);
+  }
+  assert.deepEqual(offenders, []);
 });
 
 function listSourceFiles(dir: string, out: string[] = []): string[] {

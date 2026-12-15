@@ -41,6 +41,12 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
   The wallet picker, `detectWalletProviderType` and the post-login restore used to import the library
   themselves: with Data Saver on, the restore ran before `init()` and wrote a plain `bc:config`. A guard
   test now fails on any other import of the library.
+- **`init()` gets `autoConnect: false`.** The library default connects to an NWC string in the page hash
+  (`#/?nwc=…`) unless a connect is already in progress. The library's own load-time reconnect used to be that
+  connect; once the saved wallet reconnected only after `init()`, a crafted link raced it, and whichever
+  connect finished first was saved over the user's record (review of #358). The app never uses the hash flow.
+- **A page that clears localStorage also deletes the `stablekraft-secure` database** (`public/clear-cache.html`,
+  `public/clear-all-caches.html`): `localStorage.clear()` used to remove the wallet and the app keys with it.
 - **Delete a plain copy only after its encrypted copy reads back equal** (`putVerified`). With no usable
   store (outside a secure context: `crypto.subtle` does not exist on `http://<lan-ip>`; no IndexedDB),
   a plain copy that is already there stays and keeps working, and a NEW secret stays in memory only.
@@ -59,8 +65,11 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
   not loaded; every async entry point of `NIP46Client` awaits `ensureAppKeysLoaded()` first.
 - **A new pairing gets past an unreadable record; a restore does not.** `ensureAppKeysLoadedForNewPairing()`
   (the pasted bunker URI in `LoginModal`, the nostrconnect QR in `useNip46Connection`) deletes a record it
-  cannot decrypt and starts with no key: its pairings are lost either way, and without this no NIP-46 login
-  could succeed on the device again. Every restore path uses `ensureAppKeysLoaded()`, which never discards.
+  cannot decrypt (`SecretUnreadableError` from `lib/secure-store.ts`) and starts with no key: its pairings are lost
+  either way, and without this no NIP-46 login could succeed on the device again. A backend error (IndexedDB busy,
+  quota) is rethrown, never taken for "unreadable": it may pass, and the record may hold keys other pairings still use.
+  Every restore path uses `ensureAppKeysLoaded()`, which never discards. `setCurrent`/`clearCurrent` before the load
+  throw NOT LOADED for the same reason `getOrCreate` does: a write then would replace the saved keys.
 - **No private key in sessionStorage.** `nip46_pending_connection` carries the public key only.
 - **One wrap key per origin, made with `add`, not `put`,** so two tabs on a first visit cannot each write
   one and leave a record nobody can decrypt.

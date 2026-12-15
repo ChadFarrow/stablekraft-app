@@ -59,6 +59,21 @@ function isEncryptedRecord(value: unknown): value is EncryptedRecord {
   return r.v === 1 && r.iv instanceof Uint8Array && r.ct instanceof ArrayBuffer;
 }
 
+/**
+ * A record exists but can never be read: not a record, no wrap key, or the decrypt fails
+ * (the key it was written with is gone). Distinct from a backend error, which may pass.
+ */
+export class SecretUnreadableError extends Error {
+  constructor(detail: string) {
+    super(`secure-store: ${detail}`);
+    this.name = 'SecretUnreadableError';
+  }
+}
+
+export function isSecretUnreadable(err: unknown): boolean {
+  return err instanceof SecretUnreadableError || (err as Error | null)?.name === 'SecretUnreadableError';
+}
+
 export function createSecretStore(backend: SecretBackend, subtle: SubtleCrypto): SecretStore {
   let wrapKeyPromise: Promise<CryptoKey> | null = null;
 
@@ -98,12 +113,19 @@ export function createSecretStore(backend: SecretBackend, subtle: SubtleCrypto):
     },
 
     async get(name) {
+      // A failure of the backend itself (IndexedDB) propagates as it is: it may pass.
+      // A record that is there and cannot be read throws SecretUnreadableError: it will not.
       const record = await backend.get(recordKey(name));
       if (record === undefined || record === null) return null;
-      if (!isEncryptedRecord(record)) throw new Error('secure-store: unreadable record');
+      if (!isEncryptedRecord(record)) throw new SecretUnreadableError('unreadable record');
       const key = (await backend.get(WRAP_KEY_ID)) as CryptoKey | undefined;
-      if (!key) throw new Error('secure-store: record without a wrap key');
-      const plain = await subtle.decrypt({ name: 'AES-GCM', iv: record.iv as Uint8Array<ArrayBuffer> }, key, record.ct);
+      if (!key) throw new SecretUnreadableError('record without a wrap key');
+      let plain: ArrayBuffer;
+      try {
+        plain = await subtle.decrypt({ name: 'AES-GCM', iv: record.iv as Uint8Array<ArrayBuffer> }, key, record.ct);
+      } catch (err) {
+        throw new SecretUnreadableError(`decrypt failed (${(err as Error)?.name || 'error'})`);
+      }
       return new TextDecoder().decode(plain);
     },
 

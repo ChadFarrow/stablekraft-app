@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { createMemoryBackend, createSecretStore, putVerified, type SecretBackend } from './secure-store';
+import { createMemoryBackend, createSecretStore, isSecretUnreadable, putVerified, type SecretBackend } from './secure-store';
 
 const subtle = webcrypto.subtle as unknown as SubtleCrypto;
 
@@ -65,7 +65,7 @@ test('a record that cannot be decrypted throws, it never reads as absent', async
   await store.put('a', 'value');
   // Another key replaced the wrap key (profile damage): the record is now unreadable.
   backend.map.set('wrap-key', await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']));
-  await assert.rejects(createSecretStore(backend, subtle).get('a'));
+  await assert.rejects(createSecretStore(backend, subtle).get('a'), (err) => isSecretUnreadable(err));
 });
 
 test('putVerified is false when the backend fails, so a caller keeps its plain copy', async () => {
@@ -77,4 +77,12 @@ test('putVerified is false when the backend fails, so a caller keeps its plain c
   };
   assert.equal(await putVerified(createSecretStore(failing, subtle), 'a', 'v'), false);
   assert.equal(await putVerified(createSecretStore(createMemoryBackend(), subtle), 'a', 'v'), true);
+});
+
+test('a backend failure is not "unreadable": it may pass, so callers must not discard on it', async () => {
+  const backend = createMemoryBackend();
+  const store = createSecretStore(backend, subtle);
+  await store.put('a', 'x');
+  const failing = createSecretStore({ ...backend, get: async () => { throw new Error('IDB busy'); } }, subtle);
+  await assert.rejects(failing.get('a'), (err) => !isSecretUnreadable(err));
 });

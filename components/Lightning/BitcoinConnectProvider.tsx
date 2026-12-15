@@ -133,7 +133,8 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
 
       // Listen for connection events
       onConnected((provider) => {
-        console.log('\u2705 Bitcoin Connect: onConnected event', provider);
+        // Not the provider object: an NWC provider holds the connection secret.
+        console.log('\u2705 Bitcoin Connect: onConnected event');
         setProvider(provider);
         setIsConnected(true);
         setIsLoading(false);

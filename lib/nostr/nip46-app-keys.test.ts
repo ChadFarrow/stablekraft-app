@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { webcrypto, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { createMemoryBackend, createSecretStore, type SecretBackend } from '../secure-store';
+import { createMemoryBackend, createSecretStore, SecretUnreadableError, type SecretBackend } from '../secure-store';
 import {
   AppKeyStore,
   ENCRYPTED_MARKER_KEY,
@@ -132,7 +132,7 @@ test('a NEW pairing gets past an unreadable record: it is deleted and a new key 
   await first.keys.flush();
   let broken = true;
   const real = createSecretStore(backend, subtle);
-  const flaky = { ...real, get: async (name: string) => { if (broken) throw new Error('decrypt failed'); return real.get(name); } };
+  const flaky = { ...real, get: async (name: string) => { if (broken) throw new SecretUnreadableError('decrypt failed'); return real.get(name); } };
   const reload = new AppKeyStore({ storage: first.storage, store: flaky, generate });
   await reload.ensureLoadedForNewPairing();
   broken = false;
@@ -144,6 +144,37 @@ test('a NEW pairing gets past an unreadable record: it is deleted and a new key 
   assert.equal(next.getOrCreate().privateKey, fresh.privateKey, 'the new key is the one stored');
   assert.equal(first.storage.map.get(ENCRYPTED_MARKER_KEY), '1');
   noPrivateKeyIn(first.storage, fresh.privateKey);
+});
+
+test('a NEW pairing does not discard the record on a backend error that may pass', async () => {
+  const backend = createMemoryBackend();
+  const first = makeStore({}, backend);
+  await first.keys.ensureLoaded();
+  const old = first.keys.getOrCreate();
+  await first.keys.flush();
+  const real = createSecretStore(backend, subtle);
+  const busy = { ...real, get: async () => { throw new Error('IDB busy'); } };
+  const reload = new AppKeyStore({ storage: first.storage, store: busy, generate });
+  await assert.rejects(reload.ensureLoadedForNewPairing(), /IDB busy/);
+  const next = new AppKeyStore({ storage: first.storage, store: real, generate });
+  await next.ensureLoaded();
+  assert.equal(next.getOrCreate().privateKey, old.privateKey, 'the saved key is still there');
+});
+
+test('setCurrent and clearCurrent before the load throw NOT LOADED and leave the saved keys alone', async () => {
+  const backend = createMemoryBackend();
+  const first = makeStore({}, backend);
+  await first.keys.ensureLoaded();
+  const old = first.keys.getOrCreate();
+  await first.keys.flush();
+  const real = createSecretStore(backend, subtle);
+  const reload = new AppKeyStore({ storage: first.storage, store: real, generate });
+  assert.throws(() => reload.setCurrent(keyPair(5)), new RegExp(NIP46_KEYS_NOT_LOADED));
+  assert.throws(() => reload.clearCurrent(), new RegExp(NIP46_KEYS_NOT_LOADED));
+  await reload.flush();
+  const next = new AppKeyStore({ storage: first.storage, store: real, generate });
+  await next.ensureLoaded();
+  assert.equal(next.getOrCreate().privateKey, old.privateKey);
 });
 
 test('no store: the plain copy stays in use and is updated in place; a new key stays in memory only', async () => {
