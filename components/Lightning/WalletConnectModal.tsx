@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Puzzle, Zap, ClipboardPaste, ShieldCheck, RotateCcw } from 'lucide-react';
 import { useNostr } from '@/contexts/NostrContext';
+import { loadBitcoinConnect } from '@/lib/lightning/bitcoin-connect-loader';
 import {
   checkBackupExists,
   getCachedBackupExists,
@@ -144,7 +145,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
    * accepts a later one.
    */
   const waitForConnection = useCallback(async (): Promise<boolean> => {
-    const { onConnected } = await import('@getalby/bitcoin-connect');
+    const { onConnected } = (await loadBitcoinConnect()).bc;
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let ignoreImmediate = true;
@@ -176,7 +177,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
     setError(null);
     setIsConnecting(true);
     try {
-      const { connect } = await import('@getalby/bitcoin-connect');
+      const { connect } = (await loadBitcoinConnect()).bc;
       const connected = waitForConnection();
       connect({ connectorName: 'Browser Extension', connectorType: 'extension.generic' });
       if (await connected) {
@@ -203,7 +204,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
 
     setIsConnecting(true);
     try {
-      const { connectNWC } = await import('@getalby/bitcoin-connect');
+      const { connectNWC } = (await loadBitcoinConnect()).bc;
       const connected = waitForConnection();
       connectNWC(uri);
       if (await connected) {
@@ -275,7 +276,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
         setBackupState('none');
         return;
       }
-      const { connectNWC } = await import('@getalby/bitcoin-connect');
+      const { connectNWC } = (await loadBitcoinConnect()).bc;
       const connected = waitForConnection();
       connectNWC(uri);
       if (await connected) {

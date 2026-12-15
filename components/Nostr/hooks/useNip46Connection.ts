@@ -177,8 +177,9 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     setNip46Client(null);
 
     // Get or create a persistent app key pair (encrypted at rest: load it first)
-    const { getOrCreateAppKeyPair, ensureAppKeysLoaded } = await import('@/lib/nostr/nip46-storage');
-    await ensureAppKeysLoaded();
+    // A new pairing: an unreadable old record must not block it.
+    const { getOrCreateAppKeyPair, ensureAppKeysLoadedForNewPairing } = await import('@/lib/nostr/nip46-storage');
+    await ensureAppKeysLoadedForNewPairing();
     const keyPair = getOrCreateAppKeyPair();
     const { publicKey } = keyPair;
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
-import { APP_NAME } from '@/lib/constants';
+import { loadBitcoinConnect } from '@/lib/lightning/bitcoin-connect-loader';
 import type { WebLNProvider } from '@webbtc/webln-types';
 import { LIGHTNING_CONFIG } from '@/lib/lightning/config';
 import { useNostr } from '@/contexts/NostrContext';
@@ -23,7 +23,6 @@ import {
   forgetWallet,
   hasSavedWalletHint,
   loadSavedWallet,
-  migrateWalletConfig,
   rememberConnectedWallet,
 } from '@/lib/lightning/wallet-store';
 
@@ -127,18 +126,10 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
     if (bitcoinConnectReadyRef.current) return bitcoinConnectReadyRef.current;
 
     bitcoinConnectReadyRef.current = (async () => {
-      const migration = await migrateWalletConfig().catch((err) => {
-        console.warn('⚠️ Wallet store: migration failed, keeping the old copy:', err);
-        return 'kept-plain' as const;
-      });
-
-      const { init, onConnected, onDisconnected, connect: connectSaved, getConnectorConfig } =
-        await import('@getalby/bitcoin-connect');
-      init({
-        appName: APP_NAME,
-        showBalance: true,
-        persistConnection: false,
-      });
+      // Steps 1 and 2 (and the import) happen in the loader, which every caller of the
+      // library goes through: lib/lightning/bitcoin-connect-loader.ts.
+      const { bc, migration } = await loadBitcoinConnect();
+      const { onConnected, onDisconnected, connect: connectSaved, getConnectorConfig } = bc;
 
       // Listen for connection events
       onConnected((provider) => {
@@ -741,7 +732,10 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
           localStorage.setItem('wallet_manually_disconnected', 'false');
           setManuallyDisconnected(false);
 
-          const { connectNWC } = await import('@getalby/bitcoin-connect');
+          // Data Saver may have deferred the library: load it, with its listeners, first,
+          // so the restored connection is saved encrypted (onConnected), never as plain bc:config.
+          await ensureBitcoinConnect();
+          const { connectNWC } = (await loadBitcoinConnect()).bc;
           connectNWC(uri);
           console.log('🔄 Restoring wallet from Nostr backup after sign-in');
           const { toast } = await import('@/components/Toast');
@@ -787,7 +781,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
   const disconnectWallet = async () => {
     try {
       console.log('🔌 Disconnecting wallet...');
-      const bitcoinConnect = await import('@getalby/bitcoin-connect');
+      const bitcoinConnect = (await loadBitcoinConnect()).bc;
 
       // Mark as manually disconnected to prevent auto-reconnect
       setManuallyDisconnected(true);

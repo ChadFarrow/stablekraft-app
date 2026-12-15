@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createMemoryBackend, createSecretStore, type SecretBackend } from '../secure-store';
 import {
@@ -120,12 +120,45 @@ test('parseConnectorConfig keeps only the known fields', () => {
 
 // ── guards on the callers ─────────────────────────────────────────────────
 
-test('BitcoinConnectProvider: persistence off, migrate before the import, clear only on Disconnect', () => {
-  const src = readFileSync(join(ROOT, 'components/Lightning/BitcoinConnectProvider.tsx'), 'utf8');
-  assert.match(src, /persistConnection:\s*false/, 'init() must turn the library persistence off');
+test('the loader migrates before the import and turns persistence off', () => {
+  const src = readFileSync(join(ROOT, 'lib/lightning/bitcoin-connect-loader.ts'), 'utf8');
   const migrateAt = src.indexOf('await migrateWalletConfig()');
   const importAt = src.indexOf("await import('@getalby/bitcoin-connect')");
   assert.ok(migrateAt > 0 && importAt > migrateAt, 'the migration must run before the library is imported');
+  const afterImport = src.slice(importAt);
+  assert.match(afterImport, /\.init\(\{[^}]*persistConnection:\s*false/, 'init() must turn the library persistence off after the import');
+});
+
+function listSourceFiles(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    if (name === 'node_modules' || name.startsWith('.')) continue;
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) listSourceFiles(full, out);
+    else if (/\.(ts|tsx|mjs|js)$/.test(name)) out.push(full);
+  }
+  return out;
+}
+
+test('nothing imports bitcoin-connect except through the loader', () => {
+  // The library reconnects from plain bc:config at module load and writes a plain copy
+  // on every connect until init() runs: an import that skips the loader skips both guards.
+  const offenders: string[] = [];
+  for (const dir of ['app', 'components', 'contexts', 'hooks', 'lib']) {
+    for (const file of listSourceFiles(join(ROOT, dir))) {
+      const rel = file.slice(ROOT.length + 1);
+      if (rel === 'lib/lightning/bitcoin-connect-loader.ts' || /\.test\.ts$/.test(rel)) continue;
+      const src = readFileSync(file, 'utf8');
+      const dynamic = /import\(\s*['"]@getalby\/bitcoin-connect['"]\s*\)/.test(src);
+      const staticValue = /^\s*import\s+(?!type\b)[^;]*from\s+['"]@getalby\/bitcoin-connect['"]/m.test(src);
+      if (dynamic || staticValue) offenders.push(rel);
+    }
+  }
+  assert.deepEqual(offenders, [], 'use loadBitcoinConnect() from lib/lightning/bitcoin-connect-loader.ts');
+});
+
+test('BitcoinConnectProvider: loads through the loader, clears only on Disconnect', () => {
+  const src = readFileSync(join(ROOT, 'components/Lightning/BitcoinConnectProvider.tsx'), 'utf8');
+  assert.match(src, /await loadBitcoinConnect\(\)/);
   assert.ok(!/requestProvider\(\)/.test(src.replace(/\/\/.*$/gm, '')), 'requestProvider() opens the library modal');
   const onDisconnected = src.slice(src.indexOf('onDisconnected(() => {'), src.indexOf('onDisconnected(() => {') + 400);
   assert.ok(!onDisconnected.includes('forgetWallet'), 'the library fires onDisconnected on a failed connect');

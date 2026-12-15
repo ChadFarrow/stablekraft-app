@@ -124,6 +124,28 @@ test('an encrypted record that cannot be read rejects the load and makes no key'
   assert.equal(generated, before);
 });
 
+test('a NEW pairing gets past an unreadable record: it is deleted and a new key is stored', async () => {
+  const backend = createMemoryBackend();
+  const first = makeStore({}, backend);
+  await first.keys.ensureLoaded();
+  const old = first.keys.getOrCreate();
+  await first.keys.flush();
+  let broken = true;
+  const real = createSecretStore(backend, subtle);
+  const flaky = { ...real, get: async (name: string) => { if (broken) throw new Error('decrypt failed'); return real.get(name); } };
+  const reload = new AppKeyStore({ storage: first.storage, store: flaky, generate });
+  await reload.ensureLoadedForNewPairing();
+  broken = false;
+  const fresh = reload.getOrCreate();
+  assert.notEqual(fresh.privateKey, old.privateKey);
+  await reload.flush();
+  const next = new AppKeyStore({ storage: first.storage, store: real, generate });
+  await next.ensureLoaded();
+  assert.equal(next.getOrCreate().privateKey, fresh.privateKey, 'the new key is the one stored');
+  assert.equal(first.storage.map.get(ENCRYPTED_MARKER_KEY), '1');
+  noPrivateKeyIn(first.storage, fresh.privateKey);
+});
+
 test('no store: the plain copy stays in use and is updated in place; a new key stays in memory only', async () => {
   const current = keyPair(30);
   const storage = memoryStorage({ [LEGACY_APP_KEY]: JSON.stringify(current) });

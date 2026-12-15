@@ -1197,21 +1197,35 @@ async function runSigner(ctx: Ctx, name: string, p: Page, how: 'extension' | 'bu
   section(`${name}: sign in`);
   await signIn(p, how, ctx, bunkerUri);
   if (how === 'bunker') {
-    // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts): after a real
-    // bunker login no private key may sit in plain localStorage or sessionStorage.
-    const plain = await p.evaluate<{ marker: string | null; withKey: string[] }>(`(() => {
-      const withKey = [];
-      for (const s of [localStorage, sessionStorage]) {
-        for (let i = 0; i < s.length; i++) {
-          const k = s.key(i);
-          if (/"privateKey"\s*:/.test(s.getItem(k) || '')) withKey.push(k);
+    // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts). Decrypt the
+    // record in the page, then look for each private key BY VALUE in every localStorage and
+    // sessionStorage entry, so a copy under any name (ours, nostr-login's) is found.
+    const atRest = await p.evaluate<{ marker: string | null; keys: number; found: string[]; error?: string }>(`(async () => {
+      try {
+        const db = await new Promise((ok, no) => { const r = indexedDB.open('stablekraft-secure'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+        const get = (id) => new Promise((ok, no) => { const r = db.transaction('kv').objectStore('kv').get(id); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+        const wrap = await get('wrap-key');
+        const rec = await get('secret:nip46-app-keys');
+        db.close();
+        if (!wrap || !rec) return { marker: localStorage.getItem('sk_nip46_keys_encrypted'), keys: 0, found: [], error: 'no encrypted record' };
+        const plain = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, wrap, rec.ct)));
+        const secrets = [plain.current, ...(plain.history || [])].filter(Boolean).map((k) => k.privateKey);
+        const found = [];
+        for (const [label, s] of [['localStorage', localStorage], ['sessionStorage', sessionStorage]]) {
+          for (let i = 0; i < s.length; i++) {
+            const k = s.key(i);
+            const v = s.getItem(k) || '';
+            if (secrets.some((x) => v.includes(x))) found.push(label + ':' + k);
+          }
         }
+        return { marker: localStorage.getItem('sk_nip46_keys_encrypted'), keys: secrets.length, found };
+      } catch (err) {
+        return { marker: null, keys: 0, found: [], error: String(err) };
       }
-      return { marker: localStorage.getItem('sk_nip46_keys_encrypted'), withKey };
     })()`);
     check(
-      plain.marker === '1' && plain.withKey.length === 0,
-      `the app key is encrypted at rest (marker ${plain.marker}; plain keys in: ${plain.withKey.join(', ') || 'none'})`,
+      atRest.marker === '1' && atRest.keys > 0 && atRest.found.length === 0 && !atRest.error,
+      `the app key is encrypted at rest: ${atRest.keys} key(s) in the record, found in plain storage: ${atRest.found.join(', ') || 'nowhere'}${atRest.error ? ` (${atRest.error})` : ''}`,
     );
   }
   const start = await readList(ctx);

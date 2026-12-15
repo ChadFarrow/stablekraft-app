@@ -330,6 +330,15 @@ export async function ensureAppKeysLoaded(): Promise<void> {
 }
 
 /**
+ * ensureAppKeysLoaded() for a NEW pairing: an unreadable encrypted record is dropped
+ * instead of blocking the login forever. Never use it to restore a saved connection.
+ */
+export async function ensureAppKeysLoadedForNewPairing(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  await getAppKeyStore().ensureLoadedForNewPairing();
+}
+
+/**
  * Move plain app keys into the encrypted store now, if there are any. Called once on
  * app load, so the plain copies do not wait for the next NIP-46 use (a signed-out user
  * may not have one for months). Costs one localStorage read when there is nothing to do.

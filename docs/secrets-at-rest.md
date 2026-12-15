@@ -1,6 +1,7 @@
 # Secrets at rest in the browser
 
 Read this before you edit `lib/secure-store.ts`, `lib/lightning/wallet-store.ts`,
+`lib/lightning/bitcoin-connect-loader.ts`,
 `lib/nostr/nip46-app-keys.ts`, the app-key functions in `lib/nostr/nip46-storage.ts`, the
 wallet setup in `components/Lightning/BitcoinConnectProvider.tsx` (`ensureBitcoinConnect`,
 `disconnectWallet`), or any code that stores a key, a token or a connection string in the browser.
@@ -33,9 +34,13 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
 
 ## Rules (each one was a real failure mode)
 
-- **Migrate before the import.** bitcoin-connect reconnects from `bc:config` at module load, before
-  `init()` runs. `ensureBitcoinConnect` therefore migrates first, then imports, then calls
-  `init({ persistConnection: false })` and connects from the encrypted copy itself.
+- **Migrate before the import, and import only through the loader.** bitcoin-connect reconnects from
+  `bc:config` at module load, and writes a plain copy on every connect until `init()` turns persistence
+  off. `loadBitcoinConnect()` (`lib/lightning/bitcoin-connect-loader.ts`) migrates, imports, then calls
+  `init({ persistConnection: false })`, once; `ensureBitcoinConnect` then connects from the encrypted copy.
+  The wallet picker, `detectWalletProviderType` and the post-login restore used to import the library
+  themselves: with Data Saver on, the restore ran before `init()` and wrote a plain `bc:config`. A guard
+  test now fails on any other import of the library.
 - **Delete a plain copy only after its encrypted copy reads back equal** (`putVerified`). With no usable
   store (outside a secure context: `crypto.subtle` does not exist on `http://<lan-ip>`; no IndexedDB),
   a plain copy that is already there stays and keeps working, and a NEW secret stays in memory only.
@@ -52,6 +57,10 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
   there is none, and a new key is a silent re-pair: the bunker no longer knows the app and every sign
   request hangs. It throws `NIP46_KEYS_NOT_LOADED` when the marker says encrypted keys exist and they are
   not loaded; every async entry point of `NIP46Client` awaits `ensureAppKeysLoaded()` first.
+- **A new pairing gets past an unreadable record; a restore does not.** `ensureAppKeysLoadedForNewPairing()`
+  (the pasted bunker URI in `LoginModal`, the nostrconnect QR in `useNip46Connection`) deletes a record it
+  cannot decrypt and starts with no key: its pairings are lost either way, and without this no NIP-46 login
+  could succeed on the device again. Every restore path uses `ensureAppKeysLoaded()`, which never discards.
 - **No private key in sessionStorage.** `nip46_pending_connection` carries the public key only.
 - **One wrap key per origin, made with `add`, not `put`,** so two tabs on a first visit cannot each write
   one and leave a record nobody can decrypt.
@@ -66,4 +75,4 @@ E2E_ONLY=nip46 npm run e2e:signers   # a real nak bunker; checks the app key is 
 
 The unit tests also guard the callers: `persistConnection: false`, the migration before the import, no
 `requestProvider()`, no `bc:config` access outside the wallet store, and no plain app-key storage key
-outside `nip46-app-keys.ts`.
+outside `nip46-app-keys.ts`, and no import of bitcoin-connect outside the loader.

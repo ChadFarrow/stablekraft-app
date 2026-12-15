@@ -204,6 +204,27 @@ export class AppKeyStore {
     this.settled = true;
   }
 
+  /**
+   * For a NEW pairing only (a bunker:// URI the user pasted, or a nostrconnect:// QR).
+   * Loads like ensureLoaded(); if the encrypted record cannot be read, deletes it and
+   * starts with no key. The pairings of that record are lost either way (their keys cannot
+   * be read), and without this no NIP-46 login could ever succeed on this device again.
+   * A restore of a saved connection must use ensureLoaded(), which never discards.
+   */
+  async ensureLoadedForNewPairing(): Promise<void> {
+    try {
+      await this.ensureLoaded();
+    } catch (err) {
+      console.warn('⚠️ NIP-46 app keys unreadable; starting a new key for this pairing:', err);
+      await this.enqueue(async () => {
+        if (this.deps.store) await this.deps.store.delete(SECRET_NAME);
+        this.deps.storage.removeItem(ENCRYPTED_MARKER_KEY);
+        this.state = this.state ?? { current: null, history: [] };
+        this.settled = true;
+      });
+    }
+  }
+
   /** The app keypair, made on first use. Synchronous: see the header for the three cases. */
   getOrCreate(): AppKeyPair {
     if (!this.state) {

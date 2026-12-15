@@ -6,7 +6,7 @@ import Image from 'next/image';
 import { createPortal } from 'react-dom';
 import { NIP46Client } from '@/lib/nostr/nip46-client';
 import { getUnifiedSigner } from '@/lib/nostr/signer';
-import { saveNIP46Connection } from '@/lib/nostr/nip46-storage';
+import { ensureAppKeysLoadedForNewPairing, saveNIP46Connection } from '@/lib/nostr/nip46-storage';
 import Nip46Connect from './Nip46Connect';
 import { useNip46Connection } from './hooks';
 import {
@@ -103,6 +103,8 @@ export default function LoginModal({ onClose }: LoginModalProps) {
         console.warn('⚠️ LoginModal: Bunker URI has no secret= parameter. The signer will need to manually approve.');
       }
 
+      // A new pairing: an unreadable old app-key record must not block it (nip46-app-keys.ts).
+      await ensureAppKeysLoadedForNewPairing();
       const client = new NIP46Client();
       await client.connect(uri, token, true);
       nip46ClientRef.current = client;
