@@ -3,6 +3,8 @@
  * Detects wallet provider type and infers Lightning Address for Coinos users
  */
 
+import { loadBitcoinConnect } from './bitcoin-connect-loader';
+
 export type WalletProviderType = 'coinos' | 'alby' | 'alby-hub' | 'nwc' | 'extension' | 'unknown';
 
 export interface WalletInfo {
@@ -27,7 +29,7 @@ export async function detectWalletProviderType(): Promise<{
   nwcPubkey?: string;
 }> {
   try {
-    const { getConnectorConfig } = await import('@getalby/bitcoin-connect');
+    const { getConnectorConfig } = (await loadBitcoinConnect()).bc;
     const config = getConnectorConfig();
 
     if (!config) {

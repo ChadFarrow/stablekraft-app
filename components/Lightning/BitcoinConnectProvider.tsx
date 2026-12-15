@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
-import { APP_NAME } from '@/lib/constants';
+import { loadBitcoinConnect } from '@/lib/lightning/bitcoin-connect-loader';
 import type { WebLNProvider } from '@webbtc/webln-types';
 import { LIGHTNING_CONFIG } from '@/lib/lightning/config';
 import { useNostr } from '@/contexts/NostrContext';
@@ -19,6 +19,12 @@ import { isDataSaverOn } from '@/lib/data-saver';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { buildKeysendCustomRecords, ROUTING_RECORD_REFUSED_ERROR } from '@/lib/lightning/routing-record';
 import { walletCallStopped, WALLET_CALL_STOPPED_ERROR, type WalletCallOptions } from '@/lib/lightning/wallet-call';
+import {
+  forgetWallet,
+  hasSavedWalletHint,
+  loadSavedWallet,
+  rememberConnectedWallet,
+} from '@/lib/lightning/wallet-store';
 
 interface BitcoinConnectContextType {
   isConnected: boolean;
@@ -101,38 +107,62 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
    * Load and initialise bitcoin-connect, exactly once, whenever it is first
    * needed. Idempotent: every caller gets the same promise.
    *
-   * Extracted so Data Saver can DEFER it. `init()` configures persistence, the
-   * auto-reconnect from localStorage['bc:config'] and the appName handed to NWC
-   * connectors, so it has to have run before any wallet action — which is why
-   * every path that opens the wallet modal calls this first.
+   * Extracted so Data Saver can DEFER it. `init()` configures persistence and the
+   * appName handed to NWC connectors, so it has to have run before any wallet
+   * action — which is why every path that opens the wallet modal calls this first.
+   *
+   * The saved wallet is encrypted at rest (`lib/lightning/wallet-store.ts`), not
+   * the library's plain `bc:config`. Order matters:
+   *   1. migrate a plain `bc:config` BEFORE the import — the library reconnects
+   *      from that key at module load, before init() can turn persistence off;
+   *   2. init with `persistConnection: false`, so no new plain copy is written;
+   *   3. reconnect from the encrypted copy ourselves.
+   * The connection is saved in onConnected and deleted only by the user's
+   * Disconnect (disconnectWallet) — never in onDisconnected, which the library
+   * also fires when a connect fails.
    */
   const bitcoinConnectReadyRef = useRef<Promise<void> | null>(null);
   const ensureBitcoinConnect = useCallback((): Promise<void> => {
     if (bitcoinConnectReadyRef.current) return bitcoinConnectReadyRef.current;
 
-    bitcoinConnectReadyRef.current = import('@getalby/bitcoin-connect').then(
-      ({ init, onConnected, onDisconnected }) => {
-        init({
-          appName: APP_NAME,
-          showBalance: true,
-        });
+    bitcoinConnectReadyRef.current = (async () => {
+      // Steps 1 and 2 (and the import) happen in the loader, which every caller of the
+      // library goes through: lib/lightning/bitcoin-connect-loader.ts.
+      const { bc, migration } = await loadBitcoinConnect();
+      const { onConnected, onDisconnected, connect: connectSaved, getConnectorConfig } = bc;
 
-        // Listen for connection events
-        onConnected((provider) => {
-          console.log('\u2705 Bitcoin Connect: onConnected event', provider);
-          setProvider(provider);
-          setIsConnected(true);
-          setIsLoading(false);
-          console.log('\u2705 State updated: isConnected = true');
-        });
+      // Listen for connection events
+      onConnected((provider) => {
+        // Not the provider object: an NWC provider holds the connection secret.
+        console.log('\u2705 Bitcoin Connect: onConnected event');
+        setProvider(provider);
+        setIsConnected(true);
+        setIsLoading(false);
+        console.log('\u2705 State updated: isConnected = true');
+        const config = getConnectorConfig();
+        if (config) {
+          void rememberConnectedWallet(config).then((saved) => {
+            if (!saved) console.warn('⚠️ Wallet store unavailable: this connection is kept for this session only.');
+          });
+        }
+      });
 
-        onDisconnected(() => {
-          console.log('\ud83d\udd0c Bitcoin Connect: onDisconnected event');
-          setProvider(null);
-          setIsConnected(false);
-        });
+      onDisconnected(() => {
+        console.log('\ud83d\udd0c Bitcoin Connect: onDisconnected event');
+        setProvider(null);
+        setIsConnected(false);
+      });
+
+      // 'kept-plain': there is no usable store, and the library has already started
+      // its own reconnect from the plain copy it found at import.
+      if (migration !== 'kept-plain' && !getConnectorConfig()) {
+        const saved = await loadSavedWallet();
+        if (saved) {
+          console.log('🔄 Reconnecting the saved wallet');
+          connectSaved(saved as Parameters<typeof connectSaved>[0]);
+        }
       }
-    );
+    })();
 
     return bitcoinConnectReadyRef.current;
   }, []);
@@ -145,25 +175,26 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
     // The WebLN auto-connect for Alby is guarded separately below.
     //
     // Still required even though wallet selection is now our own modal: init()
-    // configures persistence, the auto-reconnect from localStorage['bc:config'],
-    // and the appName passed to NWC connectors.
+    // configures persistence and the appName passed to NWC connectors, and
+    // ensureBitcoinConnect reconnects the saved wallet.
     if (typeof window !== 'undefined') {
       /**
        * Data Saver defers this 398 KB chunk — but ONLY when there is provably
        * nothing for it to do.
        *
        * Everything the eager load accomplishes needs a wallet that already
-       * exists: the auto-reconnect reads localStorage['bc:config'], and the
-       * listeners below cannot fire without one. With neither that key nor a
-       * pending post-login restore, this import is 398 KB on the critical path
-       * of every page in the app in exchange for nothing at all.
+       * exists: the reconnect needs a saved wallet (hasSavedWalletHint: the
+       * encrypted record's meta key, or a plain bc:config not yet migrated), and
+       * the listeners below cannot fire without one. With neither a saved wallet
+       * nor a pending post-login restore, this import is 398 KB on the critical
+       * path of every page in the app in exchange for nothing at all.
        *
        * So a user who HAS connected a wallet keeps today's behaviour exactly,
        * in either mode. A user who has not gets the bytes back, and
        * `ensureBitcoinConnect` runs the moment they open the wallet modal.
        */
       const hasWalletToRestore =
-        localStorage.getItem('bc:config') !== null ||
+        hasSavedWalletHint(localStorage) ||
         localStorage.getItem('wallet_restore_after_login') === 'true';
 
       if (isDataSaverOn() && !hasWalletToRestore) {
@@ -184,42 +215,16 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
           localStorage.setItem('wallet_manually_disconnected', 'false');
           setManuallyDisconnected(false);
 
-          // Force wallet reconnection after Nostr login by calling requestProvider.
-          //
-          // requestProvider() LAUNCHES THE BITCOIN CONNECT MODAL when no provider
-          // is available, so it must only be called when a saved connection
-          // actually exists — otherwise logging in with Nostr pops up the very
-          // modal we replaced.
-          //
-          // The check reads localStorage['bc:config'] rather than
-          // getConnectorConfig(): the library kicks off its own reconnect from
-          // that key at module-load time, so the in-memory connectorConfig is
-          // still undefined while that attempt is in flight. localStorage is the
-          // durable signal for "this user had a wallet".
-          import('@getalby/bitcoin-connect').then(async ({ requestProvider }) => {
-            try {
-              if (!localStorage.getItem('bc:config')) {
-                console.log('ℹ️ No saved wallet config — skipping restore (would open the wallet modal)');
-                return; // the finally below still clears isLoading
-              }
-              console.log('🔍 Restoring wallet connection after Nostr login...');
-              const restoredProvider = await requestProvider();
-              if (restoredProvider) {
-                console.log('✅ Wallet successfully restored after Nostr login');
-                setProvider(restoredProvider);
-                setIsConnected(true);
-              }
-            } catch (err) {
-              console.warn('⚠️ Failed to restore wallet after Nostr login:', err);
-            } finally {
-              setIsLoading(false);
-            }
-          });
+          // No requestProvider() here any more. It LAUNCHES the Bitcoin Connect
+          // modal whenever no provider exists yet — and while the saved wallet
+          // is still reconnecting there is none — so it could pop up the very
+          // modal we replaced. ensureBitcoinConnect() has already started the
+          // reconnect from the encrypted copy; onConnected reports it.
+          setIsLoading(false);
         } else {
-          // Normal page load: Don't call requestProvider to avoid unwanted popups
-          // Bitcoin Connect will automatically reconnect via onConnected event if:
-          // 1. A saved connection exists in localStorage
-          // 2. The connection is still valid
+          // Normal page load: Don't call requestProvider to avoid unwanted popups.
+          // ensureBitcoinConnect() reconnects a saved wallet; onConnected fires if
+          // the connection is still valid.
           console.log('ℹ️ Bitcoin Connect initialized. Will auto-reconnect via onConnected event if saved connection exists.');
           setIsLoading(false);
         }
@@ -665,7 +670,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         if (cancelled) return;
         localStorage.removeItem(PENDING_NWC_BACKUP_OFFER_KEY);
 
-        if (!getConnectedNwcUri()) {
+        if (!(await getConnectedNwcUri())) {
           // ── No wallet here: bring the saved one across ──────────────────
           //
           // NOT gated on `wallet_manually_disconnected`. It used to be, on the
@@ -728,7 +733,10 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
           localStorage.setItem('wallet_manually_disconnected', 'false');
           setManuallyDisconnected(false);
 
-          const { connectNWC } = await import('@getalby/bitcoin-connect');
+          // Data Saver may have deferred the library: load it, with its listeners, first,
+          // so the restored connection is saved encrypted (onConnected), never as plain bc:config.
+          await ensureBitcoinConnect();
+          const { connectNWC } = (await loadBitcoinConnect()).bc;
           connectNWC(uri);
           console.log('🔄 Restoring wallet from Nostr backup after sign-in');
           const { toast } = await import('@/components/Toast');
@@ -774,14 +782,17 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
   const disconnectWallet = async () => {
     try {
       console.log('🔌 Disconnecting wallet...');
-      const bitcoinConnect = await import('@getalby/bitcoin-connect');
+      const bitcoinConnect = (await loadBitcoinConnect()).bc;
 
       // Mark as manually disconnected to prevent auto-reconnect
       setManuallyDisconnected(true);
       localStorage.setItem('wallet_manually_disconnected', 'true');
 
-      // Call disconnect - Bitcoin Connect will handle its own localStorage
+      // Call disconnect, then delete every local copy of the connection: the
+      // encrypted record, its meta key and any plain bc:config. Only this path
+      // clears it (see ensureBitcoinConnect). The Nostr backup stays — see above.
       await bitcoinConnect.disconnect();
+      await forgetWallet();
 
       // Force state updates immediately
       setProvider(null);
@@ -793,6 +804,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       // Force disconnect even if there's an error
       setManuallyDisconnected(true);
       localStorage.setItem('wallet_manually_disconnected', 'true');
+      await forgetWallet().catch(() => undefined);
 
       setProvider(null);
       setIsConnected(false);

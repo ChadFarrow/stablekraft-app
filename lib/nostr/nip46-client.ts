@@ -10,7 +10,7 @@ import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
-import { saveNIP46Connection, loadNIP46Connection, getOrCreateAppKeyPair, clearNIP46Connection, NIP46Connection, getAppKeyPairHistory, AppKeyPair } from './nip46-storage';
+import { saveNIP46Connection, loadNIP46Connection, getOrCreateAppKeyPair, clearNIP46Connection, NIP46Connection, getAppKeyPairHistory, AppKeyPair, ensureAppKeysLoaded, setCurrentAppKeyPair } from './nip46-storage';
 import { npubToPublicKey, publicKeyToNpub, hexToBytes } from './keys';
 import { isIOS } from '@/lib/utils/device';
 
@@ -278,6 +278,9 @@ export class NIP46Client {
    * Connect using bunker:// URI (relay-based for mobile signers like Aegis)
    */
   private async connectBunker(bunkerUri: string): Promise<void> {
+    // The app keys are encrypted at rest; load them before anything reads one
+    // (lib/nostr/nip46-app-keys.ts: "not loaded" must never become a new key).
+    await ensureAppKeysLoaded();
     // Clear rate limits for fresh connection attempt
     this.lastRequestTime.clear();
     this.debugLog('🔄 NIP-46: Cleared rate limits for fresh bunker connection');
@@ -533,6 +536,7 @@ export class NIP46Client {
     if (!this.connection) {
       throw new Error('No connection configured');
     }
+    await ensureAppKeysLoaded();
     
     // CRITICAL: Ensure we're using a valid WebSocket URL, not a bunker:// URI
     // If relayUrl is a bunker:// URI, extract the actual relay URL
@@ -587,34 +591,21 @@ export class NIP46Client {
       throw err;
     }
 
-    // Get the app's key pair - prefer persistent key pair, fall back to sessionStorage
+    // Get the app's persistent key pair (encrypted at rest, loaded above). The old
+    // fallback to a plain private key in sessionStorage is gone: nothing writes one now.
     let connectionInfo: any = null;
     let appPubkey: string;
     let appPrivateKey: string;
     
-    // First, try to get persistent app key pair from localStorage
     if (typeof window !== 'undefined') {
-      try {
-        const keyPair = getOrCreateAppKeyPair();
-        appPubkey = keyPair.publicKey;
-        appPrivateKey = keyPair.privateKey;
-        connectionInfo = {
-          publicKey: appPubkey,
-          privateKey: appPrivateKey,
-        };
-        this.debugLog('✅ NIP-46: Using persistent app key pair for connection');
-      } catch (keyPairError) {
-        console.warn('⚠️ NIP-46: Failed to get persistent key pair, trying sessionStorage:', keyPairError);
-        // Fall back to sessionStorage for backward compatibility
-        const pendingConnection = sessionStorage.getItem('nip46_pending_connection');
-        if (pendingConnection) {
-          connectionInfo = JSON.parse(pendingConnection);
-          appPubkey = connectionInfo.publicKey;
-          appPrivateKey = connectionInfo.privateKey;
-        } else {
-          throw new Error('No app key pair found (neither persistent nor session)');
-        }
-      }
+      const keyPair = getOrCreateAppKeyPair();
+      appPubkey = keyPair.publicKey;
+      appPrivateKey = keyPair.privateKey;
+      connectionInfo = {
+        publicKey: appPubkey,
+        privateKey: appPrivateKey,
+      };
+      this.debugLog('✅ NIP-46: Using persistent app key pair for connection');
     } else {
       throw new Error('Cannot access localStorage on server');
     }
@@ -1507,8 +1498,8 @@ export class NIP46Client {
                     const conversationKey = nip44.getConversationKey(cachedKeyBytes, signerPubkey);
                     decryptedContent = nip44.decrypt(event.content, conversationKey);
                     content = JSON.parse(decryptedContent);
-                    // Update localStorage and connectionInfo
-                    localStorage.setItem('nostr_nip46_app_keypair', JSON.stringify(cached));
+                    // Make it current again (encrypted store) and update connectionInfo
+                    setCurrentAppKeyPair(cached);
                     if (connectionInfo) {
                       connectionInfo.privateKey = cached.privateKey;
                       connectionInfo.publicKey = cached.publicKey;
@@ -1533,8 +1524,8 @@ export class NIP46Client {
                       // Cache this index for next time
                       this.lastSuccessfulKeyPairIndex = i;
 
-                      // Update localStorage to use this old keypair so future events work
-                      localStorage.setItem('nostr_nip46_app_keypair', JSON.stringify(oldKeyPair));
+                      // Make this old keypair current again so future events work
+                      setCurrentAppKeyPair(oldKeyPair);
 
                       // Update connectionInfo reference
                       if (connectionInfo) {
@@ -2839,31 +2830,19 @@ export class NIP46Client {
     if (!this.relayClient || !this.connection) {
       throw new Error('Relay client not initialized');
     }
+    await ensureAppKeysLoaded();
 
-    // Get connection info
-    // Get the app's key pair - prefer persistent key pair, fall back to sessionStorage
+    // Get the app's persistent key pair (encrypted at rest, loaded above).
     let connectionInfo: any = null;
     let appPubkey: string;
     
-    // First, try to get persistent app key pair from localStorage
     if (typeof window !== 'undefined') {
-      try {
-        const keyPair = getOrCreateAppKeyPair();
-        appPubkey = keyPair.publicKey;
-        connectionInfo = {
-          publicKey: appPubkey,
-          privateKey: keyPair.privateKey,
-        };
-      } catch (keyPairError) {
-        // Fall back to sessionStorage for backward compatibility
-        const pendingConnection = sessionStorage.getItem('nip46_pending_connection');
-        if (pendingConnection) {
-          connectionInfo = JSON.parse(pendingConnection);
-          appPubkey = connectionInfo.publicKey;
-        } else {
-          throw new Error('No app key pair found (neither persistent nor session)');
-        }
-      }
+      const keyPair = getOrCreateAppKeyPair();
+      appPubkey = keyPair.publicKey;
+      connectionInfo = {
+        publicKey: appPubkey,
+        privateKey: keyPair.privateKey,
+      };
     } else {
       throw new Error('Cannot access localStorage on server');
     }
@@ -3593,6 +3572,7 @@ export class NIP46Client {
     if (!this.connection) {
       throw new Error('Not connected');
     }
+    await ensureAppKeysLoaded();
 
     // If we have a saved pubkey (from restored connection), ensure relay is ready
     // We'll verify the pubkey when we actually need to use it (e.g., when signing)

@@ -177,6 +177,9 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
   `lib/playlist/db-track.test.ts`.
 - The NWC backup on Nostr: destroyed on disconnect (dd88bb64), never published (3cfd2992), unusable with a remote
   signer (f830ba59, 490cdb12). Pin: `lib/nostr/nwc-backup.test.ts`.
+- A wallet connection or NIP-46 app key written back as plain localStorage (`bc:config`, `nostr_nip46_app_keypair`),
+  or a new app key minted while the encrypted one is still loading (a silent re-pair). Pins:
+  `lib/lightning/wallet-store.test.ts`, `lib/nostr/nip46-app-keys.test.ts`, `lib/lightning/wallet-store.browser-probe.mjs`.
 
 ## Boundaries
 - Never commit secrets (`.env`, API keys). The production `SESSION_SECRET` and `ADMIN_SECRET` live in Railway
@@ -286,6 +289,7 @@ The docs in `docs/` hold the reasons behind the code: what broke once, and what 
 | [`docs/favorites-list.md`](docs/favorites-list.md) | `lib/nostr/favorites-single-list.ts` (`mergeSingleList`, `frameForCompare`, `projectNodes`, `publishedRecordFrom`, `itemClaim`, `suppressOwnRemovals`), `lib/nostr/favorites-sync-client.ts` (`publishSingleList`), `lib/nostr/pc20-identifiers.ts`, `/api/favorites/sync-shared`, `SHARED_FAVORITES_APPLY_DELETES`, and any new wire form (reader first, in both apps and the spec). Every publish reads first and merges; a republish renders from `nodes`, never from `groups`; verify a favorites bug against the relay and the database, never the UI |
 | [`docs/favorites-privacy.md`](docs/favorites-privacy.md) | The public/private/off choice, `lib/nostr/favorites-privacy.ts` (`publishPlan`, `seedModeFromWire`), `lib/nostr/favorites-private-half.ts`, `decodePrivateFavorites`, and the encryption of the list. Private to public never takes another app's entries; an unreadable private half is a degraded read, never an empty one |
 | [`UPGRADES.md`](UPGRADES.md) | A dependency update or an `npm audit` patch: `package.json` (its `overrides` block: `effect` under the Prisma CLI, `next > postcss`) and `package-lock.json`. Non-major fixes only without Chad; the advisories left open and the majors they need are listed there. After `npm audit fix`, run `npm ci` and the build; after an override, `lib/package-overrides.test.ts` must pass |
+| [`docs/secrets-at-rest.md`](docs/secrets-at-rest.md) | `lib/secure-store.ts`, `lib/lightning/wallet-store.ts`, `lib/lightning/bitcoin-connect-loader.ts` (the only import of `@getalby/bitcoin-connect`), `lib/nostr/nip46-app-keys.ts` and the app-key functions of `lib/nostr/nip46-storage.ts`, `ensureBitcoinConnect` and `disconnectWallet` in `components/Lightning/BitcoinConnectProvider.tsx`, `getConnectedNwcUri`, and any code that keeps a key, a token or a connection string in the browser. Migrate before bitcoin-connect loads; delete a plain copy only after the encrypted copy reads back; "not loaded" is never "absent". The `bc:config` lines in the `lightning-boost` and `nostr-signer` skills are from before 2026-12-15: this doc replaces them |
 | [`docs/lightning-payments.md`](docs/lightning-payments.md) | `lib/lightning/lnurl.ts` (`requestInvoice`), `lib/lightning/bolt11-amount.ts` (`checkInvoiceAmount`), `/api/lightning/lnurl/invoice`, and any code that pays an invoice from a recipient's server. Pay only a `pr` that came through `requestInvoice` |
 
 ## Where things are documented

@@ -70,6 +70,11 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
       // Then disconnect
       await disconnect();
       console.log('Wallet disconnected successfully');
+      // Disconnect deletes this device's copy only; the wallet still honours the
+      // connection until it is deleted there (security review 2026-12-15, M7).
+      toast.info('Wallet disconnected. To revoke access, delete the StableKraft connection in your wallet.', {
+        duration: 8000,
+      });
 
       // Force a small delay to ensure state propagates
       await new Promise(resolve => setTimeout(resolve, 200));
@@ -120,7 +125,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
 
       // An extension connection has no connection string, so there is nothing
       // this row could back up.
-      if (!getConnectedNwcUri() || !(await signerSupportsNip44())) {
+      if (!(await getConnectedNwcUri()) || !(await signerSupportsNip44())) {
         setBackupStatus('hidden');
         return;
       }
