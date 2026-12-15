@@ -6,9 +6,10 @@
       The WebView data (app_webview: IndexedDB, localStorage) holds the saved wallet
       connection and the NIP-46 app keys, encrypted, AND the wrap key that opens them,
       so a backup copy of it is a usable spending credential (security review
-      2026-12-15, M5). allowBackup="false" alone is not enough: on Android 12+ some
-      makers' phones still run device-to-device transfer, so each rules file excludes
-      every domain. Pinned by lib/android-backup-rules.test.ts; see docs/secrets-at-rest.md.
+      2026-12-15, M5). allowBackup="false" alone is not enough: Android 12+ ignores it
+      for device-to-device transfer when the app targets API 31 or higher (measured on
+      Android 16), so each rules file excludes every domain. Pinned by
+      lib/android-backup-rules.test.ts; see docs/secrets-at-rest.md.
     -->
     <application
         android:allowBackup="false"

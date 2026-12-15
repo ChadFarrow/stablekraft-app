@@ -9,9 +9,10 @@ import path from 'node:path';
  * The WebView data (`app_webview`: IndexedDB and localStorage) holds the saved wallet connection
  * and the NIP-46 app keys, encrypted, together with the wrap key that opens them
  * (docs/secrets-at-rest.md). A backup copy is therefore a usable spending credential
- * (security review 2026-12-15, M5). `allowBackup="false"` alone is not enough: on Android 12+
- * some makers' phones still run device-to-device transfer, and only the `<device-transfer>`
- * rules stop it there. So all three must hold:
+ * (security review 2026-12-15, M5). `allowBackup="false"` alone is not enough: Android 12+
+ * ignores it for device-to-device transfer when the app targets API 31 or higher (measured on
+ * an Android 16 emulator: the system still ran the app's backup agent), and only the
+ * `<device-transfer>` rules stop it there. So all three must hold:
  *   - the manifest sets allowBackup="false" and names both rules files;
  *   - data_extraction_rules.xml (Android 12+) excludes every domain in <cloud-backup> AND <device-transfer>;
  *   - backup_rules.xml (Android 11 and lower) excludes every domain.
