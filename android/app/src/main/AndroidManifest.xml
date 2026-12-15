@@ -1,7 +1,21 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      No app data leaves the phone: no cloud backup, no device-to-device transfer.
+      The WebView data (app_webview: IndexedDB, localStorage) holds the saved wallet
+      connection and the NIP-46 app keys, encrypted, AND the wrap key that opens them,
+      so a backup copy of it is a usable spending credential (security review
+      2026-12-15, M5). allowBackup="false" alone is not enough: Android 12+ ignores it
+      for device-to-device transfer when the app targets API 31 or higher (measured on
+      Android 16), so each rules file excludes every domain. Pinned by
+      lib/android-backup-rules.test.ts; see docs/secrets-at-rest.md.
+    -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        tools:targetApi="31"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

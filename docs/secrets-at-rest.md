@@ -4,7 +4,9 @@ Read this before you edit `lib/secure-store.ts`, `lib/lightning/wallet-store.ts`
 `lib/lightning/bitcoin-connect-loader.ts`,
 `lib/nostr/nip46-app-keys.ts`, the app-key functions in `lib/nostr/nip46-storage.ts`, the
 wallet setup in `components/Lightning/BitcoinConnectProvider.tsx` (`ensureBitcoinConnect`,
-`disconnectWallet`), or any code that stores a key, a token or a connection string in the browser.
+`disconnectWallet`), or any code that stores a key, a token or a connection string in the browser,
+and the backup settings of the Android app (`android/app/src/main/AndroidManifest.xml` and
+`android/app/src/main/res/xml/`).
 
 ## What is stored, and where
 
@@ -29,8 +31,22 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
 - It does NOT stop a script that runs on this origin: that script can open the same database and
   decrypt while the page runs. The control for that is the CSP.
 - It does NOT protect a copied browser profile or a device backup: IndexedDB stores the raw bytes of a
-  structured-cloned `CryptoKey`. The Android app's `allowBackup="true"` therefore still copies both the
-  key and the ciphertext into a Google backup (review item M5, open).
+  structured-cloned `CryptoKey`, so a copy of the database carries the key with the ciphertext.
+- The Android app therefore keeps its data out of every backup (review item M5, APK v1.6 / versionCode 7):
+  `android:allowBackup="false"`, and two rules files that exclude every domain:
+  `res/xml/data_extraction_rules.xml` (Android 12+, both `<cloud-backup>` and `<device-transfer>`) and
+  `res/xml/backup_rules.xml` (Android 11 and lower). The flag alone is not enough: Android 12+ ignores
+  it for device-to-device transfer when the app targets API 31 or higher (this one targets 36; on an
+  Android 16 emulator the system still ran the app's backup agent), and only `<device-transfer>` stops
+  it. Do not turn backup back on, and do not add an `<include>`: `lib/android-backup-rules.test.ts`
+  fails on either. The cost: after a restore or on a new phone the app starts empty (wallet, signer
+  pairing, downloads).
+- The change reaches a phone only with the new APK: an installed APK older than v1.6 still backs up.
+  A backup that v1.5 or earlier already made (Google backup, or Seedvault on GrapheneOS) stays where
+  it is, with the ciphertext and the wrap key; v1.6 does not delete it. A user who had backup on and
+  wants that copy useless revokes the NWC connection in the wallet, and removes the StableKraft
+  connection in the signer app (Amber, Clave) before pairing again: the signer keeps the old NIP-46 app
+  key authorized until that connection is removed, and a new pairing alone does not remove it.
 
 ## Rules (each one was a real failure mode)
 
