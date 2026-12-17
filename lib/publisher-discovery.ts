@@ -9,6 +9,10 @@ import { prisma } from '@/lib/prisma';
 import { parsePublisherFeedFromXML, parsePodcastMediumFromXML } from '@/lib/rss-parser-db';
 import { isListMedium } from '@/lib/playlist/musicl-feed';
 import { USER_AGENT } from './user-agent';
+import { fetchFeed } from './feed-fetch';
+import { recordRefreshFailure } from './feeds/refresh-failure';
+import { BUDGET_SECONDS_DEFAULT } from './feeds/reparse-plan';
+import { runPublisherParse, type PublisherParseResult } from './feeds/publisher-parse-run';
 
 export interface PublisherReference {
   feedGuid: string;
@@ -314,96 +318,43 @@ export async function discoverAllPublishers(): Promise<{
 }
 
 /**
- * Parse existing publisher feeds to extract album relationships
- * This is a one-time migration for publishers that were discovered but not fully parsed
+ * Nightly Step 5: read each active publisher feed, oldest first, and link the albums it names.
+ * Budgeted and stopped at the first refusal; the rules are in lib/feeds/publisher-parse-run.ts.
  */
-export async function parseExistingPublishers(): Promise<{
-  total: number;
-  parsed: number;
-  linked: number;
-  failed: number;
-}> {
-  console.log('🚀 Starting to parse existing publisher feeds...');
-
-  // Find all publisher feeds that haven't been fully parsed
+export async function parseExistingPublishers(opts: { budgetMs?: number } = {}): Promise<PublisherParseResult> {
   const publishers = await prisma.feed.findMany({
-    where: {
-      type: 'publisher',
-      status: 'active'
-    },
-    select: {
-      id: true,
-      title: true,
-      originalUrl: true,
-      lastFetched: true
-    }
+    where: { type: 'publisher', status: 'active' },
+    select: { id: true, title: true, originalUrl: true, lastFetched: true },
   });
-
   console.log(`📊 Found ${publishers.length} publisher feeds to process`);
 
-  let parsed = 0;
-  let totalLinked = 0;
-  let failed = 0;
-
-  for (const publisher of publishers) {
-    if (!publisher.originalUrl) {
-      failed++;
-      continue;
-    }
-
-    try {
-      console.log(`🔍 Parsing: ${publisher.title}`);
-
-      // Fetch publisher feed XML
-      const response = await fetch(publisher.originalUrl, {
-        headers: { 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(15000)
-      });
-
-      if (!response.ok) {
-        console.warn(`   ⚠️ Failed to fetch: ${response.status}`);
-        failed++;
-        continue;
-      }
-
-      const xml = await response.text();
-
-      // Extract album references
+  const result = await runPublisherParse(publishers, { budgetMs: opts.budgetMs ?? BUDGET_SECONDS_DEFAULT * 1000 }, {
+    // Through fetchFeed: the SSRF guard, the size cap, the User-Agent and (for Wavlake) the gate.
+    fetchXml: async (url) => {
+      const response = await fetchFeed(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+      return response.text();
+    },
+    link: async (publisher, xml) => {
       const remoteItems = extractRemoteItemsFromXML(xml);
+      if (remoteItems.length === 0) return 0;
+      const linked = await linkAlbumsToPublisher(publisher.id, remoteItems);
+      console.log(`   🔗 ${publisher.title}: linked ${linked} albums (found ${remoteItems.length} references)`);
+      return linked;
+    },
+    markRead: async (publisher) => {
+      await prisma.feed.update({ where: { id: publisher.id }, data: { lastFetched: new Date() } });
+    },
+    markFailed: async (publisher, error) => {
+      console.warn(`   ⚠️ ${publisher.title}: ${error}`);
+      await recordRefreshFailure(prisma, publisher.id, error, { keepStatus: true });
+    },
+    now: () => Date.now(),
+  });
 
-      // Link albums to this publisher
-      if (remoteItems.length > 0) {
-        const linked = await linkAlbumsToPublisher(publisher.id, remoteItems);
-        totalLinked += linked;
-        console.log(`   🔗 Linked ${linked} albums (found ${remoteItems.length} references)`);
-      }
-
-      // Update lastFetched to mark as parsed
-      await prisma.feed.update({
-        where: { id: publisher.id },
-        data: { lastFetched: new Date() }
-      });
-
-      parsed++;
-
-      // Rate limit
-      await new Promise(resolve => setTimeout(resolve, 100));
-    } catch (error) {
-      console.error(`   ❌ Error: ${error}`);
-      failed++;
-    }
-  }
-
-  console.log(`\n📊 Publisher Parsing Complete:`);
-  console.log(`   Total publishers: ${publishers.length}`);
-  console.log(`   Successfully parsed: ${parsed}`);
-  console.log(`   Albums linked: ${totalLinked}`);
-  console.log(`   Failed: ${failed}`);
-
-  return {
-    total: publishers.length,
-    parsed,
-    linked: totalLinked,
-    failed
-  };
+  console.warn(
+    `📊 Publisher parsing: ${result.parsed} parsed, ${result.linked} albums linked, ${result.failed} failed, ` +
+      `${result.remaining} of ${result.total} left${result.stoppedFor ? ` (stopped: ${result.stoppedFor}${result.refusal ? `, ${result.refusal}` : ''})` : ''}`
+  );
+  return result;
 }

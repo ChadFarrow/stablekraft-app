@@ -126,6 +126,8 @@ export async function POST(request: NextRequest) {
       notInPI: 0,
       piFound: 0,
       piError: undefined as string | undefined,
+      // The nightly lane stops at Wavlake's first refusal (429/503, or the gate's own 429 in a cool-off).
+      stoppedForRefusal: false,
       // The weekly re-read (`wavlake=all`) only; lib/feeds/wavlake-reread.ts says what each counts.
       reread: undefined as undefined | {
         read: number;
@@ -212,6 +214,12 @@ export async function POST(request: NextRequest) {
       for (let i = 0; i < plan.due.length; i++) {
         if (!budgetLeft()) break;
         const result = await reparseSingleFeed(plan.due[i]);
+        if (result.refused) {
+          // Nothing was written; the feed stays due. Going on would only meet the cool-off.
+          wavlake.stoppedForRefusal = true;
+          console.warn(`⚠️ Wavlake lane stopped: Wavlake refused (${result.error}); ${plan.due.length - i} feeds left for the next run`);
+          break;
+        }
         record(result);
         wavlake.processed++;
         if (!result.success) wavlake.failed++;
@@ -228,14 +236,15 @@ export async function POST(request: NextRequest) {
         spacingMs: wavlakeSpacingMs,
         refusedCallsBefore: refusedCalls,
       }, {
-        // keepRowOnRefusal: a 429/503 writes nothing, so the feed stays first for the next call.
+        // A 429/503 writes nothing, so the feed stays first for the next call; keepRowOnRefusal keeps
+        // every other failure from hiding a row.
         read: async (feed) => {
           const result = await reparseSingleFeed(feed, { keepRowOnRefusal: true });
           if (!result.refused) record(result);
           return result;
         },
         recordRefusal: async (feed, error) => {
-          await recordRefreshFailure(prisma, feed.id, error, { keepStatus: true });
+          await recordRefreshFailure(prisma, feed.id, error, { keepStatus: true, recordRefusal: true });
           record({ success: false, feedId: feed.id, title: feed.title || 'Unknown', url: feed.originalUrl, newTracks: 0, updatedTracks: 0, error });
         },
         sleep: delay,
@@ -268,8 +277,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const remaining = hostsRemaining + wavlake.remaining;
-    const stoppedForBudget = remaining > 0 && wavlake.reread?.stoppedFor !== 'rate-limited';
+    // After a refusal the Wavlake feeds wait for the next night: counting them would make the
+    // workflow call again (up to 12 times) only to meet the gate's cool-off.
+    const remaining = hostsRemaining + (wavlake.stoppedForRefusal ? 0 : wavlake.remaining);
+    const stoppedForBudget = remaining > 0 && wavlake.reread?.stoppedFor !== 'rate-limited' && !wavlake.stoppedForRefusal;
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
 
     // Log error summary
@@ -322,8 +333,8 @@ async function reparseSingleFeed(feed: {
   guid: string | null;
   v4vValue?: unknown;
 }, opts: {
-  /** The weekly re-read: a 429/503 writes nothing on the row, and no failure hides a row
-   *  (lib/feeds/wavlake-reread.ts, lib/feeds/refresh-failure.ts `keepStatus`). */
+  /** The weekly re-read: no failure hides a row (lib/feeds/refresh-failure.ts `keepStatus`). A 429/503
+   *  writes nothing on any run (`recordRefreshFailure`), and comes back as `refused`. */
   keepRowOnRefusal?: boolean;
 } = {}): Promise<{
   success: boolean;
@@ -351,9 +362,10 @@ async function reparseSingleFeed(feed: {
     } catch (parseError) {
       const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown parsing error';
 
-      // The weekly re-read leaves a refused feed untouched: `lastFetched` is its cursor, and a
-      // written refusal would skip the feed until the next week.
-      if (opts.keepRowOnRefusal && isWavlakeRefusal(errorMessage)) {
+      // A refused feed is left untouched (recordRefreshFailure writes nothing for a 429/503):
+      // `lastFetched` is the cursor, and a written refusal would skip the feed. `refused` tells
+      // the Wavlake lanes to stop: every later Wavlake request would meet the gate's cool-off.
+      if (isWavlakeRefusal(errorMessage)) {
         return { success: false, refused: true, feedId: feed.id, title: feedTitle, url: feedUrl, newTracks: 0, updatedTracks: 0, error: errorMessage };
       }
 

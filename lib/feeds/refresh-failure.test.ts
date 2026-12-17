@@ -18,12 +18,14 @@ test('a failed refresh of a feed with no tracks marks it error, as before', () =
   assert.equal(data.lastError, 'Unable to parse XML.');
 });
 
-test('recordRefreshFailure counts the tracks of THAT feed and writes the matching shape', async () => {
+function recordingDb(trackCount: number) {
   const writes: Array<{ where: unknown; data: Record<string, unknown> }> = [];
-  const fakeDb = (trackCount: number) => ({
+  let counted = 0;
+  const db = {
     track: {
       count: async (args: { where: { feedId: string } }) => {
         assert.deepEqual(args.where, { feedId: 'feed-1' });
+        counted++;
         return trackCount;
       },
     },
@@ -33,14 +35,63 @@ test('recordRefreshFailure counts the tracks of THAT feed and writes the matchin
         return {};
       },
     },
-  });
+  };
+  return { db: db as any, writes, counted: () => counted };
+}
 
-  await recordRefreshFailure(fakeDb(12) as any, 'feed-1', 'HTTP 429');
-  await recordRefreshFailure(fakeDb(0) as any, 'feed-1', 'HTTP 404');
+test('recordRefreshFailure counts the tracks of THAT feed and writes the matching shape', async () => {
+  const withTracks = recordingDb(12);
+  assert.equal(await recordRefreshFailure(withTracks.db, 'feed-1', 'Failed to parse RSS feed: HTTP 404 Not Found'), 'kept');
+  const without = recordingDb(0);
+  assert.equal(await recordRefreshFailure(without.db, 'feed-1', 'Failed to parse RSS feed: HTTP 404 Not Found'), 'hidden');
+  assert.deepEqual(withTracks.writes[0].where, { id: 'feed-1' });
+  assert.equal('status' in withTracks.writes[0].data, false);
+  assert.equal(without.writes[0].data.status, 'error');
+});
 
-  assert.deepEqual(writes.map((w) => w.where), [{ id: 'feed-1' }, { id: 'feed-1' }]);
-  assert.equal('status' in writes[0].data, false);
-  assert.equal(writes[1].data.status, 'error');
+test('a 429 or 503 writes NOTHING, with or without tracks: the host refused, the feed is as it was', async () => {
+  for (const msg of [
+    'Failed to parse RSS feed: HTTP 429 Too Many Requests',
+    'HTTP 429',
+    'Failed to parse RSS feed: HTTP 503 Service Unavailable',
+    'Too Many Requests (StableKraft Wavlake gate: queue full)',
+  ]) {
+    for (const tracks of [0, 5]) {
+      const r = recordingDb(tracks);
+      assert.equal(await recordRefreshFailure(r.db, 'feed-1', msg), 'none', msg);
+      assert.equal(r.writes.length, 0, `${msg}: no write, so lastFetched does not move`);
+    }
+  }
+});
+
+test('a timeout, a dropped connection or any 5xx never hides a row with no tracks (a revived publisher)', async () => {
+  for (const msg of [
+    'Failed to parse RSS feed: Feed fetch timeout after 30000 ms',
+    'Failed to parse RSS feed: HTTP 502 Bad Gateway',
+    'Failed to parse RSS feed: HTTP 500 Internal Server Error',
+    'read ECONNRESET',
+    'connect ECONNREFUSED 1.2.3.4:443',
+  ]) {
+    const r = recordingDb(0);
+    assert.equal(await recordRefreshFailure(r.db, 'feed-1', msg), 'kept', msg);
+    assert.equal('status' in r.writes[0].data, false, msg);
+    assert.equal(r.writes[0].data.lastError, msg);
+  }
+});
+
+test('a real feed failure on a row with no tracks still hides it, as before', async () => {
+  for (const msg of ['Failed to parse RSS feed: Unable to parse XML.', 'Failed to parse RSS feed: HTTP 410 Gone']) {
+    const r = recordingDb(0);
+    assert.equal(await recordRefreshFailure(r.db, 'feed-1', msg), 'hidden', msg);
+  }
+});
+
+test('recordRefusal: the re-read records the feed of its third refused call, and never hides it', async () => {
+  const r = recordingDb(0);
+  assert.equal(await recordRefreshFailure(r.db, 'feed-1', 'Failed to parse RSS feed: HTTP 429 Too Many Requests', { keepStatus: true, recordRefusal: true }), 'kept');
+  assert.equal(r.writes.length, 1);
+  assert.equal('status' in r.writes[0].data, false);
+  assert.ok(r.writes[0].data.lastFetched instanceof Date, 'moves the cursor past a feed Wavlake always refuses');
 });
 
 test('recordRefreshFailure with keepStatus records the error and never hides the row (the weekly Wavlake re-read)', async () => {
@@ -49,10 +100,10 @@ test('recordRefreshFailure with keepStatus records the error and never hides the
     track: { count: async () => { throw new Error('keepStatus must not need a track count'); } },
     feed: { update: async (args: { data: Record<string, unknown> }) => { writes.push(args.data); return {}; } },
   };
-  await recordRefreshFailure(db as any, 'publisher-1', 'Failed to parse RSS feed: HTTP 502 Bad Gateway', { keepStatus: true });
+  await recordRefreshFailure(db as any, 'publisher-1', 'Failed to parse RSS feed: Unable to parse XML.', { keepStatus: true });
   assert.equal(writes.length, 1);
   assert.equal('status' in writes[0], false, 'a publisher has no tracks; the old rule would hide it');
-  assert.equal(writes[0].lastError, 'Failed to parse RSS feed: HTTP 502 Bad Gateway');
+  assert.equal(writes[0].lastError, 'Failed to parse RSS feed: Unable to parse XML.');
   assert.ok(writes[0].lastFetched instanceof Date, 'lastFetched is the cursor: a failure is one attempt');
 });
 

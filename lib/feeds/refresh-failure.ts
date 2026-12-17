@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { categorizeReparseError, isWavlakeRefusal } from './reparse-plan';
 
 /**
  * What a failed refresh writes on a feed row.
@@ -26,23 +27,57 @@ export function refreshFailureData(errorMessage: string, hasTracks: boolean) {
 }
 
 /**
- * Record a failed refresh of `feedId` by the rule above.
+ * Errors that say nothing about the feed: the host was busy or slow. They never hide a row, with
+ * or without tracks. A revived Wavlake publisher has no tracks, and one timeout or 502 must not
+ * hide it again (2026-12-17).
+ */
+const TRANSIENT_ERROR_TYPES = new Set([
+  'RATE_LIMITED_429',
+  'UNAVAILABLE_503',
+  'TIMEOUT',
+  'CONNECTION_RESET',
+  'CONNECTION_REFUSED',
+  'SERVER_ERROR_5XX',
+]);
+
+/** A timeout, a dropped or refused connection, or any HTTP 5xx (`categorizeReparseError` files a 502 as OTHER). */
+export function isTransientRefreshError(errorMessage: string): boolean {
+  return /\bhttp 5\d\d\b/i.test(errorMessage) || TRANSIENT_ERROR_TYPES.has(categorizeReparseError(errorMessage));
+}
+
+/** What `recordRefreshFailure` did: nothing, recorded the error and kept the row visible, or hid it. */
+export type RefreshFailureWrite = 'none' | 'kept' | 'hidden';
+
+/**
+ * Record a failed refresh of `feedId` by the rule above, with two more rules:
+ *
+ * - **A refusal (429, or 503) writes NOTHING.** The host refused us; the feed is as it was, and
+ *   `lastFetched` must not move, or a job that reads the oldest first would skip the feed. Every
+ *   Wavlake request goes through one gate (lib/wavlake-gate.ts) that answers 429 itself in a
+ *   cool-off, so this is also what keeps a job that runs on after a refusal from writing a row.
+ *   `recordRefusal` is the one exception: the weekly re-read records the feed of its third refused
+ *   call in a row, so a feed Wavlake always refuses cannot block every later week. It never hides.
+ * - **A transient error (timeout, connection reset or refused, 5xx) never hides a row.**
  *
  * `keepStatus`: record the error and never hide the row. The weekly Wavlake re-read passes it
  * (lib/feeds/wavlake-reread.ts). It reads every active Wavlake publisher row each week, a
  * publisher never has tracks, and one failed fetch would hide it for good: no job reads an
  * `error` row again, and the nightly recovery step only revives a feed with tracks. 547 Wavlake
- * publisher rows were hidden that way in 2026.
+ * publisher rows were hidden that way in 2026, most by a 429 body read as XML.
  */
 export async function recordRefreshFailure(
   db: Pick<PrismaClient, 'feed' | 'track'>,
   feedId: string,
   errorMessage: string,
-  opts: { keepStatus?: boolean } = {}
-): Promise<void> {
-  const hasTracks = opts.keepStatus ? true : (await db.track.count({ where: { feedId } })) > 0;
+  opts: { keepStatus?: boolean; recordRefusal?: boolean } = {}
+): Promise<RefreshFailureWrite> {
+  const refusal = isWavlakeRefusal(errorMessage);
+  if (refusal && !opts.recordRefusal) return 'none';
+  const neverHide = opts.keepStatus || refusal || isTransientRefreshError(errorMessage);
+  const hasTracks = neverHide ? true : (await db.track.count({ where: { feedId } })) > 0;
   await db.feed.update({
     where: { id: feedId },
     data: refreshFailureData(errorMessage, hasTracks),
   });
+  return hasTracks ? 'kept' : 'hidden';
 }

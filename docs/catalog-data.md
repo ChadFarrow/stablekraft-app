@@ -153,4 +153,19 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   (`wouldMove`); storing it waits for Chad. **Left out on purpose: the 547 Wavlake publisher rows in `status: 'error'`**
   (2026-12-17). A refusal sets `error` on a row with no tracks, and a publisher never has tracks, so one failed fetch hid each
   of them (April to September 2026; most say "Non-whitespace before first tag … Char: T", a 429 body read as XML). A successful reparse writes `status: 'active'`, and Step 5b of the nightly imports
-  the albums of every active publisher, so reading them would grow the catalog: that is Chad's call.
+  the albums of every active publisher, so reading them would grow the catalog. Chad chose (2026-12-17) to revive them in batches, after the Wavlake gate below.
+- **A refusal never writes a row, and a transient error never hides one** (2026-12-17, `recordRefreshFailure`,
+  `lib/feeds/refresh-failure.ts`). A 429 or 503 (from the host, or from the Wavlake gate in its cool-off,
+  `docs/outbound-fetch.md`) returns `'none'`: no `lastError`, no `lastFetched`, no status, so a job that reads the
+  oldest first finds the feed first again. The one exception is `recordRefusal`, which only the weekly re-read uses
+  for the feed of its third refused call. A timeout, a dropped or refused connection or any HTTP 5xx records the
+  error and keeps the row visible, with or without tracks; only a real feed failure (404, 410, a bad parse) hides a
+  row with no tracks. The 547 hidden publishers went to `error` that way: one 429 body read as XML each, in bursts of
+  135, 78 and 42 rows in April 2026. `reparseSingleFeed` returns `refused` on every run now, and the nightly Wavlake
+  lane stops at it (`wavlake.stoppedForRefusal`; the Wavlake feeds are left out of `remaining`, so the workflow does
+  not call again only to meet the cool-off). **Nightly Step 5** (`parseExistingPublishers`, run in
+  `lib/feeds/publisher-parse-run.ts`) reads the active publishers oldest `lastFetched` first, through `fetchFeed`,
+  starts none after `BUDGET_SECONDS_DEFAULT`, stops at the first refusal, and records any other failure with
+  `keepStatus`. Until then it read every publisher in one request, bare `fetch`, 100 ms apart, with no stop: harmless
+  for 12 Wavlake publishers, the 429 burst again for ~560. It shares `lastFetched` with the weekly re-read, so the two
+  read the same rows in turn, not twice.
