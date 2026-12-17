@@ -111,6 +111,71 @@ export function planWavlakeLane<T extends WavlakeCandidate>(
   return { due: due.map((d) => d.c), noGuid, notInPI };
 }
 
+/*
+ * The weekly re-read (`wavlake=all`, `.github/workflows/reread-wavlake-weekly.yml`).
+ *
+ * The lane above trusts Podcast Index to say which Wavlake feeds changed, and the podping
+ * consumer trusts Wavlake to ping. Neither holds: Wavlake sent no podping in a week of the
+ * Hive chain (10-17 Dec 2026), and PI did not see its rebuilds — "Ganglio" moved to Lightning
+ * address splits on 2026-12-16 while PI still showed one keysend node and a 2024 lastUpdate.
+ * So once a week every Wavlake feed is read again, with no PI check, through the same parse.
+ */
+
+/** One request at a time, at least this far apart: Wavlake answers 429 to four at a time. */
+export const WAVLAKE_REREAD_MIN_SPACING_MS = 1500;
+
+/** The pause between two re-read fetches: what the caller asked, never under the minimum. */
+export function rereadSpacingMs(requested: unknown): number {
+  const n = Number(requested);
+  return Number.isFinite(n) && n > WAVLAKE_REREAD_MIN_SPACING_MS ? n : WAVLAKE_REREAD_MIN_SPACING_MS;
+}
+
+export interface RereadCandidate {
+  id: string;
+  originalUrl: string;
+  lastFetched: Date | null;
+}
+
+/**
+ * Which feeds the re-read fetches, in order: every candidate on a wavlake.com host, never
+ * fetched first, then the longest unread first. `lastFetched` is the cursor — a feed read in
+ * this run is no longer due (the caller's `maxAgeHours` window), so the calls of one run
+ * resume where the last one stopped, and a run cut short leaves the oldest for the next.
+ * Sorted here, not in SQL: Postgres puts NULLs LAST on an ascending sort. `limit` > 0 caps it.
+ */
+export function planWavlakeReread<T extends RereadCandidate>(candidates: T[], limit = 0): T[] {
+  const due = candidates
+    .filter((c) => isWavlakeFeedUrl(c.originalUrl))
+    .sort((a, b) => {
+      const ta = a.lastFetched ? a.lastFetched.getTime() : Number.NEGATIVE_INFINITY;
+      const tb = b.lastFetched ? b.lastFetched.getTime() : Number.NEGATIVE_INFINITY;
+      return ta === tb ? a.id.localeCompare(b.id) : ta - tb;
+    });
+  return limit > 0 ? due.slice(0, limit) : due;
+}
+
+/** Wavlake refusing us (429, or 503 under load) — not the feed failing. */
+export function isWavlakeRefusal(error: string): boolean {
+  const e = error.toLowerCase();
+  return /\bhttp (429|503)\b/.test(e) || e.includes('too many requests') || e.includes('service unavailable');
+}
+
+/** Waits after the 1st and 2nd refused call in a row; the next refused call ends the run. */
+export const WAVLAKE_REFUSAL_WAIT_SECONDS = [60, 180] as const;
+export const WAVLAKE_REFUSED_CALLS_MAX = WAVLAKE_REFUSAL_WAIT_SECONDS.length + 1;
+
+/**
+ * What the run does after a call that Wavlake refused. `refusedCallsInARow` counts this call
+ * (the workflow passes the earlier ones as `refusedCalls`). A call stops at the first refusal;
+ * the workflow waits `waitSeconds` and calls again, and the third refused call in a row stops
+ * the run — the next week starts with the same feeds, because a refusal writes no row.
+ */
+export function wavlakeRefusalPlan(refusedCallsInARow: number): { stopRun: boolean; waitSeconds: number } {
+  const n = Math.max(1, Math.floor(Number(refusedCallsInARow) || 1));
+  if (n >= WAVLAKE_REFUSED_CALLS_MAX) return { stopRun: true, waitSeconds: 0 };
+  return { stopRun: false, waitSeconds: WAVLAKE_REFUSAL_WAIT_SECONDS[n - 1] };
+}
+
 /**
  * The `Feed.lastError` texts that say a feed URL is gone for good. `refreshSaysGone`
  * (`dead-feed-decision.ts`) reads the same two; `reparse-plan.test.ts` holds them together
@@ -160,6 +225,8 @@ export function reparseBaseWhere(type: string): Record<string, any> {
 export function categorizeReparseError(error: string): string {
   const e = error.toLowerCase();
   if (/\bhttp 429\b/.test(e) || e.includes('too many requests')) return 'RATE_LIMITED_429';
+  // Before PARSE_ERROR: the parser wraps a fetch failure as "Failed to parse RSS feed: HTTP 503 …".
+  if (/\bhttp 503\b/.test(e) || e.includes('service unavailable')) return 'UNAVAILABLE_503';
   if (/\bhttp 410\b/.test(e)) return 'GONE_410';
   if (e.includes('enotfound') || e.includes('getaddrinfo')) return 'DNS_LOOKUP_FAILED';
   if (e.includes('econnrefused')) return 'CONNECTION_REFUSED';

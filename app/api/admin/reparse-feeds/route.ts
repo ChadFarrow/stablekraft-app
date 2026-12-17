@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { parseRSSFeedWithSegments, calculateTrackOrder, ParsedItem, detectTrackMediaType, applyParsedItemFields, staleValueResetFor } from '@/lib/rss-parser-db';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
@@ -15,9 +16,14 @@ import {
   WAVLAKE_SPACING_MS_DEFAULT,
   categorizeReparseError,
   isWavlakeFeedUrl,
+  isWavlakeRefusal,
   planWavlakeLane,
+  planWavlakeReread,
   reparseBaseWhere,
+  rereadSpacingMs,
 } from '@/lib/feeds/reparse-plan';
+import { runWavlakeReread, type SplitChangeSample } from '@/lib/feeds/wavlake-reread';
+import { summarizeSplit, valueSplitChanged } from '@/lib/feeds/value-split-diff';
 
 /**
  * POST /api/admin/reparse-feeds
@@ -30,9 +36,17 @@ import {
  * - limit: Max non-Wavlake feeds selected per call (default: 100)
  * - budgetSeconds: Start no new feed after this (default: 240). The answer then carries
  *   `remaining` > 0 and the caller calls again — Railway cuts a request at 300 s.
- * - wavlake: 'changed' (default) | 'skip'
- * - wavlakeSpacingMs: Pause between two Wavlake fetches (default: 1500)
+ * - wavlake: 'changed' (default) | 'skip' | 'all'
+ * - wavlakeSpacingMs: Pause between two Wavlake fetches (default: 1500; never under 1500 with 'all')
  * - wavlakeLookbackDays: Catch-up window for Wavlake feeds whose last attempt failed (default: 60)
+ *
+ * `wavlake=all` is the weekly re-read (.github/workflows/reread-wavlake-weekly.yml): every
+ * Wavlake feed not read within `maxAgeHours`, longest unread first, with no Podcast Index
+ * check and no other host (lane 1 is skipped). Its own parameters:
+ * - wavlakeLimit: Read at most this many feeds in this call (default: 0, no cap)
+ * - refusedCalls: Calls in a row that Wavlake refused before this one (the workflow passes it)
+ * A 429 or 503 ends the call and writes nothing on that feed; the answer says how long to wait
+ * (`wavlake.waitSeconds`) or to stop (`wavlake.stopRun`). lib/feeds/wavlake-reread.ts.
  *
  * Wavlake feeds never join the parallel batches. lib/feeds/reparse-plan.ts says why,
  * and decides which of them are due.
@@ -47,8 +61,15 @@ export async function POST(request: NextRequest) {
     const batchSize = Math.max(1, parseInt(searchParams.get('batchSize') || '5', 10) || 5);
     const limit = parseInt(searchParams.get('limit') || '100', 10);
     const budgetMs = Math.max(0, Number(searchParams.get('budgetSeconds') ?? BUDGET_SECONDS_DEFAULT) || 0) * 1000;
-    const wavlakeMode = searchParams.get('wavlake') === 'skip' ? 'skip' : 'changed';
-    const wavlakeSpacingMs = Math.max(0, Number(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT) || 0);
+    const wavlakeParam = searchParams.get('wavlake');
+    const wavlakeMode = wavlakeParam === 'skip' ? 'skip' : wavlakeParam === 'all' ? 'all' : 'changed';
+    // The weekly re-read reads Wavlake only, one feed at a time (lib/feeds/reparse-plan.ts).
+    const rereadAll = wavlakeMode === 'all';
+    const rereadLimit = Math.max(0, parseInt(searchParams.get('wavlakeLimit') || '0', 10) || 0);
+    const refusedCalls = Math.max(0, parseInt(searchParams.get('refusedCalls') || '0', 10) || 0);
+    const wavlakeSpacingMs = rereadAll
+      ? rereadSpacingMs(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT)
+      : Math.max(0, Number(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT) || 0);
     const lookbackMs = Math.max(0, Number(searchParams.get('wavlakeLookbackDays') ?? WAVLAKE_LOOKBACK_DAYS_DEFAULT) || 0) * 24 * 60 * 60 * 1000;
     const budgetLeft = () => Date.now() - startTime < budgetMs;
 
@@ -62,14 +83,16 @@ export async function POST(request: NextRequest) {
     // Which feeds this type covers; never a hidden one (lib/feeds/reparse-plan.ts).
     const baseWhere = reparseBaseWhere(type);
 
-    const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true, guid: true } as const;
+    // v4vValue: the stored split, so a run can count the splits it changed (lib/feeds/value-split-diff.ts).
+    const feedSelect = { id: true, title: true, originalUrl: true, type: true, lastFetched: true, image: true, guid: true, v4vValue: true } as const;
 
     // Lane 1 — every host but Wavlake: due by age, oldest first, in parallel batches.
     // The SQL filter is a coarse substring; isWavlakeFeedUrl is the real (dot-boundary) test.
     const hostsWhere = { AND: [baseWhere, dueByAge, { NOT: onWavlake }] };
     // Counted too, so `remaining` stays honest when `limit` is smaller than the due set.
-    const hostsDueTotal = await prisma.feed.count({ where: hostsWhere });
-    const hostFeeds = (await prisma.feed.findMany({
+    // The weekly re-read skips this lane: it is a Wavlake run of its own.
+    const hostsDueTotal = rereadAll ? 0 : await prisma.feed.count({ where: hostsWhere });
+    const hostFeeds = rereadAll ? [] : (await prisma.feed.findMany({
       where: hostsWhere,
       select: feedSelect,
       take: limit,
@@ -83,7 +106,7 @@ export async function POST(request: NextRequest) {
       orderBy: { lastFetched: 'asc' },
     });
     // A URL that merely CONTAINS "wavlake.com" belongs in lane 1.
-    for (const f of wavlakeRows) if (!isWavlakeFeedUrl(f.originalUrl) && hostFeeds.length < limit) hostFeeds.push(f);
+    if (!rereadAll) for (const f of wavlakeRows) if (!isWavlakeFeedUrl(f.originalUrl) && hostFeeds.length < limit) hostFeeds.push(f);
     const wavlakeCandidates = wavlakeRows.filter((f) => isWavlakeFeedUrl(f.originalUrl));
 
     console.log(`📋 Found ${hostFeeds.length} non-Wavlake feeds due, ${wavlakeCandidates.length} Wavlake candidates`);
@@ -103,6 +126,23 @@ export async function POST(request: NextRequest) {
       notInPI: 0,
       piFound: 0,
       piError: undefined as string | undefined,
+      // The weekly re-read (`wavlake=all`) only; lib/feeds/wavlake-reread.ts says what each counts.
+      reread: undefined as undefined | {
+        read: number;
+        unchanged: number;
+        changed: number;
+        splitsChanged: number;
+        trackSplitsChanged: number;
+        newTracks: number;
+        failed: number;
+        rateLimited429: number;
+        unavailable503: number;
+        wouldMove: number;
+        stoppedFor?: 'budget' | 'rate-limited';
+        waitSeconds: number;
+        stopRun: boolean;
+        splitChanges: SplitChangeSample[];
+      },
     };
     let piLastUpdate: Map<string, number> | null = null;
     if (wavlakeMode === 'changed' && wavlakeCandidates.length > 0) {
@@ -178,10 +218,58 @@ export async function POST(request: NextRequest) {
         if (i < plan.due.length - 1) await delay(wavlakeSpacingMs);
       }
       wavlake.remaining = wavlake.due - wavlake.processed;
+    } else if (rereadAll) {
+      // The weekly re-read: every due Wavlake feed, no PI check, one at a time.
+      const allDue = planWavlakeReread(wavlakeCandidates);
+      const due = rereadLimit > 0 ? allDue.slice(0, rereadLimit) : allDue;
+      wavlake.due = allDue.length;
+      const run = await runWavlakeReread(due, {
+        deadlineAt: startTime + budgetMs,
+        spacingMs: wavlakeSpacingMs,
+        refusedCallsBefore: refusedCalls,
+      }, {
+        // keepRowOnRefusal: a 429/503 writes nothing, so the feed stays first for the next call.
+        read: async (feed) => {
+          const result = await reparseSingleFeed(feed, { keepRowOnRefusal: true });
+          if (!result.refused) record(result);
+          return result;
+        },
+        recordRefusal: async (feed, error) => {
+          await recordRefreshFailure(prisma, feed.id, error, { keepStatus: true });
+          record({ success: false, feedId: feed.id, title: feed.title || 'Unknown', url: feed.originalUrl, newTracks: 0, updatedTracks: 0, error });
+        },
+        sleep: delay,
+        now: () => Date.now(),
+      });
+      wavlake.processed = run.processed;
+      wavlake.failed = run.failed;
+      wavlake.remaining = Math.max(0, allDue.length - run.processed);
+      wavlake.reread = {
+        read: run.read,
+        unchanged: run.unchanged,
+        changed: run.changed,
+        splitsChanged: run.splitsChanged,
+        trackSplitsChanged: run.trackSplitsChanged,
+        newTracks: run.newTracks,
+        failed: run.failed,
+        rateLimited429: run.rateLimited429,
+        unavailable503: run.unavailable503,
+        wouldMove: run.wouldMove,
+        stoppedFor: run.stoppedFor,
+        waitSeconds: run.waitSeconds,
+        stopRun: run.stopRun,
+        splitChanges: run.splitChanges,
+      };
+      for (const c of run.splitChanges) {
+        console.warn(`[wavlake-reread] split changed ${c.id}: ${c.from} -> ${c.to} (${c.tracks} track splits)`);
+      }
+      if (run.stoppedFor === 'rate-limited') {
+        console.warn(`[wavlake-reread] Wavlake refused (429: ${run.rateLimited429}, 503: ${run.unavailable503}); ${run.stopRun ? 'run stops' : `wait ${run.waitSeconds}s`}`);
+      }
     }
 
     const remaining = hostsRemaining + wavlake.remaining;
-    const stoppedForBudget = remaining > 0;
+    const stoppedForBudget = remaining > 0 && wavlake.reread?.stoppedFor !== 'rate-limited';
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
 
     // Log error summary
@@ -193,6 +281,10 @@ export async function POST(request: NextRequest) {
     }
 
     console.warn(`✅ Bulk reparse completed in ${duration}s: ${stats.feedsProcessed} feeds processed, ${stats.newTracksAdded} new tracks added, ${stats.feedsFailed} failed, ${remaining} remaining (Wavlake: ${wavlake.processed}/${wavlake.due} due of ${wavlake.candidates})`);
+    const rr = wavlake.reread;
+    if (rr) {
+      console.warn(`[wavlake-reread] read ${rr.read}, unchanged ${rr.unchanged}, changed ${rr.changed}, splits changed ${rr.splitsChanged} (${rr.trackSplitsChanged} tracks), new tracks ${rr.newTracks}, failed ${rr.failed}, 429 ${rr.rateLimited429}, 503 ${rr.unavailable503}, would move ${rr.wouldMove}`);
+    }
 
     return NextResponse.json({
       success: true,
@@ -228,14 +320,24 @@ async function reparseSingleFeed(feed: {
   type: string | null;
   image: string | null;
   guid: string | null;
-}): Promise<{
+  v4vValue?: unknown;
+}, opts: {
+  /** The weekly re-read: a 429/503 writes nothing on the row, and no failure hides a row
+   *  (lib/feeds/wavlake-reread.ts, lib/feeds/refresh-failure.ts `keepStatus`). */
+  keepRowOnRefusal?: boolean;
+} = {}): Promise<{
   success: boolean;
+  refused?: boolean;
   wouldMove?: boolean;
   feedId: string;
   title: string;
   url: string;
   newTracks: number;
   updatedTracks: number;
+  feedSplitChanged?: boolean;
+  trackSplitsChanged?: number;
+  splitFrom?: string;
+  splitTo?: string;
   error: string;
 }> {
   const feedTitle = feed.title || 'Unknown';
@@ -249,8 +351,15 @@ async function reparseSingleFeed(feed: {
     } catch (parseError) {
       const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown parsing error';
 
-      // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
-      await recordRefreshFailure(prisma, feed.id, errorMessage);
+      // The weekly re-read leaves a refused feed untouched: `lastFetched` is its cursor, and a
+      // written refusal would skip the feed until the next week.
+      if (opts.keepRowOnRefusal && isWavlakeRefusal(errorMessage)) {
+        return { success: false, refused: true, feedId: feed.id, title: feedTitle, url: feedUrl, newTracks: 0, updatedTracks: 0, error: errorMessage };
+      }
+
+      // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts), and
+      // in the weekly re-read every feed does: it reads each Wavlake publisher, which has none.
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal });
 
       return {
         success: false,
@@ -312,6 +421,8 @@ async function reparseSingleFeed(feed: {
     // Update trackOrder AND v4v data for ALL existing tracks
     const updatePromises: Promise<unknown>[] = [];
     let tracksUpdated = 0;
+    // Report only: how many tracks now pay other rows (lib/feeds/value-split-diff.ts).
+    let trackSplitsChanged = 0;
 
     for (const track of existingTracks) {
       let order: number | null = null;
@@ -357,6 +468,10 @@ async function reparseSingleFeed(feed: {
             `${feed.id}/${track.guid || track.id}`
           ),
         });
+        if ('v4vValue' in updateData) {
+          const written = updateData.v4vValue === Prisma.DbNull ? null : updateData.v4vValue;
+          if (valueSplitChanged(track.v4vValue, written)) trackSplitsChanged++;
+        }
         if (matchedItem) {
           if (matchedItem.mimeType) {
             updateData.mimeType = matchedItem.mimeType;
@@ -382,6 +497,8 @@ async function reparseSingleFeed(feed: {
     }
 
     // Update feed-level v4v data if present
+    const feedValueWritten = Boolean(parsedFeed.v4vRecipient || parsedFeed.v4vValue) && parsedFeed.v4vValue !== undefined;
+    const feedSplitChanged = feedValueWritten && valueSplitChanged(feed.v4vValue, parsedFeed.v4vValue);
     if (parsedFeed.v4vRecipient || parsedFeed.v4vValue) {
       await prisma.feed.update({
         where: { id: feed.id },
@@ -469,6 +586,10 @@ async function reparseSingleFeed(feed: {
       newTracks: newTracksAdded,
       updatedTracks: tracksUpdated,
       wouldMove: Boolean(moved),
+      feedSplitChanged,
+      trackSplitsChanged,
+      splitFrom: summarizeSplit(feed.v4vValue),
+      splitTo: summarizeSplit(feedValueWritten ? parsedFeed.v4vValue : feed.v4vValue),
       error: ''
     };
 
@@ -478,7 +599,7 @@ async function reparseSingleFeed(feed: {
 
     // Try to record the error; a feed with tracks stays visible
     try {
-      await recordRefreshFailure(prisma, feed.id, errorMessage);
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal });
     } catch {
       // Ignore secondary errors
     }
