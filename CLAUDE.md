@@ -57,6 +57,10 @@ npm run e2e:autoboost            # track-end AutoBoost with a stub wallet: 2 of 
                                  # invoice, and no retry starts after it; a paid manual boost leaves the sheet open
                                  # on its result (Done, no Send) — LOCAL database, Lightning requests
                                  # answered in the browser, no payment leaves
+npm run e2e:wavlake-gate         # the one Wavlake gate in a running server: nightly Step 5 reads oldest first, 1.5 s
+                                 # apart, stops at a stub's 429 and writes nothing on that row; a second run in the
+                                 # cool-off sends nothing; refresh-by-url and POST /api/feeds answer 429 + Retry-After
+                                 # and make no row — LOCAL database and stub, ONE real Wavlake read
 npm run e2e:downloads-boost      # a song played from /downloads: Now Playing's Boost sheet names the artist and the
                                  # splits, as on the album page, for an album and for a single saved track; no
                                  # lookup in Offline mode — LOCAL database, a stub wallet, nothing is paid
