@@ -259,7 +259,7 @@ Two repos: **musicL-playlist-updater** generates playlist XML feeds; **stablekra
 These span several subsystems, so they stay here rather than in any one skill. The skill named at the end of each
 line holds the full story.
 
-Since 2026-12-05 most of them live word for word in the area docs that *Read before you edit* names. The four below apply across the whole app, so they stay here.
+Since 2026-12-05 most of them live word for word in the area docs that *Read before you edit* names. The five below apply across the whole app, so they stay here.
 
 - **Railway does not run migrations on deploy.** The Dockerfile has no `prisma migrate deploy`, so after merging a
   migration run `railway run --service StableKraft --environment production npm run db:migrate` **before** the code
@@ -269,6 +269,9 @@ Since 2026-12-05 most of them live word for word in the area docs that *Read bef
   `const c = isSafePublicUrl(u); if (!c.ok)`. Verify empirically, never by reading it → `auth-and-security`.
 - **User identity is the signed session cookie, never a request header.** `requireUser(request)` is the only way a
   route learns who is calling; `grep -rn "x-nostr-user-id" app/api` must stay empty → `auth-and-security`.
+- **`public/llms.txt` (served at `/llms.txt`) tells AI assistants how to use the app.** A change to a public read
+  route, a page or link form, a Nostr kind or relay the app uses, or an agent rule (payments, keys, signers) updates
+  it in the same PR. `lib/llms-txt.test.ts` fails when a path, home filter, kind or default relay it names is gone.
 - **Verify UI changes by measuring, not eyeballing** — puppeteer-core against the real component, asserting all
   four edges. Several bugs here survived a sweep that only checked one → `mobile-layout`.
 
