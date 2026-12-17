@@ -18,7 +18,6 @@ import {
   isWavlakeFeedUrl,
   isWavlakeRefusal,
   planWavlakeLane,
-  wavlakeAlbumUuid,
   planWavlakeReread,
   reparseBaseWhere,
   rereadSpacingMs,
@@ -46,8 +45,6 @@ import { summarizeSplit, valueSplitChanged } from '@/lib/feeds/value-split-diff'
  * check and no other host (lane 1 is skipped). Its own parameters:
  * - wavlakeLimit: Read at most this many feeds in this call (default: 0, no cap)
  * - refusedCalls: Calls in a row that Wavlake refused before this one (the workflow passes it)
- * - wavlakeAlbum: Read only the album whose row URL holds this UUID (the `d` tag of its kind-34139
- *   event on Wavlake's relay), whatever `maxAgeHours` says. The entry for a later relay listener.
  * A 429 or 503 ends the call and writes nothing on that feed; the answer says how long to wait
  * (`wavlake.waitSeconds`) or to stop (`wavlake.stopRun`). lib/feeds/wavlake-reread.ts.
  *
@@ -70,11 +67,6 @@ export async function POST(request: NextRequest) {
     const rereadAll = wavlakeMode === 'all';
     const rereadLimit = Math.max(0, parseInt(searchParams.get('wavlakeLimit') || '0', 10) || 0);
     const refusedCalls = Math.max(0, parseInt(searchParams.get('refusedCalls') || '0', 10) || 0);
-    const albumParam = searchParams.get('wavlakeAlbum');
-    const albumUuid = rereadAll ? wavlakeAlbumUuid(albumParam) : null;
-    if (albumParam !== null && !albumUuid) {
-      return NextResponse.json({ error: 'wavlakeAlbum must be an album UUID, with wavlake=all' }, { status: 400 });
-    }
     const wavlakeSpacingMs = rereadAll
       ? rereadSpacingMs(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT)
       : Math.max(0, Number(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT) || 0);
@@ -108,10 +100,8 @@ export async function POST(request: NextRequest) {
     })).filter((f) => !isWavlakeFeedUrl(f.originalUrl));
 
     // Lane 2 — Wavlake: due by age is only the first gate; PI decides the rest.
-    // `wavlakeAlbum`: that one album, read now, whatever its age.
-    const albumOrDue = albumUuid ? { originalUrl: { contains: albumUuid, mode: 'insensitive' as const } } : dueByAge;
     const wavlakeRows = await prisma.feed.findMany({
-      where: { AND: [baseWhere, albumOrDue, onWavlake] },
+      where: { AND: [baseWhere, dueByAge, onWavlake] },
       select: { ...feedSelect, guid: true, lastError: true },
       orderBy: { lastFetched: 'asc' },
     });

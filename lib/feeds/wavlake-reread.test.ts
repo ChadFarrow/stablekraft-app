@@ -47,21 +47,6 @@ test('rereadSpacingMs: never under 1.5 s, whatever the caller asks', () => {
   assert.equal(rereadSpacingMs('3000'), 3000);
 });
 
-test('wavlakeAlbumUuid: one album UUID (a relay event d tag), lowercased; nothing else', async () => {
-  const { wavlakeAlbumUuid } = await import('./reparse-plan');
-  assert.equal(wavlakeAlbumUuid('37503721-4c31-4ada-8b5d-be9d06744ce7'), '37503721-4c31-4ada-8b5d-be9d06744ce7');
-  assert.equal(wavlakeAlbumUuid(' 37503721-4C31-4ADA-8B5D-BE9D06744CE7 '), '37503721-4c31-4ada-8b5d-be9d06744ce7');
-  for (const v of [null, undefined, '', 'wavlake.com', '%', '37503721-4c31-4ada-8b5d', '37503721-4c31-4ada-8b5d-be9d06744ce7x', "x' OR 1=1"]) {
-    assert.equal(wavlakeAlbumUuid(v as string | null), null, String(v));
-  }
-});
-
-test('route: wavlakeAlbum reads that album only, whatever its age, and refuses anything but a UUID', () => {
-  assert.match(route, /const albumOrDue = albumUuid \? \{ originalUrl: \{ contains: albumUuid, mode: 'insensitive' as const \} \} : dueByAge;/);
-  assert.match(route, /where: \{ AND: \[baseWhere, albumOrDue, onWavlake\] \}/, 'still Wavlake rows of the base set only');
-  assert.match(route, /if \(albumParam !== null && !albumUuid\) \{\s*return NextResponse\.json\([^)]*\{ status: 400 \}\)/);
-});
-
 test('isWavlakeRefusal: 429 and 503 as the parser reports them, nothing else', () => {
   for (const e of [
     'Failed to parse RSS feed: HTTP 429 Too Many Requests',

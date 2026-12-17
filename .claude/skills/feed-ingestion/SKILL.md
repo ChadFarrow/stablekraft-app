@@ -47,7 +47,6 @@ Friday 19:37 UTC, and `workflow_dispatch` with an optional `max_feeds` cap. It c
 - **A 429 or 503 writes nothing on the row** (`keepRowOnRefusal`): a written refusal sets `lastFetched` and would skip the feed for a week. The call ends at the refusal; the workflow waits 60 s, then 180 s, and the third refused call in a row ends the run (`wavlakeRefusalPlan`), recording that one feed so a feed Wavlake always refuses cannot block every later week. `lib/feeds/wavlake-reread.ts` runs the loop.
 - **No other failure hides a row** (`recordRefreshFailure(…, { keepStatus: true })`): the run reads every active Wavlake publisher, a publisher never has tracks, and the plain rule would set it `error` for good. The 547 Wavlake publisher rows already in `error` are left out on purpose: reviving them makes Step 5b import their albums, which is Chad's call.
 - No ETag is stored, so no conditional request: "unchanged" in its log means no split changed and no track was added. "Splits changed" compares the rows a block pays (`lib/feeds/value-split-diff.ts`). The log names up to 25 changed feeds per call, old → new.
-- **One album:** `wavlakeAlbum=<uuid>` (with `wavlake=all`) reads that album now, whatever its age, through the same path; anything but a UUID answers 400. The UUID is the old album id in the row's `originalUrl` and the `d` tag of the album's kind-34139 event on `wss://relay.wavlake.com`, which changes in the same second as the feed — the entry for a relay listener, if Chad wants one.
 
 ---
 

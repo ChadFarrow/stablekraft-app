@@ -154,18 +154,6 @@ export function planWavlakeReread<T extends RereadCandidate>(candidates: T[], li
   return limit > 0 ? due.slice(0, limit) : due;
 }
 
-/**
- * The one album a re-read call is asked to read (`wavlakeAlbum=<uuid>`), lowercased, else null.
- * The UUID is the old album id in the row's `originalUrl` (`wavlake.com/feed/music/<uuid>`), which
- * is also the `d` tag of the album's kind-34139 event on Wavlake's relay and the id an naddr URL
- * decodes to (`wavlakeNaddrAlbumId`). So a later relay listener can refresh one album, through
- * the same path as the weekly run, with no new route. Anything but a UUID is refused.
- */
-export function wavlakeAlbumUuid(value: string | null | undefined): string | null {
-  const v = (value ?? '').trim().toLowerCase();
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v) ? v : null;
-}
-
 /** Wavlake refusing us (429, or 503 under load) — not the feed failing. */
 export function isWavlakeRefusal(error: string): boolean {
   const e = error.toLowerCase();
