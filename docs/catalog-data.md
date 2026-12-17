@@ -129,3 +129,26 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   reason "Wavlake migration hold until …", before the audio probe, so a held feed costs no probe. Once the nightly
   Wavlake lane runs again (2026-12-06 fix), its 404s reach `lastError`, which is a sweep signal: without the hold,
   those albums would start to go. Chad can move the date → `feed-curation`.
+- **Every Wavlake feed is read again once a week, with no Podcast Index check** (2026-12-17,
+  `.github/workflows/reread-wavlake-weekly.yml`, Friday 19:37 UTC, `POST /api/admin/reparse-feeds?wavlake=all`). The
+  nightly Wavlake lane trusts PI to say which feeds changed, and the podping consumer trusts the host to ping; for
+  Wavlake neither holds. A week of the Hive chain (10-17 Dec 2026, 656,523 podping feed URLs) held no Wavlake URL, and
+  PI did not see Wavlake's rebuilds: "Ganglio" moved to Lightning address splits (90 artist, 10 `wavlake@wavlake.com`)
+  on 2026-12-16 while PI still showed one keysend node and a 2024 `lastUpdate`. So the moved albums kept the old
+  keysend split here, on the album and on every track. The belief that the nightly lane keeps Wavlake current was
+  wrong in a second way: on 2026-12-17, 2,642 of the ~3,350 Wavlake album rows still had their last attempt from the
+  429 burst of 2026-10-30, so their data predated the move. The re-read goes through `reparseSingleFeed`, the same
+  parse, `staleValueResetFor` and fee rule as the nightly, so a moved album's track splits are cleared and the album's
+  new split applies; no parse code is its own. Its rules (`lib/feeds/reparse-plan.ts`, `lib/feeds/wavlake-reread.ts`):
+  the feeds of `reparseBaseWhere('all')` on a wavlake.com host, never-read first then longest unread (`lastFetched`
+  is the cursor, so the calls of one run resume, and a cut-short run leaves the oldest for the next); one at a time,
+  never under 1.5 s apart; lane 1 skipped. **A 429 or 503 writes nothing on the row** (`keepRowOnRefusal`): a written
+  refusal sets `lastFetched` and would skip the feed for a week. The call ends at the refusal, the workflow waits 60 s
+  then 180 s, and the third refused call in a row ends the run, recording that one feed so a feed Wavlake always
+  refuses cannot block every later week. No ETag is stored, so there is no 304: "unchanged" in its log means no
+  split changed and no track was added. "Splits changed" compares the rows a block pays (`lib/feeds/value-split-diff.ts`),
+  never the JSON: jsonb reorders keys, and older imports hold `customKey` as a number. A moved URL is only logged
+  (`wouldMove`); storing it waits for Chad. **Left out on purpose: the 547 Wavlake publisher rows in `status: 'error'`**
+  (2026-12-17). A refusal sets `error` on a row with no tracks, and a publisher never has tracks, so one failed fetch hid each
+  of them (April to September 2026; most say "Non-whitespace before first tag … Char: T", a 429 body read as XML). A successful reparse writes `status: 'active'`, and Step 5b of the nightly imports
+  the albums of every active publisher, so reading them would grow the catalog: that is Chad's call.
