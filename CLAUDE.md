@@ -149,7 +149,6 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
     "lib/url-security.ts", "lib/url-utils.ts", "lib/host-match.ts", "lib/cdn-utils.ts", "lib/audio-url-utils.ts",
     "lib/artwork-image-*.ts", "lib/forwarded-framing.ts", "lib/compressed-json.ts", "lib/gif-*.ts",
     "lib/server-color-utils.ts", "lib/user-agent.js", "lib/decode-entities.ts", "lib/podcast-funding.ts",
-    "lib/wavlake-gate.ts", "instrumentation.ts",
     "lib/admin-route-policy.ts", "lib/admin/**", "lib/rate-limit*.ts", "lib/native-app-identity.ts",
     "lib/client-log.ts", "lib/monitoring.ts", "lib/prisma.ts",
     "lib/favorite*.ts", "lib/favorites/**", "lib/catalog/album-shape.ts",
