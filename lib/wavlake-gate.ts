@@ -18,8 +18,9 @@
  *  3. A request never waits more than WAVLAKE_MAX_WAIT_MS. When the queue or the cool-off
  *     would hold it longer, the gate answers ITSELF with a 429 (`Retry-After`, and the header
  *     WAVLAKE_GATE_HEADER: refused) and sends nothing. Every caller already handles a 429:
- *     `fetchFeedXmlWithUrl` throws "HTTP 429 Too Many Requests", which `isWavlakeRefusal` and
- *     `categorizeReparseError` read, and `recordRefreshFailure` writes nothing for it. So a
+ *     `fetchFeedXmlWithUrl` throws "HTTP 429 Too Many Requests", which `isWavlakeRefusalFor` (the
+ *     text AND a Wavlake URL) and `categorizeReparseError` read, and `recordRefreshFailure`
+ *     writes nothing for it. So a
  *     job that keeps going after a refusal costs no request and no row. The wait limit also
  *     keeps the open routes (`refresh-by-url`, `POST /api/feeds`) from holding a request
  *     for minutes behind a queue that anyone can fill.
@@ -31,10 +32,12 @@
  * That is correct only while Railway runs ONE replica of the service (true on 2026-12-17);
  * a second replica would need the gate in the database or in Redis.
  *
- * Not covered, on purpose: media bytes are not on a Wavlake host (audio is on CloudFront,
- * cover art on storage.googleapis.com), and the `/api/proxy-*` routes stream for a listener,
- * where a 1.5 s queue would stall playback. `scripts/` run in their own process and do not
- * load `instrumentation.ts`.
+ * Every caller of a Wavlake URL shares it, the anonymous ones too: `/api/fetch-rss`, `POST
+ * /api/feeds`, `refresh-by-url`, and `/api/proxy-image` and `/api/proxy-audio` for a wavlake.com
+ * URL (the proxy allowlist has wavlake.com). Media bytes are not on a Wavlake host (audio is on
+ * CloudFront, cover art on storage.googleapis.com), so playback does not queue here. A caller
+ * that fills the queue only gets the gate's own 429s, and a job checks `wavlakeGateRefusesNow()`
+ * before it starts. `scripts/` run in their own process and do not load `instrumentation.ts`.
  *
  * Server only.
  */
@@ -258,4 +261,13 @@ export function installWavlakeGate(target: { fetch: typeof fetch } = globalThis,
 /** Is `fetchImpl` (default: the global fetch) behind the gate? */
 export function wavlakeGateInstalled(fetchImpl: unknown = globalThis.fetch): boolean {
   return !!(fetchImpl as any)?.[WRAPPED_KEY];
+}
+
+/**
+ * Would the gate answer a new Wavlake request with its own 429 now (a cool-off that ends more than
+ * `WAVLAKE_MAX_WAIT_MS` from now)? A job checks it before its first Wavlake request: then it sends
+ * nothing, and the first refusal it does meet is Wavlake's own answer to that request.
+ */
+export function wavlakeGateRefusesNow(gate: WavlakeGate = wavlakeGate(), now: number = Date.now()): boolean {
+  return gate.snapshot().coolUntil > now + WAVLAKE_MAX_WAIT_MS;
 }

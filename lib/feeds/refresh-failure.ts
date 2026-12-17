@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { categorizeReparseError, isWavlakeRefusal } from './reparse-plan';
+import { isGatedUrl } from '../wavlake-gate';
 
 /**
  * What a failed refresh writes on a feed row.
@@ -45,13 +46,30 @@ export function isTransientRefreshError(errorMessage: string): boolean {
   return /\bhttp 5\d\d\b/i.test(errorMessage) || TRANSIENT_ERROR_TYPES.has(categorizeReparseError(errorMessage));
 }
 
+/**
+ * A refusal that stops a job and writes nothing: a 429 or 503 for a request to a Wavlake URL (or
+ * the gate's own 429 for one, which only a Wavlake URL can get). From any other host a 429 or 503
+ * is a transient error like a timeout: it is recorded, so the row moves to the back of every
+ * oldest-first queue, and it never hides the row. The status text comes from the remote host, so
+ * the host decides the message; the URL is what makes it Wavlake's (2026-12-17 review: one row on
+ * a host that always answers 503 would otherwise stop nightly Step 5 at that row every night).
+ */
+export function isWavlakeRefusalFor(url: string | null | undefined, errorMessage: string): boolean {
+  if (!url || !isWavlakeRefusal(errorMessage)) return false;
+  try {
+    return isGatedUrl(new URL(url));
+  } catch {
+    return false;
+  }
+}
+
 /** What `recordRefreshFailure` did: nothing, recorded the error and kept the row visible, or hid it. */
 export type RefreshFailureWrite = 'none' | 'kept' | 'hidden';
 
 /**
  * Record a failed refresh of `feedId` by the rule above, with two more rules:
  *
- * - **A refusal (429, or 503) writes NOTHING.** The host refused us; the feed is as it was, and
+ * - **A Wavlake refusal (429, or 503, for a Wavlake `url`: `isWavlakeRefusalFor`) writes NOTHING.** Wavlake refused us; the feed is as it was, and
  *   `lastFetched` must not move, or a job that reads the oldest first would skip the feed. Every
  *   Wavlake request goes through one gate (lib/wavlake-gate.ts) that answers 429 itself in a
  *   cool-off, so this is also what keeps a job that runs on after a refusal from writing a row.
@@ -69,9 +87,14 @@ export async function recordRefreshFailure(
   db: Pick<PrismaClient, 'feed' | 'track'>,
   feedId: string,
   errorMessage: string,
-  opts: { keepStatus?: boolean; recordRefusal?: boolean } = {}
+  opts: {
+    keepStatus?: boolean;
+    recordRefusal?: boolean;
+    /** The URL that was read. Without it no failure counts as a Wavlake refusal. */
+    url?: string | null;
+  } = {}
 ): Promise<RefreshFailureWrite> {
-  const refusal = isWavlakeRefusal(errorMessage);
+  const refusal = isWavlakeRefusalFor(opts.url, errorMessage);
   if (refusal && !opts.recordRefusal) return 'none';
   const neverHide = opts.keepStatus || refusal || isTransientRefreshError(errorMessage);
   const hasTracks = neverHide ? true : (await db.track.count({ where: { feedId } })) > 0;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { recordRefreshFailure, refreshFailureData } from './refresh-failure';
+import { isWavlakeRefusalFor, recordRefreshFailure, refreshFailureData } from './refresh-failure';
 
 test('a failed refresh of a feed with tracks records the error and leaves the feed visible', () => {
   const data = refreshFailureData('HTTP 429 Too Many Requests', true);
@@ -49,7 +49,9 @@ test('recordRefreshFailure counts the tracks of THAT feed and writes the matchin
   assert.equal(without.writes[0].data.status, 'error');
 });
 
-test('a 429 or 503 writes NOTHING, with or without tracks: the host refused, the feed is as it was', async () => {
+const WAVLAKE_URL = 'https://wavlake.com/feed/artist/82a5dd44-8338-4764-ac86-2c243e43779e';
+
+test('a Wavlake 429 or 503 writes NOTHING, with or without tracks: Wavlake refused, the feed is as it was', async () => {
   for (const msg of [
     'Failed to parse RSS feed: HTTP 429 Too Many Requests',
     'HTTP 429',
@@ -58,9 +60,49 @@ test('a 429 or 503 writes NOTHING, with or without tracks: the host refused, the
   ]) {
     for (const tracks of [0, 5]) {
       const r = recordingDb(tracks);
-      assert.equal(await recordRefreshFailure(r.db, 'feed-1', msg), 'none', msg);
+      assert.equal(await recordRefreshFailure(r.db, 'feed-1', msg, { url: WAVLAKE_URL }), 'none', msg);
       assert.equal(r.writes.length, 0, `${msg}: no write, so lastFetched does not move`);
     }
+  }
+});
+
+test("another host's 429 or 503 is recorded and never hides: the row moves to the back of every queue", async () => {
+  // 2026-12-17 review: with "any 429/503 writes nothing", one row on a host that always answers
+  // 503 kept its lastFetched and stopped nightly Step 5 at that row every night.
+  for (const url of ['https://example.com/publisher.xml', 'https://wavlake.com.evil.example/feed', undefined, null]) {
+    for (const msg of ['Failed to parse RSS feed: HTTP 429 Too Many Requests', 'HTTP 503 Service Unavailable']) {
+      const r = recordingDb(0);
+      assert.equal(await recordRefreshFailure(r.db, 'feed-1', msg, { url }), 'kept', `${url}: ${msg}`);
+      assert.equal(r.writes.length, 1);
+      assert.equal('status' in r.writes[0].data, false, 'never hidden');
+      assert.ok(r.writes[0].data.lastFetched instanceof Date, 'the row moves back');
+    }
+  }
+});
+
+test('isWavlakeRefusalFor: a 429/503 text AND a Wavlake URL', () => {
+  assert.equal(isWavlakeRefusalFor(WAVLAKE_URL, 'HTTP 429 Too Many Requests'), true);
+  assert.equal(isWavlakeRefusalFor('https://feeds.wavlake.com/v1/album/naddr1x', 'HTTP 503 Service Unavailable'), true);
+  assert.equal(isWavlakeRefusalFor(WAVLAKE_URL, 'HTTP 404 Not Found'), false);
+  assert.equal(isWavlakeRefusalFor('https://example.com/f.xml', 'HTTP 429 Too Many Requests'), false);
+  assert.equal(isWavlakeRefusalFor('https://example.com/f.xml', 'HTTP 404 Service Unavailable'), false, 'the host writes the status text');
+  assert.equal(isWavlakeRefusalFor(null, 'HTTP 429'), false);
+  assert.equal(isWavlakeRefusalFor('::not a url', 'HTTP 429'), false);
+});
+
+test('every recordRefreshFailure call passes the URL it read, so a Wavlake refusal is known by its host', () => {
+  const sites = [
+    'app/api/admin/reparse-feeds/route.ts',
+    'app/api/admin/refresh-all-feeds/route.ts',
+    'app/api/feeds/refresh-by-url/route.ts',
+    'app/api/admin/feeds/[id]/reparse/route.ts',
+    'app/api/feeds/[id]/refresh/route.ts',
+    'lib/publisher-discovery.ts',
+  ];
+  for (const p of sites) {
+    const calls = readFileSync(join(process.cwd(), p), 'utf8').match(/recordRefreshFailure\([^;]*?\);/gs) || [];
+    assert.ok(calls.length > 0, p);
+    for (const c of calls) assert.match(c, /\burl: /, `${p}: ${c.slice(0, 120)}`);
   }
 });
 
@@ -88,7 +130,7 @@ test('a real feed failure on a row with no tracks still hides it, as before', as
 
 test('recordRefusal: the re-read records the feed of its third refused call, and never hides it', async () => {
   const r = recordingDb(0);
-  assert.equal(await recordRefreshFailure(r.db, 'feed-1', 'Failed to parse RSS feed: HTTP 429 Too Many Requests', { keepStatus: true, recordRefusal: true }), 'kept');
+  assert.equal(await recordRefreshFailure(r.db, 'feed-1', 'Failed to parse RSS feed: HTTP 429 Too Many Requests', { keepStatus: true, recordRefusal: true, url: WAVLAKE_URL }), 'kept');
   assert.equal(r.writes.length, 1);
   assert.equal('status' in r.writes[0].data, false);
   assert.ok(r.writes[0].data.lastFetched instanceof Date, 'moves the cursor past a feed Wavlake always refuses');

@@ -8,11 +8,12 @@
  * only. Nothing touches production.
  * Steps: nightly Step 5 reads the publishers oldest first, one at a time and at least 1.5 s
  * apart (the real Wavlake feed and the stub share the gate), stops at the stub's 429 and writes
- * nothing on that row; a second run in the cool-off sends nothing; refresh-by-url and POST
+ * nothing on that row; a publisher on ANOTHER host that answers 503 is recorded and does not stop
+ * it; a second run in the cool-off sends nothing; refresh-by-url and POST
  * /api/feeds answer 429 with Retry-After and make no row; the server log names each refusal.
  * Needs: a local Postgres (Homebrew's is started and stopped if none answers; E2E_PGDATA for
  * another data directory), `.env` with a LOOPBACK DATABASE_URL (its user is reused, the
- * database name is swapped), ports 3002 and 8766 free. Stop any `npm run dev` first: it
+ * database name is swapped), ports 3002, 8766 and 8767 free. Stop any `npm run dev` first: it
  * shares `.next`.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -41,6 +42,8 @@ const PGDATA =
 const APP = 'http://127.0.0.1:3002';
 const STUB_HOST = '127.0.0.1:8766';
 const STUB = `http://${STUB_HOST}`;
+// Not behind the gate: a host that always answers 503 must not stop Step 5 (review of #365).
+const OTHER = 'http://127.0.0.1:8767';
 const ADMIN = crypto.randomBytes(24).toString('hex');
 // One real Wavlake publisher feed (Winstack, public), read once: the gate on the real host.
 const REAL_WAVLAKE = process.env.E2E_REAL_WAVLAKE_URL || 'https://wavlake.com/feed/artist/82a5dd44-8338-4764-ac86-2c243e43779e';
@@ -81,8 +84,9 @@ async function main() {
   const pushed = run(path.join(ROOT, 'node_modules/.bin/prisma'), ['db', 'push', '--skip-generate'], { DATABASE_URL: DB_URL });
   if (!pushed.ok) throw new Error(`db push: ${pushed.out}`);
 
-  // Publishers, oldest lastFetched first: the real Wavlake feed, a, b, limit (429), c.
+  // Publishers, oldest lastFetched first: another host's 503, the real Wavlake feed, a, b, limit (429), c.
   const pubs = [
+    ['pub-other', `${OTHER}/feed/down`, '2026-02-01'],
     ['pub-real', REAL_WAVLAKE, '2026-03-01'],
     ['pub-a', `${STUB}/feed/artist/a`, '2026-04-01'],
     ['pub-b', `${STUB}/feed/artist/b`, '2026-04-02'],
@@ -93,7 +97,7 @@ async function main() {
     psql(`insert into "Feed" (id, title, "originalUrl", type, status, "lastFetched", "updatedAt") values ('${id}', '${id}', '${url}', 'publisher', 'active', '${at}', now())`);
   }
   psql(`insert into "Feed" (id, title, "originalUrl", type, status, "lastFetched", "updatedAt") values ('alb-1', 'alb-1', '${STUB}/album/one.xml', 'album', 'active', '2026-04-05', now())`);
-  check(psql(`select count(*) from "Feed"`) === '6', 'seeded 5 publishers and 1 album');
+  check(psql(`select count(*) from "Feed"`) === '7', 'seeded 6 publishers and 1 album');
 
   // --- the stub that stands in for Wavlake ---------------------------------------
   const server = http.createServer((req, res) => {
@@ -112,6 +116,14 @@ async function main() {
   });
   await new Promise((r) => server.listen(8766, '127.0.0.1', r));
   cleanups.push(['stop stub server', () => server.close()]);
+  const otherHits = [];
+  const other = http.createServer((req, res) => {
+    otherHits.push(req.url);
+    res.writeHead(503, { 'Content-Type': 'text/plain', 'Retry-After': '600' });
+    res.end('Service Unavailable');
+  });
+  await new Promise((r) => other.listen(8767, '127.0.0.1', r));
+  cleanups.push(['stop other server', () => other.close()]);
 
   // --- app ----------------------------------------------------------------------
   const log = fs.openSync(path.join(SCRATCH, 'next.log'), 'w');
@@ -152,6 +164,8 @@ async function main() {
   console.log(`    result: ${JSON.stringify(res1)}`);
   check(res1.stoppedFor === 'rate-limited', 'stopped for rate-limited');
   check(res1.parsed === 3, `3 read before the 429: the real Wavlake feed, a, b (got ${res1.parsed})`);
+  check(res1.failed === 1 && otherHits.length === 1, `the other host's 503 counted as one failure and the run went on (failed ${res1.failed}, hits ${otherHits.length})`);
+  check(/^active\|2026-12-\d\d\|HTTP 503/.test(rowOf('pub-other')), `the other host's 503 is recorded, row visible and moved back: ${rowOf('pub-other')}`);
   check(res1.remaining === 2, `limit and c left for the next night (got ${res1.remaining})`);
   check(/HTTP 429/.test(res1.refusal || ''), `the refusal is named: ${res1.refusal}`);
   const stubPaths = hits.map((h) => h.path);
@@ -170,7 +184,7 @@ async function main() {
   const res2 = r.json?.result ?? {};
   console.log(`    result: ${JSON.stringify(res2)}`);
   check(res2.stoppedFor === 'rate-limited' && res2.parsed === 0, 'stops at once, reads nothing');
-  check(hits.length === before, `no request reached the stub (${hits.length - before})`);
+  check(hits.length === before && otherHits.length === 1, `no request at all: the run checks the gate first (${hits.length - before}, ${otherHits.length - 1})`);
   check(rowOf('pub-limit') === 'active|2026-04-03|-', `the refused row is still unchanged: ${rowOf('pub-limit')}`);
 
   console.log('\n3. refresh-by-url (the podping path) answers 429 with Retry-After in the cool-off');
@@ -184,7 +198,7 @@ async function main() {
   r = await api('POST', '/api/feeds', { originalUrl: `${STUB}/album/new.xml`, type: 'album' });
   check(r.status === 429, `POST /api/feeds → 429 (got ${r.status})`);
   check(psql(`select count(*) from "Feed" where id like 'feed-error-%'`) === '0', 'no feed-error row');
-  check(psql(`select count(*) from "Feed"`) === '6', 'no new row at all');
+  check(psql(`select count(*) from "Feed"`) === '7', 'no new row at all');
 
   const nextLog = fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8');
   check(/Wavlake gate installed/.test(nextLog), 'server log: gate installed');

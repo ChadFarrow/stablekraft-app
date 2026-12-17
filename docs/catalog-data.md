@@ -154,11 +154,16 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   (2026-12-17). A refusal sets `error` on a row with no tracks, and a publisher never has tracks, so one failed fetch hid each
   of them (April to September 2026; most say "Non-whitespace before first tag … Char: T", a 429 body read as XML). A successful reparse writes `status: 'active'`, and Step 5b of the nightly imports
   the albums of every active publisher, so reading them would grow the catalog. Chad chose (2026-12-17) to revive them in batches, after the Wavlake gate below.
-- **A refusal never writes a row, and a transient error never hides one** (2026-12-17, `recordRefreshFailure`,
-  `lib/feeds/refresh-failure.ts`). A 429 or 503 (from the host, or from the Wavlake gate in its cool-off,
-  `docs/outbound-fetch.md`) returns `'none'`: no `lastError`, no `lastFetched`, no status, so a job that reads the
-  oldest first finds the feed first again. The one exception is `recordRefusal`, which only the weekly re-read uses
-  for the feed of its third refused call. A timeout, a dropped or refused connection or any HTTP 5xx records the
+- **A Wavlake refusal never writes a row, and a transient error never hides one** (2026-12-17,
+  `recordRefreshFailure`, `lib/feeds/refresh-failure.ts`). A 429 or 503 for a Wavlake URL (from Wavlake, or from the
+  Wavlake gate in its cool-off, `docs/outbound-fetch.md`; `isWavlakeRefusalFor` checks the text AND the URL, and
+  every call passes `url`) returns `'none'`: no `lastError`, no `lastFetched`, no status, so a job that reads the
+  oldest first finds the feed first again. `recordRefusal` is the exception: the weekly re-read uses it for the feed
+  of its third refused call, and the nightly lane and Step 5 for a refusal of their FIRST read (no cool-off was
+  before it, so Wavlake refused that feed), so a feed Wavlake always refuses moves back instead of stopping the job
+  at the same row every night. Both skip every request while `wavlakeGateRefusesNow()`. A 429 or 503 from any other
+  host is recorded like a timeout and never stops a job: the first review of #365 found that one row on a host
+  that always answers 503 (anyone can add one through `POST /api/feeds`) would stop Step 5 there every night. A timeout, a dropped or refused connection or any HTTP 5xx records the
   error and keeps the row visible, with or without tracks; only a real feed failure (404, 410, a bad parse) hides a
   row with no tracks. The 547 hidden publishers went to `error` that way: one 429 body read as XML each, in bursts of
   135, 78 and 42 rows in April 2026. `reparseSingleFeed` returns `refused` on every run now, and the nightly Wavlake

@@ -6,7 +6,8 @@ import { channelPersonsFields } from '@/lib/feeds/channel-persons';
 import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { podcastBlockFields } from '@/lib/feeds/podcast-block';
 import { preserveImageVersion } from '@/lib/feeds/image-version-url';
-import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
+import { recordRefreshFailure, isWavlakeRefusalFor } from '@/lib/feeds/refresh-failure';
+import { wavlakeGateRefusesNow } from '@/lib/wavlake-gate';
 import { getPodcastIndexLastUpdateByGuid } from '@/lib/podcast-index-api';
 import { nightlyPiCache } from '@/lib/feeds/pi-lastupdate-cache';
 import { reportMovedFeed } from '@/lib/feeds/moved-feed-url';
@@ -16,7 +17,6 @@ import {
   WAVLAKE_SPACING_MS_DEFAULT,
   categorizeReparseError,
   isWavlakeFeedUrl,
-  isWavlakeRefusal,
   planWavlakeLane,
   planWavlakeReread,
   reparseBaseWhere,
@@ -211,11 +211,26 @@ export async function POST(request: NextRequest) {
       wavlake.due = plan.due.length;
       wavlake.noGuid = plan.noGuid;
       wavlake.notInPI = plan.notInPI;
-      for (let i = 0; i < plan.due.length; i++) {
+      if (plan.due.length > 0 && wavlakeGateRefusesNow()) {
+        // An earlier call met a refusal and the gate still cools off: send nothing.
+        wavlake.stoppedForRefusal = true;
+        console.warn(`⚠️ Wavlake lane skipped: the Wavlake gate is cooling off; ${plan.due.length} feeds left for the next run`);
+      }
+      for (let i = 0; i < plan.due.length && !wavlake.stoppedForRefusal; i++) {
         if (!budgetLeft()) break;
         const result = await reparseSingleFeed(plan.due[i]);
         if (result.refused) {
           // Nothing was written; the feed stays due. Going on would only meet the cool-off.
+          // The lane's first read went out with no cool-off before it, so Wavlake refused THIS
+          // feed: record it (never hidden), so a feed Wavlake always refuses moves back instead of
+          // stopping the lane at the same row every night. The weekly re-read reads it again.
+          if (i === 0) {
+            await recordRefreshFailure(prisma, plan.due[i].id, result.error, {
+              keepStatus: true,
+              recordRefusal: true,
+              url: plan.due[i].originalUrl,
+            });
+          }
           wavlake.stoppedForRefusal = true;
           console.warn(`⚠️ Wavlake lane stopped: Wavlake refused (${result.error}); ${plan.due.length - i} feeds left for the next run`);
           break;
@@ -244,7 +259,7 @@ export async function POST(request: NextRequest) {
           return result;
         },
         recordRefusal: async (feed, error) => {
-          await recordRefreshFailure(prisma, feed.id, error, { keepStatus: true, recordRefusal: true });
+          await recordRefreshFailure(prisma, feed.id, error, { keepStatus: true, recordRefusal: true, url: feed.originalUrl });
           record({ success: false, feedId: feed.id, title: feed.title || 'Unknown', url: feed.originalUrl, newTracks: 0, updatedTracks: 0, error });
         },
         sleep: delay,
@@ -365,13 +380,13 @@ async function reparseSingleFeed(feed: {
       // A refused feed is left untouched (recordRefreshFailure writes nothing for a 429/503):
       // `lastFetched` is the cursor, and a written refusal would skip the feed. `refused` tells
       // the Wavlake lanes to stop: every later Wavlake request would meet the gate's cool-off.
-      if (isWavlakeRefusal(errorMessage)) {
+      if (isWavlakeRefusalFor(feed.originalUrl, errorMessage)) {
         return { success: false, refused: true, feedId: feed.id, title: feedTitle, url: feedUrl, newTracks: 0, updatedTracks: 0, error: errorMessage };
       }
 
       // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts), and
       // in the weekly re-read every feed does: it reads each Wavlake publisher, which has none.
-      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal });
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal, url: feed.originalUrl });
 
       return {
         success: false,
@@ -611,7 +626,7 @@ async function reparseSingleFeed(feed: {
 
     // Try to record the error; a feed with tracks stays visible
     try {
-      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal });
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal, url: feed.originalUrl });
     } catch {
       // Ignore secondary errors
     }

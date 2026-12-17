@@ -955,7 +955,7 @@ export async function POST(request: NextRequest) {
       // If parsing fails, still create the feed but mark it as error
       const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown parsing error';
       // Unless the host refused us (429/503): the feed is not broken, so no row; ask again later.
-      const refused = refusalResponse(errorMessage);
+      const refused = refusalResponse(errorMessage, resolvedUrl);
       if (refused) return refused;
 
       const feed = await prisma.feed.create({

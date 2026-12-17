@@ -58,8 +58,12 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   a refusal (`docs/catalog-data.md`). Before it, each job had its own pace — the nightly lane 1.5 s, nightly Step 5
   100 ms, a podping refresh none — and nothing stopped two running at once. The state is on `globalThis` and in
   process: correct while Railway runs ONE replica (2026-12-17); a second replica needs the gate in the database.
-  Not gated, on purpose: media bytes (Wavlake audio is on CloudFront, art on storage.googleapis.com), the
-  `/api/proxy-*` routes, and `scripts/` (their own process). `WAVLAKE_GATE_TEST_HOST` (`host:port`) adds a loopback
+  Every caller of a Wavlake URL shares the gate, the anonymous routes too (`/api/fetch-rss`, `POST /api/feeds`,
+  `refresh-by-url`, and `/api/proxy-image` / `/api/proxy-audio` for a wavlake.com URL: the proxy allowlist has
+  wavlake.com). Wavlake media bytes are not on a Wavlake host (audio on CloudFront, art on storage.googleapis.com),
+  so playback does not queue. `/api/fetch-rss` sleeps at most 10 s on a 429. Not gated: `scripts/` (their own
+  process). A 429 or 503 counts as a refusal only for a Wavlake URL (`isWavlakeRefusalFor`: the text AND the host;
+  the remote host writes the status text); from any other host it is a transient error (`docs/catalog-data.md`). `WAVLAKE_GATE_TEST_HOST` (`host:port`) adds a loopback
   stub to the gate outside production only, for the e2e proof. The open feed routes (`refresh-by-url`,
   `POST /api/feeds`) answer a refusal with 429 and `Retry-After` (`lib/feeds/refusal-response.ts`), never 400/500,
   and `POST /api/feeds` makes no `feed-error-*` row for it → `catalog-display`.

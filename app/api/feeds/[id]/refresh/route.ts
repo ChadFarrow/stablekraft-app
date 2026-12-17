@@ -179,7 +179,7 @@ export async function POST(
       // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
       const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown error';
 
-      await recordRefreshFailure(prisma, id, errorMessage);
+      await recordRefreshFailure(prisma, id, errorMessage, { url: feed.originalUrl });
       
       return NextResponse.json({
         error: 'Failed to refresh feed',

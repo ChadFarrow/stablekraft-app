@@ -378,7 +378,7 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
     parsedFeed = await parseRSSFeedWithSegments(resolvedUrl);
   } catch (parseError) {
     const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown parsing error';
-    const refused = refusalResponse(errorMessage);
+    const refused = refusalResponse(errorMessage, resolvedUrl);
     if (refused) return refused;
     return NextResponse.json({
       error: 'Failed to parse RSS feed',
@@ -920,8 +920,8 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
     // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
     const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown error';
 
-    await recordRefreshFailure(prisma, feed.id, errorMessage);
-    const refused = refusalResponse(errorMessage);
+    await recordRefreshFailure(prisma, feed.id, errorMessage, { url: resolvedUrl });
+    const refused = refusalResponse(errorMessage, resolvedUrl);
     if (refused) return refused;
 
     return NextResponse.json({

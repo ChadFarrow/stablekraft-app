@@ -123,7 +123,9 @@ async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
       // If we get a 429, wait and retry
       if (response.status === 429) {
         const retryAfter = response.headers.get('Retry-After');
-        const delay = retryAfter ? parseInt(retryAfter) * 1000 : (attempt * 2000);
+        // At most 10 s: a Retry-After can say an hour (the Wavlake gate's cool-off does), and a
+        // request that sleeps that long only holds a connection until Railway cuts it at 300 s.
+        const delay = Math.min(10_000, (retryAfter ? parseInt(retryAfter) * 1000 : 0) || attempt * 2000);
         console.log(`🔄 429 error, waiting ${delay}ms before retry ${attempt}`);
         await new Promise(resolve => setTimeout(resolve, delay));
         continue;

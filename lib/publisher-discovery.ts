@@ -10,7 +10,8 @@ import { parsePublisherFeedFromXML, parsePodcastMediumFromXML } from '@/lib/rss-
 import { isListMedium } from '@/lib/playlist/musicl-feed';
 import { USER_AGENT } from './user-agent';
 import { fetchFeed } from './feed-fetch';
-import { recordRefreshFailure } from './feeds/refresh-failure';
+import { recordRefreshFailure, isWavlakeRefusalFor } from './feeds/refresh-failure';
+import { wavlakeGateRefusesNow } from './wavlake-gate';
 import { BUDGET_SECONDS_DEFAULT } from './feeds/reparse-plan';
 import { runPublisherParse, type PublisherParseResult } from './feeds/publisher-parse-run';
 
@@ -347,8 +348,14 @@ export async function parseExistingPublishers(opts: { budgetMs?: number } = {}):
     },
     markFailed: async (publisher, error) => {
       console.warn(`   ⚠️ ${publisher.title}: ${error}`);
-      await recordRefreshFailure(prisma, publisher.id, error, { keepStatus: true });
+      await recordRefreshFailure(prisma, publisher.id, error, { keepStatus: true, url: publisher.originalUrl });
     },
+    isRefusal: (url, error) => isWavlakeRefusalFor(url, error),
+    markRefused: async (publisher, error) => {
+      console.warn(`   ⚠️ ${publisher.title}: Wavlake refused the first read (${error}); recorded, moves to the back`);
+      await recordRefreshFailure(prisma, publisher.id, error, { keepStatus: true, recordRefusal: true, url: publisher.originalUrl });
+    },
+    gateRefusesNow: () => wavlakeGateRefusesNow(),
     now: () => Date.now(),
   });
 

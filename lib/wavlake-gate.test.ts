@@ -14,6 +14,7 @@ import {
   isWavlakeHost,
   parseRetryAfterMs,
   wavlakeGateInstalled,
+  wavlakeGateRefusesNow,
 } from './wavlake-gate';
 
 /** A virtual clock: `sleep` waits for `advance`, never for real time. */
@@ -139,6 +140,8 @@ test('a 429 with Retry-After cools the gate off: the next request gets a local 4
   assert.ok(Number(refused.headers.get('retry-after')) >= 119);
   assert.match(await refused.text(), /Too Many Requests/);
   assert.equal(s.sent.length, 1, 'nothing sent during the cool-off');
+  assert.equal(wavlakeGateRefusesNow(s.gate, s.clock.now()), true, 'a job checks this before its first request');
+  assert.equal(wavlakeGateRefusesNow(s.gate, s.clock.now() + 115_000), false, 'within the 10 s wait the gate waits instead');
   assert.equal(s.gate.stats.refusedByGate, 1);
   assert.equal(s.gate.stats.refusedByWavlake, 1);
 
