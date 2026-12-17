@@ -191,9 +191,16 @@ const workflow = readFileSync(new URL('../../.github/workflows/reread-wavlake-we
 test('route: the re-read writes no row on a refusal, and asks no Podcast Index', () => {
   assert.match(route, /reparseSingleFeed\(feed, \{ keepRowOnRefusal: true \}\)/);
   const single = route.slice(route.indexOf('async function reparseSingleFeed('));
-  const keep = single.indexOf('if (opts.keepRowOnRefusal && isWavlakeRefusal(errorMessage))');
+  // Since 2026-12-17 on every run, not only the re-read: a refusal returns `refused` and writes nothing.
+  const keep = single.indexOf('if (isWavlakeRefusalFor(feed.originalUrl, errorMessage)) {');
   const write = single.indexOf('await recordRefreshFailure(prisma, feed.id, errorMessage');
   assert.ok(keep > 0 && keep < write, 'the refusal must return before the failure is written');
+  assert.match(route, /if \(result\.refused\) \{[\s\S]{0,900}?wavlake\.stoppedForRefusal = true;\s*console\.warn\(`⚠️ Wavlake lane stopped/, 'the nightly lane stops at a refusal');
+  assert.match(route, /if \(plan\.due\.length > 0 && wavlakeGateRefusesNow\(\)\) \{/, 'the lane sends nothing while the gate cools off');
+  assert.match(route, /if \(i === 0\) \{\s*await recordRefreshFailure\(prisma, plan\.due\[i\]\.id, result\.error, \{\s*keepStatus: true,\s*recordRefusal: true,/,
+    "Wavlake's refusal of the lane's first read moves that feed back, so it cannot stop the lane every night");
+  assert.match(route, /const remaining = hostsRemaining \+ \(wavlake\.stoppedForRefusal \? 0 : wavlake\.remaining\);/,
+    'after a refusal the workflow does not call again for the Wavlake feeds');
   assert.match(route, /if \(wavlakeMode === 'changed' && wavlakeCandidates\.length > 0\) \{/, 'PI is asked in the nightly mode only');
   assert.match(route, /rereadAll\s*\n?\s*\? rereadSpacingMs\(/, 'the re-read spacing is clamped');
   assert.match(route, /const hostsDueTotal = rereadAll \? 0 :/, 'the re-read skips lane 1');

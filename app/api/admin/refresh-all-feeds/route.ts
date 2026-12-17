@@ -146,7 +146,7 @@ export async function POST(request: NextRequest) {
           errors.push({ feed: feed.title, error: errorMessage });
           
           // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
-          await recordRefreshFailure(prisma, feed.id, errorMessage);
+          await recordRefreshFailure(prisma, feed.id, errorMessage, { url: feed.originalUrl });
           
           console.error(`❌ Failed to refresh ${feed.title}:`, errorMessage);
         }
