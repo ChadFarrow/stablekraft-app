@@ -18,6 +18,7 @@ import {
   isWavlakeFeedUrl,
   isWavlakeRefusal,
   planWavlakeLane,
+  wavlakeAlbumUuid,
   planWavlakeReread,
   reparseBaseWhere,
   rereadSpacingMs,
@@ -45,6 +46,8 @@ import { summarizeSplit, valueSplitChanged } from '@/lib/feeds/value-split-diff'
  * check and no other host (lane 1 is skipped). Its own parameters:
  * - wavlakeLimit: Read at most this many feeds in this call (default: 0, no cap)
  * - refusedCalls: Calls in a row that Wavlake refused before this one (the workflow passes it)
+ * - wavlakeAlbum: Read only the album whose row URL holds this UUID (the `d` tag of its kind-34139
+ *   event on Wavlake's relay), whatever `maxAgeHours` says. The entry for a later relay listener.
  * A 429 or 503 ends the call and writes nothing on that feed; the answer says how long to wait
  * (`wavlake.waitSeconds`) or to stop (`wavlake.stopRun`). lib/feeds/wavlake-reread.ts.
  *
@@ -67,6 +70,11 @@ export async function POST(request: NextRequest) {
     const rereadAll = wavlakeMode === 'all';
     const rereadLimit = Math.max(0, parseInt(searchParams.get('wavlakeLimit') || '0', 10) || 0);
     const refusedCalls = Math.max(0, parseInt(searchParams.get('refusedCalls') || '0', 10) || 0);
+    const albumParam = searchParams.get('wavlakeAlbum');
+    const albumUuid = rereadAll ? wavlakeAlbumUuid(albumParam) : null;
+    if (albumParam !== null && !albumUuid) {
+      return NextResponse.json({ error: 'wavlakeAlbum must be an album UUID, with wavlake=all' }, { status: 400 });
+    }
     const wavlakeSpacingMs = rereadAll
       ? rereadSpacingMs(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT)
       : Math.max(0, Number(searchParams.get('wavlakeSpacingMs') ?? WAVLAKE_SPACING_MS_DEFAULT) || 0);
@@ -100,8 +108,10 @@ export async function POST(request: NextRequest) {
     })).filter((f) => !isWavlakeFeedUrl(f.originalUrl));
 
     // Lane 2 — Wavlake: due by age is only the first gate; PI decides the rest.
+    // `wavlakeAlbum`: that one album, read now, whatever its age.
+    const albumOrDue = albumUuid ? { originalUrl: { contains: albumUuid, mode: 'insensitive' as const } } : dueByAge;
     const wavlakeRows = await prisma.feed.findMany({
-      where: { AND: [baseWhere, dueByAge, onWavlake] },
+      where: { AND: [baseWhere, albumOrDue, onWavlake] },
       select: { ...feedSelect, guid: true, lastError: true },
       orderBy: { lastFetched: 'asc' },
     });
@@ -235,7 +245,7 @@ export async function POST(request: NextRequest) {
           return result;
         },
         recordRefusal: async (feed, error) => {
-          await recordRefreshFailure(prisma, feed.id, error);
+          await recordRefreshFailure(prisma, feed.id, error, { keepStatus: true });
           record({ success: false, feedId: feed.id, title: feed.title || 'Unknown', url: feed.originalUrl, newTracks: 0, updatedTracks: 0, error });
         },
         sleep: delay,
@@ -322,7 +332,8 @@ async function reparseSingleFeed(feed: {
   guid: string | null;
   v4vValue?: unknown;
 }, opts: {
-  /** The weekly re-read: a 429/503 writes nothing on the row (lib/feeds/wavlake-reread.ts). */
+  /** The weekly re-read: a 429/503 writes nothing on the row, and no failure hides a row
+   *  (lib/feeds/wavlake-reread.ts, lib/feeds/refresh-failure.ts `keepStatus`). */
   keepRowOnRefusal?: boolean;
 } = {}): Promise<{
   success: boolean;
@@ -356,8 +367,9 @@ async function reparseSingleFeed(feed: {
         return { success: false, refused: true, feedId: feed.id, title: feedTitle, url: feedUrl, newTracks: 0, updatedTracks: 0, error: errorMessage };
       }
 
-      // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
-      await recordRefreshFailure(prisma, feed.id, errorMessage);
+      // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts), and
+      // in the weekly re-read every feed does: it reads each Wavlake publisher, which has none.
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal });
 
       return {
         success: false,
@@ -597,7 +609,7 @@ async function reparseSingleFeed(feed: {
 
     // Try to record the error; a feed with tracks stays visible
     try {
-      await recordRefreshFailure(prisma, feed.id, errorMessage);
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { keepStatus: opts.keepRowOnRefusal });
     } catch {
       // Ignore secondary errors
     }

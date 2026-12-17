@@ -145,10 +145,12 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   never under 1.5 s apart; lane 1 skipped. **A 429 or 503 writes nothing on the row** (`keepRowOnRefusal`): a written
   refusal sets `lastFetched` and would skip the feed for a week. The call ends at the refusal, the workflow waits 60 s
   then 180 s, and the third refused call in a row ends the run, recording that one feed so a feed Wavlake always
-  refuses cannot block every later week. No ETag is stored, so there is no 304: "unchanged" in its log means no
+  refuses cannot block every later week. **No failure in the re-read hides a row**
+  (`recordRefreshFailure(…, { keepStatus: true })`): it reads every active Wavlake publisher, and a publisher has no tracks, so the
+  plain rule would set it `error` for good. No ETag is stored, so there is no 304: "unchanged" in its log means no
   split changed and no track was added. "Splits changed" compares the rows a block pays (`lib/feeds/value-split-diff.ts`),
   never the JSON: jsonb reorders keys, and older imports hold `customKey` as a number. A moved URL is only logged
-  (`wouldMove`); storing it waits for Chad. **Left out on purpose: the 547 Wavlake publisher rows in `status: 'error'`**
+  (`wouldMove`); storing it waits for Chad. `wavlakeAlbum=<uuid>` reads one album now, whatever its age, through the same path: the UUID is the old album id in the row URL and the `d` tag of the album's kind-34139 event on Wavlake's relay (which changes in the same second as the feed), so a later relay listener needs no new route. Building that listener is Chad's call. **Left out on purpose: the 547 Wavlake publisher rows in `status: 'error'`**
   (2026-12-17). A refusal sets `error` on a row with no tracks, and a publisher never has tracks, so one failed fetch hid each
   of them (April to September 2026; most say "Non-whitespace before first tag … Char: T", a 429 body read as XML). A successful reparse writes `status: 'active'`, and Step 5b of the nightly imports
   the albums of every active publisher, so reading them would grow the catalog: that is Chad's call.

@@ -248,7 +248,7 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
 
 ## Tech Stack
 - Next.js 15 (App Router), React 18, TypeScript, PostgreSQL/Prisma
-- Podcast Index API for all feed lookups and resolution (never fetch directly from Wavlake — use PI API)
+- Podcast Index API for all feed lookups and resolution (never fetch directly from Wavlake — use PI API). The one exception is the reparse, which must read the feed itself: one feed at a time, 1.5 s apart (the nightly Wavlake lane and the weekly re-read, `docs/catalog-data.md`)
 - Nostr for auth, Lightning (Alby/WebLN) for payments
 
 

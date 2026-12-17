@@ -43,6 +43,19 @@ test('recordRefreshFailure counts the tracks of THAT feed and writes the matchin
   assert.equal(writes[1].data.status, 'error');
 });
 
+test('recordRefreshFailure with keepStatus records the error and never hides the row (the weekly Wavlake re-read)', async () => {
+  const writes: Array<Record<string, unknown>> = [];
+  const db = {
+    track: { count: async () => { throw new Error('keepStatus must not need a track count'); } },
+    feed: { update: async (args: { data: Record<string, unknown> }) => { writes.push(args.data); return {}; } },
+  };
+  await recordRefreshFailure(db as any, 'publisher-1', 'Failed to parse RSS feed: HTTP 502 Bad Gateway', { keepStatus: true });
+  assert.equal(writes.length, 1);
+  assert.equal('status' in writes[0], false, 'a publisher has no tracks; the old rule would hide it');
+  assert.equal(writes[0].lastError, 'Failed to parse RSS feed: HTTP 502 Bad Gateway');
+  assert.ok(writes[0].lastFetched instanceof Date, 'lastFetched is the cursor: a failure is one attempt');
+});
+
 // ---- every refresh path goes through it ---------------------------------------------------
 
 const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');

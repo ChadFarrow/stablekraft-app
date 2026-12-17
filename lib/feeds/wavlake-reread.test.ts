@@ -47,6 +47,21 @@ test('rereadSpacingMs: never under 1.5 s, whatever the caller asks', () => {
   assert.equal(rereadSpacingMs('3000'), 3000);
 });
 
+test('wavlakeAlbumUuid: one album UUID (a relay event d tag), lowercased; nothing else', async () => {
+  const { wavlakeAlbumUuid } = await import('./reparse-plan');
+  assert.equal(wavlakeAlbumUuid('37503721-4c31-4ada-8b5d-be9d06744ce7'), '37503721-4c31-4ada-8b5d-be9d06744ce7');
+  assert.equal(wavlakeAlbumUuid(' 37503721-4C31-4ADA-8B5D-BE9D06744CE7 '), '37503721-4c31-4ada-8b5d-be9d06744ce7');
+  for (const v of [null, undefined, '', 'wavlake.com', '%', '37503721-4c31-4ada-8b5d', '37503721-4c31-4ada-8b5d-be9d06744ce7x', "x' OR 1=1"]) {
+    assert.equal(wavlakeAlbumUuid(v as string | null), null, String(v));
+  }
+});
+
+test('route: wavlakeAlbum reads that album only, whatever its age, and refuses anything but a UUID', () => {
+  assert.match(route, /const albumOrDue = albumUuid \? \{ originalUrl: \{ contains: albumUuid, mode: 'insensitive' as const \} \} : dueByAge;/);
+  assert.match(route, /where: \{ AND: \[baseWhere, albumOrDue, onWavlake\] \}/, 'still Wavlake rows of the base set only');
+  assert.match(route, /if \(albumParam !== null && !albumUuid\) \{\s*return NextResponse\.json\([^)]*\{ status: 400 \}\)/);
+});
+
 test('isWavlakeRefusal: 429 and 503 as the parser reports them, nothing else', () => {
   for (const e of [
     'Failed to parse RSS feed: HTTP 429 Too Many Requests',
@@ -192,13 +207,21 @@ test('route: the re-read writes no row on a refusal, and asks no Podcast Index',
   assert.match(route, /reparseSingleFeed\(feed, \{ keepRowOnRefusal: true \}\)/);
   const single = route.slice(route.indexOf('async function reparseSingleFeed('));
   const keep = single.indexOf('if (opts.keepRowOnRefusal && isWavlakeRefusal(errorMessage))');
-  const write = single.indexOf('await recordRefreshFailure(prisma, feed.id, errorMessage);');
+  const write = single.indexOf('await recordRefreshFailure(prisma, feed.id, errorMessage');
   assert.ok(keep > 0 && keep < write, 'the refusal must return before the failure is written');
   assert.match(route, /if \(wavlakeMode === 'changed' && wavlakeCandidates\.length > 0\) \{/, 'PI is asked in the nightly mode only');
   assert.match(route, /rereadAll\s*\n?\s*\? rereadSpacingMs\(/, 'the re-read spacing is clamped');
   assert.match(route, /const hostsDueTotal = rereadAll \? 0 :/, 'the re-read skips lane 1');
   assert.match(route, /const hostFeeds = rereadAll \? \[\] :/, 'the re-read skips lane 1');
   assert.equal(/originalUrl:\s*(moved|to|parsedFeed\.finalUrl)/.test(route), false, 'a moved URL is never stored');
+});
+
+test('route: no failure in the re-read hides a row (a Wavlake publisher has no tracks)', () => {
+  const calls = route.match(/recordRefreshFailure\(prisma, [^;]*;/g) ?? [];
+  assert.ok(calls.length >= 3, 'the refusal stop and both failure paths of reparseSingleFeed');
+  for (const c of calls) {
+    assert.match(c, /keepStatus: (true|opts\.keepRowOnRefusal)/, `${c} must pass keepStatus`);
+  }
 });
 
 test('workflow: weekly, away from the nightly and the Monday dead-feed check, and dispatchable', () => {
