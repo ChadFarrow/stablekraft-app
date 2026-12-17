@@ -151,6 +151,7 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
     "lib/server-color-utils.ts", "lib/user-agent.js", "lib/decode-entities.ts", "lib/podcast-funding.ts",
     "lib/admin-route-policy.ts", "lib/admin/**", "lib/rate-limit*.ts", "lib/native-app-identity.ts",
     "lib/client-log.ts", "lib/monitoring.ts", "lib/prisma.ts",
+    "lib/wavlake-gate.ts", "instrumentation.ts",
     "lib/favorite*.ts", "lib/favorites/**", "lib/catalog/album-shape.ts",
     "lib/music-track-parser.ts", "lib/music-track-parser/**", "lib/playlist/**", "lib/playlist-*.ts",
     "lib/album-import.ts", "lib/publisher-*.ts", "lib/data-service.ts",
