@@ -39,7 +39,17 @@
  *      request that carries a comment → the row is paid with no comment and no error, and the fee
  *      address, which takes 255 characters, still gets its BoostBox link.
  *
- * E to J intercept every Lightning request of the page in the browser (the Lightning Address
+ * Then what follows a paid boost (the log, the 2 sat fee, the Nostr note): none may hold up the
+ * result. A stub extension signs; `/api/nostr/boost` is answered in the browser, so no note leaves.
+ *
+ *   K. the wallet never answers the fee → Done, the log and the note within seconds; the fee is
+ *      logged `unknown` at its limit, with a quiet line, one invoice and one payment.
+ *   L. the wallet answers the fee after the limit → still `unknown`, never sent again.
+ *   M. the wallet refuses the fee at once → `failed`, a quiet line, no toast.
+ *   N. the signer never answers (the hang of 2026-12-18) → Done and the log do not wait for it.
+ *   O. the sheet is closed on a running payment and opened again → it shows that payment, no Send.
+ *
+ * E to O intercept every Lightning request of the page in the browser (the Lightning Address
  * details, /api/lightning/lnurl/*, /api/lightning/boostbox): none reaches a server.
  *
  * Everything is on loopback: a throwaway Postgres database, a local feed server (one album, a
@@ -61,6 +71,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-autoboost-'));
@@ -100,8 +111,11 @@ const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION
 
 const cleanups = [];
 let failures = 0;
-const ok = (m) => console.log(`  ✔ ${m}`);
-const bad = (m) => { failures++; console.log(`  ✖ ${m}`); };
+// The lanes run side by side, so each line starts with its lane.
+const inLane = new AsyncLocalStorage();
+const say = (m) => { const lane = inLane.getStore(); console.log(lane ? m.replace(/^(\n?)/, `$1[${lane}] `) : m); };
+const ok = (m) => say(`  ✔ ${m}`);
+const bad = (m) => { failures++; say(`  ✖ ${m}`); };
 const check = (cond, m) => (cond ? ok(m) : bad(m));
 const run = (cmd, args, env = {}) => {
   const r = spawnSync(cmd, args, { env: { ...process.env, ...env }, encoding: 'utf8' });
@@ -171,6 +185,9 @@ function invoiceFor(msat) {
   return bech32.encode(`lnbc${(msat / 1000) * 10}n`, Array.from({ length: 300 }, (_, i) => (i * 5) % 32), 2000);
 }
 
+const NO_COMMENTS = 'LNURL-pay destination does not support comments';
+const BOOSTBOX_LINK = 'rss::payment::boost https://boostbox.invalid/boost/probe';
+
 /** A silent 8 kHz mono 16-bit WAV of `seconds`. */
 function silentWav(seconds) {
   const rate = 8000;
@@ -229,6 +246,17 @@ function seed() {
       return { preimage: 'aa'.repeat(32) };
     },
     sendPayment: async (invoice) => {
+      // The 2 sat fee (an "lnbc20n" invoice): `probe_fee` is hang, fail, or late:<ms>.
+      const feeMode = localStorage.getItem('probe_fee') || '';
+      if (feeMode && invoice.startsWith('lnbc20n1')) {
+        const feeEntry = { invoice, at: Date.now(), never: feeMode === 'hang' };
+        window.__invoices.push(feeEntry);
+        if (feeMode === 'hang') await new Promise(() => {});
+        if (feeMode.startsWith('late:')) await new Promise((r) => setTimeout(r, Number(feeMode.slice(5))));
+        feeEntry.answeredAt = Date.now();
+        if (feeMode === 'fail') throw new Error('insufficient balance');
+        return { preimage: 'cc'.repeat(32) };
+      }
       const failMs = localStorage.getItem('probe_pay_fail_once');
       const failed = failMs !== null && !window.__invoices.length;
       const entry = { invoice, at: Date.now(), failed };
@@ -242,6 +270,29 @@ function seed() {
       return { preimage: 'bb'.repeat(32) };
     },
   };
+  // `?signer=`: signed in through an extension. `signs` answers with a fake signature (the request
+  // that would publish the note is answered in the browser), `hangs` never answers. Kind 1 only.
+  const signer = new URLSearchParams(location.search).get('signer');
+  if (signer) {
+    const pubkey = 'ab'.repeat(32);
+    localStorage.setItem('nostr_login_type', 'extension');
+    localStorage.setItem('nostr_user', JSON.stringify({ id: 'probe-user', nostrPubkey: pubkey, nostrNpub: 'npub1probe', displayName: 'Probe', loginType: 'extension', relays: [] }));
+    window.nostr = {
+      getPublicKey: async () => pubkey,
+      signEvent: async (event) => {
+        if (event.kind !== 1) throw new Error('probe signer: kind 1 only');
+        if (signer === 'hangs') await new Promise(() => {});
+        return { ...event, pubkey, id: 'cd'.repeat(32), sig: 'ef'.repeat(64) };
+      },
+    };
+  }
+  // When the Boost sheet first offers Done after a click on Send.
+  window.__doneAt = 0;
+  setInterval(() => {
+    if (window.__doneAt || !window.__sentAt) return;
+    const d = document.querySelector('[role="dialog"][aria-labelledby="sk-boost-title"]');
+    if (d && [...d.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === 'Done')) window.__doneAt = Date.now();
+  }, 100);
 }
 
 async function main() {
@@ -346,6 +397,10 @@ async function main() {
     args: [
       '--mute-audio',
       '--disable-features=MacAppCodeSignClone',
+      // The lanes below run side by side: no tab may get slow timers because another is in front.
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
       '--autoplay-policy=no-user-gesture-required',
       // The media server's certificate is self-signed (see MEDIA); this browser is the test's own.
       '--ignore-certificate-errors',
@@ -361,7 +416,13 @@ async function main() {
       if (c.ppid === 1 && !crashpadsBefore.has(c.pid)) { try { process.kill(c.pid); } catch {} }
     }
   }]);
-  const page = await browser.newPage();
+  // Compile the album page once, before the lanes ask for it at the same time.
+  await Promise.all([albumId, album2Id].map((id) => fetch(`${APP}/album/${id}`).then((r) => r.text())));
+
+  // Each lane has its own browser context (storage, page, records), so the lanes share nothing but
+  // the server. Lane 1 alone counts server log lines and BoostFailure rows, by its own song title.
+  async function autoBoostLane() {
+  const page = await (await browser.createBrowserContext()).newPage();
   await page.setViewport({ width: 1280, height: 900 });
   await page.evaluateOnNewDocument(seed);
   const reports = [];
@@ -372,7 +433,7 @@ async function main() {
   });
   page.on('console', (m) => {
     const t = m.text();
-    if (/auto-boost|URL Strategy\] Final|audio error|Failed to play|wallet/i.test(t)) console.log('    [page]', t.slice(0, 200));
+    if (/auto-boost|URL Strategy\] Final|audio error|Failed to play|wallet/i.test(t)) say(`    [page] ${t.slice(0, 200)}`);
   });
 
   /**
@@ -380,7 +441,7 @@ async function main() {
    * answering a generic error; returns that boost.
    */
   async function boostOnce(label, failing, unknown = []) {
-    console.log(`\n${label}`);
+    say(`\n${label}`);
     const before = reports.length;
     await page.goto(`${APP}/album/${albumId}`, { waitUntil: 'networkidle2', timeout: 180000 });
     await page.evaluate((list, unknownList) => {
@@ -415,14 +476,14 @@ async function main() {
     await sleep(1500); // the toast follows the report
     const state = await page.evaluate(() => ({ keysend: window.__keysend, toasts: window.__toasts }));
     const autoToasts = state.toasts.filter((t) => /Auto-boost/.test(t.message || ''));
-    console.log(`    keysends: ${state.keysend.map((k) => `${k.amount}${k.failed ? '✗' : '✓'}`).join(' ')}`);
-    console.log(`    toast: ${autoToasts.map((t) => `${t.type} "${t.message}"`).join(' | ') || '-'}`);
+    say(`    keysends: ${state.keysend.map((k) => `${k.amount}${k.failed ? '✗' : '✓'}`).join(' ')}`);
+    say(`    toast: ${autoToasts.map((t) => `${t.type} "${t.message}"`).join(' | ') || '-'}`);
     return { report: reports[before], keysend: state.keysend, toast: autoToasts[autoToasts.length - 1] };
   }
 
   const amountOf = Object.fromEntries(ROWS.map((r) => [r.address, Math.round(r.split)]));
-  const unpaidLines = () => (fs.readFileSync(logPath, 'utf8').match(/recipient\(s\) unpaid on boost/g) || []).length;
-  const failureRows = (scope) => Number(psql(`select count(*) from "BoostFailure" where scope='${scope}'`) || 0);
+  const unpaidLines = () => fs.readFileSync(logPath, 'utf8').split('\n').filter((l) => /recipient\(s\) unpaid on boost/.test(l) && l.includes(SONG)).length;
+  const failureRows = (scope) => Number(psql(`select count(*) from "BoostFailure" where scope='${scope}' and "trackTitle"='${SONG}'`) || 0);
 
   // A. Band, Host and Side Project refuse: 84 + 5 + 5 unpaid, 5 + 1 paid.
   const failA = [ROWS[0].address, ROWS[2].address, ROWS[3].address];
@@ -477,18 +538,21 @@ async function main() {
   await sleep(2000);
   check(unpaidLines() === 2 && failureRows('recipient') === 5, `2 more BoostFailure rows (got ${failureRows('recipient')}, lines ${unpaidLines()})`);
 
-  // --- the row timer of a manual boost (the Boost dialog) ---------------------------
-  const page2 = await browser.newPage();
+  }
+
+  // --- a manual boost (the Boost dialog) ---------------------------
+  async function openManualLane() {
+  const page2 = await (await browser.createBrowserContext()).newPage();
   await page2.setViewport({ width: 1280, height: 900 });
   await page2.evaluateOnNewDocument(seed);
   await page2.setRequestInterception(true);
   // Every Lightning request of this page is answered here, in the browser: none reaches a server.
   // keysendFallback false: the details give no keysend, so the row is paid over LNURL only.
   // The label sends no commentAllowed and refuses a comment; every other address takes 255 characters.
-  const NO_COMMENTS = 'LNURL-pay destination does not support comments';
-  const BOOSTBOX_LINK = 'rss::payment::boost https://boostbox.invalid/boost/probe';
   const net = { details: [], resolve: [], invoice: [], boostbox: 0, keysendFallback: true, boostboxUp: false };
   const reports2 = [];
+  const feeReports = [];
+  const notes = [];
   page2.on('request', (req) => {
     const url = req.url();
     const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
@@ -520,13 +584,20 @@ async function main() {
       return req.respond({ status: 503, headers: cors, body: '' });
     }
     if (url.includes('/api/lightning/log-boost') && req.method() === 'POST') {
-      try { reports2.push(JSON.parse(req.postData() || '{}')); } catch { reports2.push({ unreadable: true }); }
+      const report = JSON.parse(req.postData() || '{}');
+      (report.feeReportFor ? feeReports : reports2).push({ ...report, at: Date.now() });
     }
+    // The signed-in cases: no session, no favorites and above all no note reaches the server.
+    if (url === `${APP}/api/nostr/boost`) {
+      notes.push({ ...JSON.parse(req.postData() || '{}'), at: Date.now() });
+      return json({ success: true, eventId: 'cd'.repeat(32), published: true });
+    }
+    if (url.startsWith(`${APP}/api/nostr/`) || url.startsWith(`${APP}/api/favorites`)) return json({ success: true, data: {} });
     return req.continue();
   });
   page2.on('console', (m) => {
     const t = m.text();
-    if (/keysend|LNURL|fallback|timed out|Invoice not paid|wallet/i.test(t)) console.log('    [page]', t.slice(0, 200));
+    if (/keysend|LNURL|fallback|timed out|Invoice not paid|wallet/i.test(t)) say(`    [page] ${t.slice(0, 200)}`);
   });
 
   const forLabel = (list) => list.filter((e) => (e.address || e.callback || '').includes(LABEL) || (e.callback || '').includes(encodeURIComponent(LABEL)));
@@ -535,14 +606,16 @@ async function main() {
    * Sends a 50 sat boost from the dialog. `holdMs`: the keysend to the label's node refuses after
    * that long (none: it pays). `unlockAfterMs`: the wallet stays locked that long after the click.
    * `payFailOnceMs`: the first invoice answers "no route" after that long. `keysendFallback` false:
-   * the Lightning Address details give no keysend.
+   * the Lightning Address details give no keysend. `fee` and `signer`: the stub's modes. `during` runs
+   * 1 s after the click, while the payment waits.
    */
-  async function manualBoost(label, { holdMs, unlockAfterMs, payFailOnceMs, keysendFallback = true } = {}) {
-    console.log(`\n${label}`);
+  async function manualBoost(label, { holdMs, unlockAfterMs, payFailOnceMs, keysendFallback = true, fee = '', signer = '', during, shot } = {}) {
+    say(`\n${label}`);
     net.keysendFallback = keysendFallback;
-    const before = { reports: reports2.length, resolve: forLabel(net.resolve).length, invoice: forLabel(net.invoice).length, details: net.details.length, boostbox: net.boostbox };
-    await page2.goto(`${APP}/album/${album2Id}?probe=manual`, { waitUntil: 'networkidle2', timeout: 180000 });
-    await page2.evaluate((hold, payFailOnce) => {
+    const before = { reports: reports2.length, resolve: forLabel(net.resolve).length, invoice: forLabel(net.invoice).length, details: net.details.length, boostbox: net.boostbox, fees: feeReports.length, notes: notes.length, allInvoices: net.invoice.length };
+    await page2.goto(`${APP}/album/${album2Id}?probe=manual${signer ? `&signer=${signer}` : ''}`, { waitUntil: 'networkidle2', timeout: 180000 });
+    await page2.evaluate((hold, payFailOnce, feeMode) => {
+      localStorage.setItem('probe_fee', feeMode);
       localStorage.removeItem('probe_fail');
       localStorage.removeItem('probe_unknown');
       localStorage.removeItem('probe_unlock_at');
@@ -552,7 +625,7 @@ async function main() {
       window.__invoices = [];
       window.__enables = [];
       window.__toasts = [];
-    }, holdMs === undefined ? '' : `${LABEL_NODE}:${holdMs}`, payFailOnceMs ?? null);
+    }, holdMs === undefined ? '' : `${LABEL_NODE}:${holdMs}`, payFailOnceMs ?? null, fee);
     await page2.waitForSelector('button[title="Send a boost"]', { timeout: 60000 });
     await sleep(1500); // the wallet provider connects to the stub
     // The album page has a boost button per layout; click the first one that is visible.
@@ -576,25 +649,33 @@ async function main() {
       if (!b || b.disabled) return 0;
       const now = Date.now();
       if (unlockAfter) localStorage.setItem('probe_unlock_at', String(now + unlockAfter));
+      window.__sentAt = now;
       b.click();
       return now;
     }, unlockAfterMs ?? 0);
     check(clickedAt > 0, 'clicked "Send 50 sats"');
+    if (during) { await sleep(1000); await during(page2); }
     for (let i = 0; i < 60 && reports2.length === before.reports; i++) await sleep(1000);
     check(reports2.length === before.reports + 1, `one boost report (${reports2.length - before.reports})`);
     const reportedAt = Date.now();
     // Wait until every held wallet call has answered, then long enough for any late step to run.
     for (let i = 0; i < 40; i++) {
       const answered = await page2.evaluate(() =>
-        [...(window.__keysend || []), ...(window.__invoices || []), ...(window.__enables || [])].every((k) => k.answeredAt));
+        [...(window.__keysend || []), ...(window.__invoices || []), ...(window.__enables || [])].every((k) => k.answeredAt || k.never));
       if (answered) break;
       await sleep(1000);
+    }
+    // A paid boost: the fee's own report comes when the fee is settled or its limit passed.
+    if (reports2[before.reports]?.status === 'succeeded') {
+      for (let i = 0; i < 25 && feeReports.length === before.fees; i++) await sleep(1000);
     }
     await sleep(6000);
     const state = await page2.evaluate(() => ({
       keysend: window.__keysend,
       invoices: window.__invoices,
       enables: window.__enables,
+      doneAt: window.__doneAt,
+      toasts: window.__toasts,
       text: document.body.innerText,
       // The Boost sheet after the payment (HIG S7: it no longer closes itself on a timer).
       sheet: (() => {
@@ -608,11 +689,32 @@ async function main() {
         };
       })(),
     }));
+    // E2E_SHOT_DIR=<folder>: save the sheet for a reviewer (desktop, then a phone width). No isMobile
+    // or hasTouch: puppeteer reloads the page when either changes, and the sheet would go.
+    if (process.env.E2E_SHOT_DIR && shot) {
+      for (const [size, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844, deviceScaleFactor: 3 }]]) {
+        await page2.setViewport(viewport);
+        await sleep(800);
+        // The result is at the end of the sheet, where the tap on Send leaves the person.
+        await page2.evaluate(() => {
+          document.querySelector('nextjs-portal')?.remove();
+          const d = document.querySelector('[role="dialog"][aria-labelledby="sk-boost-title"]');
+          if (d) d.scrollTop = d.scrollHeight;
+        });
+        await page2.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, `boost-${shot}-${size}.png`) });
+        const m = await page2.evaluate(() => {
+          const done = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Done')?.getBoundingClientRect();
+          return { scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth, done: done && [Math.round(done.width), Math.round(done.height)] };
+        });
+        say(`    shot boost-${shot}-${size}: scrollWidth ${m.scroll}, clientWidth ${m.client}, Done ${m.done}`);
+      }
+      await page2.setViewport({ width: 1280, height: 900 });
+    }
     const k = state.keysend.find((e) => e.destination === LABEL_NODE);
-    console.log(`    keysend to the label node answered after ${k ? k.answeredAt - k.at : '-'} ms`);
-    console.log(`    LNURL for the label: ${forLabel(net.resolve).length - before.resolve} resolve, ${forLabel(net.invoice).length - before.invoice} invoice; invoices paid: ${state.invoices.length}`);
+    say(`    keysend to the label node answered after ${k ? k.answeredAt - k.at : '-'} ms`);
+    say(`    LNURL for the label: ${forLabel(net.resolve).length - before.resolve} resolve, ${forLabel(net.invoice).length - before.invoice} invoice; invoices paid: ${state.invoices.length}`);
     const unlocks = state.enables.filter((x) => x.held);
-    if (unlocks.length) console.log(`    wallet unlocked ${Math.max(...unlocks.map((x) => x.answeredAt)) - clickedAt} ms after the click; report ${reportedAt - clickedAt} ms after (polled each second)`);
+    if (unlocks.length) say(`    wallet unlocked ${Math.max(...unlocks.map((x) => x.answeredAt)) - clickedAt} ms after the click; report ${reportedAt - clickedAt} ms after (polled each second)`);
     return {
       report: reports2[before.reports],
       keysend: state.keysend,
@@ -621,6 +723,11 @@ async function main() {
       clickedAt,
       text: state.text,
       sheet: state.sheet,
+      doneAt: state.doneAt,
+      toasts: state.toasts,
+      fees: feeReports.slice(before.fees),
+      notes: notes.slice(before.notes),
+      feeInvoices: net.invoice.slice(before.allInvoices).filter((x) => x.amount === 2000),
       details: net.details.length - before.details,
       resolve: forLabel(net.resolve).length - before.resolve,
       invoice: forLabel(net.invoice).slice(before.invoice),
@@ -628,8 +735,21 @@ async function main() {
     };
   }
 
+  return { net, manualBoost };
+  }
+  const boostInvoices = (r) => r.invoices.filter((x) => x.invoice === invoiceFor(50_000));
+  // A wallet that unlocks only at a set time: `enable()` waits. The row timer is 15 s from the row's
+  // start, which comes a little after the click (the Lightning Address details), so 19 s after the
+  // click is after the timer and 4 s is before it.
+  const unlockedAt = (r) => Math.max(0, ...r.enables.filter((x) => x.held).map((x) => x.answeredAt));
+  const afterUnlock = (list, r) => list.filter((x) => x.at >= unlockedAt(r));
+  const noSecondSend = (r) => check(r.sheet?.open && r.sheet.done && !r.sheet.send, 'an unconfirmed boost offers Done and no Send');
+
+  async function rowTimerLane() {
+  const { manualBoost } = await openManualLane();
+
   // E. The keysend refuses only after the 15 s row timer: the row is reported, and nothing follows.
-  const e = await manualBoost('6. Case E: manual boost, the keysend answers "no route" after the row timer', { holdMs: 16500 });
+  const e = await manualBoost('6. Case E: manual boost, the keysend answers "no route" after the row timer', { holdMs: 16500, shot: 'unconfirmed' });
   check(e.details >= 1, 'the Lightning Address details gave the keysend fallback (intercepted)');
   check(e.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, 'exactly one keysend to the label node');
   const heldFor = (() => { const x = e.keysend.find((y) => y.destination === LABEL_NODE); return x ? x.answeredAt - x.at : 0; })();
@@ -640,6 +760,7 @@ async function main() {
   check(e.invoice.length === 0, `no invoice requested for the row (got ${e.invoice.length})`);
   check(e.boostbox === 0, `no BoostBox request (got ${e.boostbox})`);
   check(e.invoices.length === 0, `no invoice paid (got ${e.invoices.length})`);
+  noSecondSend(e);
 
   // F. Control: the same refusal at once → the LNURL fallback runs and pays the row once.
   const f = await manualBoost('7. Case F (control): manual boost, the keysend answers "no route" at once', { holdMs: 0 });
@@ -649,14 +770,10 @@ async function main() {
   check(f.invoices.filter((x) => x.invoice === invoiceFor(50_000)).length === 1, 'the row was paid once over LNURL');
   check(f.report?.status === 'succeeded', `report status succeeded (got ${f.report?.status})`);
 
-  // A wallet that unlocks only at a set time: `enable()` waits. The row timer is 15 s from the row's
-  // start, which comes a little after the click (the Lightning Address details), so 19 s after the
-  // click is after the timer and 4 s is before it.
-  const unlockedAt = (r) => Math.max(0, ...r.enables.filter((x) => x.held).map((x) => x.answeredAt));
-  const afterUnlock = (list, r) => list.filter((x) => x.at >= unlockedAt(r));
-  // A paid boost is followed by the 2 sat platform fee, another invoice to the stub wallet.
-  const boostInvoices = (r) => r.invoices.filter((x) => x.invoice === invoiceFor(50_000));
+  }
 
+  async function unlockLane() {
+  const { manualBoost } = await openManualLane();
   // G. Keysend: the wallet unlocks after the row timer. The keysend must not reach the wallet.
   const g = await manualBoost('8. Case G: manual boost, the wallet unlocks after the row timer (keysend)', { unlockAfterMs: 19000 });
   check(g.enables.some((x) => x.held), 'the boost waited for the wallet unlock (enable held)');
@@ -668,7 +785,7 @@ async function main() {
   check(g.resolve === 0 && g.invoice.length === 0, `no LNURL fallback (got ${g.resolve} resolve, ${g.invoice.length} invoice)`);
 
   // G2. Control: the wallet unlocks before the row timer → one keysend, paid.
-  const g2 = await manualBoost('9. Case G2 (control): manual boost, the wallet unlocks before the row timer (keysend)', { unlockAfterMs: 4000 });
+  const g2 = await manualBoost('9. Case G2 (control): manual boost, the wallet unlocks before the row timer (keysend)', { unlockAfterMs: 4000, shot: 'paid' });
   check(g2.enables.some((x) => x.held), 'the boost waited for the wallet unlock (enable held)');
   check(g2.keysend.filter((x) => x.destination === LABEL_NODE).length === 1, `one keysend to the label node (got ${g2.keysend.length})`);
   check(g2.keysend.every((x) => x.at >= unlockedAt(g2)), 'the keysend went after the unlock');
@@ -679,17 +796,10 @@ async function main() {
   check(g2.sheet?.open, 'the Boost sheet stays open on the result');
   check(g2.sheet?.sent && g2.sheet?.done, 'it says "Boost sent." and offers Done');
   check(g2.sheet && !g2.sheet.send, 'no Send button after the payment, so the boost cannot go twice');
-  // E2E_SHOT_DIR=<folder>: save the result state for a reviewer (desktop, then a phone width).
-  if (process.env.E2E_SHOT_DIR) {
-    await page2.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'boost-result-desktop.png') });
-    // No isMobile or hasTouch: puppeteer reloads the page when either changes, and the sheet would go.
-    await page2.setViewport({ width: 390, height: 844, deviceScaleFactor: 3 });
-    await sleep(800);
-    await page2.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'boost-result-phone.png') });
-    await page2.setViewport({ width: 1280, height: 900 });
-    await sleep(800);
   }
 
+  async function invoiceLane() {
+  const { manualBoost } = await openManualLane();
   // H. LNURL only: the invoice is fetched before the timer and waits in the provider for the unlock.
   const h = await manualBoost('10. Case H: manual boost, no keysend fallback, the wallet unlocks after the row timer (invoice)', { unlockAfterMs: 19000, keysendFallback: false });
   check(h.resolve === 1 && h.invoice.length === 1, `the invoice was fetched (got ${h.resolve} resolve, ${h.invoice.length} invoice)`);
@@ -699,6 +809,7 @@ async function main() {
   check(h.report?.status === 'failed' && /may have been paid/.test(h.report?.error || ''), `report: failed, "may have been paid" (got ${h.report?.status} "${(h.report?.error || '').slice(0, 60)}")`);
   check(h.invoices.length === 0, `the invoice did not reach the wallet after the unlock (got ${h.invoices.length})`);
   check(h.keysend.length === 0, 'no keysend');
+  noSecondSend(h);
 
   // I. LNURL only: the wallet answers the invoice "no route" 14.6 s after it got it. The provider's
   // retry would start 1 s later, after the row timer: it must not.
@@ -707,6 +818,10 @@ async function main() {
   check(i1.report?.status === 'failed' && /may have been paid/.test(i1.report?.error || ''), `report: failed, "may have been paid" (got ${i1.report?.status} "${(i1.report?.error || '').slice(0, 60)}")`);
   check(i1.invoices.length === 1, `no retry of the invoice after the row timer (got ${i1.invoices.length} wallet calls${i1.invoices[1] ? `, the second ${i1.invoices[1].at - i1.clickedAt} ms after the click` : ''})`);
 
+  }
+
+  async function invoicePaidLane() {
+  const { manualBoost, net } = await openManualLane();
   // I2. Control: the same "no route" at once → the provider retries after 1 s and the row is paid.
   const i2 = await manualBoost('12. Case I2 (control): manual boost, no keysend fallback, the invoice answers "no route" at once', { payFailOnceMs: 0, keysendFallback: false });
   const i2Calls = boostInvoices(i2);
@@ -725,7 +840,114 @@ async function main() {
   check(j.sheet?.sent && !j.text.includes(NO_COMMENTS), 'the sheet says "Boost sent." and shows no comment error');
   const fee = net.invoice.slice(invoicesBefore).filter((i) => !i.callback.includes(encodeURIComponent(LABEL)));
   check(fee.length === 1 && fee[0].comment?.startsWith(BOOSTBOX_LINK), `the fee address keeps its comment (got ${JSON.stringify(fee.map((i) => i.comment ?? null))})`);
-  await page2.close();
+  }
+
+  // What follows a paid boost: the log, the 2 sat fee and the Nostr note. None may hold up the result.
+  const feeCalls = (r) => r.invoices.filter((x) => x.invoice === invoiceFor(2000));
+  const paidAt = (r) => Math.max(...boostInvoices(r).map((x) => x.answeredAt));
+  const paidOnce = (r) => {
+    check(boostInvoices(r).length === 1, `the row was paid once (got ${boostInvoices(r).length})`);
+    check(feeCalls(r).length === 1 && r.feeInvoices.length === 1, `one fee invoice, one fee payment (got ${r.feeInvoices.length}, ${feeCalls(r).length})`);
+    check(r.report?.status === 'succeeded' && r.report.at - paidAt(r) < 2000, `the boost log went out ${r.report?.at - paidAt(r)} ms after the payment`);
+    check(r.doneAt > 0 && r.doneAt - paidAt(r) < 2000, `Done showed ${r.doneAt - paidAt(r)} ms after the payment`);
+    check(r.sheet?.sent && r.sheet.done && !r.sheet.send, 'the sheet says "Boost sent." with Done and no Send');
+  };
+  const feeState = (r, status) => check(r.fees.length === 1 && r.fees[0].feeStatus === status, `the fee is logged as ${status} (got ${r.fees.map((x) => x.feeStatus)})`);
+  const noteOnce = (r) => check(r.notes.length === 1 && r.notes[0].signedEvent?.kind === 1 && r.notes[0].amount === 50 && r.notes[0].at - paidAt(r) < 5000,
+    `one note posted, ${r.notes[0]?.at - paidAt(r)} ms after the payment (got ${r.notes.length})`);
+
+  async function feeSilentLane() {
+  const { manualBoost } = await openManualLane();
+  // K. The wallet never answers the fee.
+  const k = await manualBoost('14. Case K: the wallet never answers the fee', { keysendFallback: false, fee: 'hang', signer: 'signs', shot: 'fee-unknown' });
+  paidOnce(k);
+  noteOnce(k);
+  feeState(k, 'unknown');
+  check(/did not confirm the 2 sat StableKraft fee; it was probably paid too/.test(k.text), 'a quiet line says the fee was probably paid');
+  check(!k.toasts.some((t) => /error|warning/.test(t.type || '')), `no error or warning toast (got ${JSON.stringify(k.toasts)})`);
+  const feeLine = fs.readFileSync(logPath, 'utf8').split('\n').filter((l) => l.includes(`fee not confirmed on boost ${k.fees[0]?.feeReportFor}`));
+  check(feeLine.length === 1, 'the server log names the unconfirmed fee under the id of the boost');
+
+  }
+
+  async function feeLateLane() {
+  const { manualBoost } = await openManualLane();
+  // L. The wallet answers the fee after the limit: still unknown, and never sent again.
+  const l = await manualBoost('15. Case L: the wallet answers the fee 18 s late', { keysendFallback: false, fee: 'late:18000', signer: 'signs' });
+  paidOnce(l);
+  noteOnce(l);
+  feeState(l, 'unknown');
+
+  // M. The wallet refuses the fee at once.
+  const m = await manualBoost('16. Case M: the wallet refuses the fee at once', { keysendFallback: false, fee: 'fail', signer: 'signs' });
+  paidOnce(m);
+  noteOnce(m);
+  feeState(m, 'failed');
+  check(/2 sat StableKraft fee did not go through/.test(m.text) && !m.toasts.some((t) => /error|warning/.test(t.type || '')), 'a quiet line, no toast');
+  }
+
+  async function signerLane() {
+  const { manualBoost } = await openManualLane();
+  // N. The signer never answers (the hang of 2026-12-18): the result and the log do not wait for it.
+  const n = await manualBoost('17. Case N: the signer never answers', { keysendFallback: false, signer: 'hangs', shot: 'signer-waits' });
+  const nPaid = Math.max(...boostInvoices(n).map((x) => x.answeredAt));
+  check(n.doneAt > 0 && n.doneAt - nPaid < 2000, `Done showed ${n.doneAt - nPaid} ms after the payment`);
+  check(n.report?.status === 'succeeded' && n.report.at - nPaid < 2000, 'the boost log did not wait for the signer');
+  check(n.fees.length === 1 && n.fees[0].feeStatus === 'sent', `the fee was sent (got ${n.fees.map((x) => x.feeStatus)})`);
+  check(n.sheet?.sent && n.sheet.done && !n.sheet.send && /Waiting for your signer/.test(n.text), 'the sheet says "Boost sent.", offers Done, and says that the note waits for the signer');
+  check(!/did not confirm|did not go through/.test(n.text), 'a fee that went through shows no line');
+
+  // O. The sheet is closed on a running payment and opened again: the payment, never a fresh Send.
+  let reopened = null;
+  const o = await manualBoost('18. Case O: the sheet is closed and opened again while the payment runs', {
+    unlockAfterMs: 6000, keysendFallback: false,
+    during: async (p) => {
+      await p.evaluate(() => document.querySelector('button[aria-label="Close boost dialog"]').click());
+      await sleep(500);
+      await p.evaluate(() => [...document.querySelectorAll('button[title="Send a boost"]')].find((b) => b.offsetParent !== null).click());
+      await sleep(500);
+      reopened = await p.evaluate(() => [...document.querySelectorAll('[role="dialog"][aria-labelledby="sk-boost-title"] button')].map((b) => (b.textContent || '').trim()));
+    },
+  });
+  check(reopened?.includes('Sending...') && !reopened.some((t) => /^Send \d+ sats$/.test(t)), `the sheet shows the running payment (got ${JSON.stringify(reopened)})`);
+  check(boostInvoices(o).length === 1 && o.sheet?.sent && o.sheet.done, 'paid once, and the opened sheet ends on "Boost sent." with Done');
+
+  const moved = await fetch(`${APP}/api/album/a%20b`, { redirect: 'manual' });
+  check(moved.status === 301 && moved.headers.get('location') === '/api/albums/a%20b', `/api/album/<id> redirects to this host (got ${moved.status} ${moved.headers.get('location')})`);
+  }
+
+  // E2E_LANES=silent,signer runs only those lanes.
+  const lanes = {
+    auto: autoBoostLane, row: rowTimerLane, unlock: unlockLane, invoice: invoiceLane, paid: invoicePaidLane,
+    silent: feeSilentLane, late: feeLateLane, signer: signerLane,
+  };
+  const only = (process.env.E2E_LANES || '').split(',').filter(Boolean);
+  const results = await Promise.allSettled(Object.entries(lanes).filter(([name]) => !only.length || only.includes(name))
+    .map(([name, lane]) => inLane.run(name, async () => {
+      const start = Date.now();
+      await lane();
+      say(`lane done in ${Math.round((Date.now() - start) / 1000)} s`);
+    })));
+  for (const r of results) if (r.status === 'rejected') bad(`a lane stopped: ${r.reason?.stack || r.reason}`);
+
+  // The fee's report adds its state to the boost's entry. After the lanes, because `next dev` empties
+  // a route's memory when it compiles another route.
+  say('\nThe fee report on the server');
+  const post = (body) => fetch(`${APP}/api/lightning/log-boost`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trackId: 'fee-report-probe', amount: 50, type: 'value-splits', recipient: '1 recipients', ...body }),
+  }).then((r) => r.json());
+  const { boostId } = await post({});
+  const entry = async () => (await (await fetch(`${APP}/api/lightning/log-boost?trackId=fee-report-probe`)).json()).boosts;
+  await post({ feeReportFor: boostId, feeStatus: 'unknown', feeError: 'may have been paid' });
+  const one = await entry();
+  check(one.length === 1 && one[0].id === boostId && one[0].feeStatus === 'unknown', `one boost entry, fee unknown (got ${one.length}, ${one[0]?.feeStatus})`);
+  const feeRows = () => Number(psql(`select count(*) from "BoostFailure" where scope='fee' and "trackId"='fee-report-probe'`));
+  await sleep(500);
+  check(feeRows() === 0, 'an unknown fee is no BoostFailure row');
+  await post({ feeReportFor: boostId, feeStatus: 'failed', feeError: 'Insufficient balance' });
+  await sleep(500);
+  check((await entry()).length === 1 && feeRows() === 1, 'a failed fee is one BoostFailure row, still one boost entry');
 }
 
 try {

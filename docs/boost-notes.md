@@ -78,6 +78,19 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   invoice, which can pay only once. Pinned by `lib/lightning/keysend-once.test.ts`, and the row timer by
   `npm run e2e:autoboost` cases E and F (a manual boost in the browser), and G to I2 (a wallet that unlocks after
   the timer, a retry after the timer, and their controls).
+- **Nothing that follows a paid boost may hold up its result** (2026-12-18). A real 50 sat boost stayed on
+  "Sending..." for minutes with every payment made. The fee was the first suspect, and it was wrong: the production HTTP
+  log shows `POST /api/lightning/log-boost` 1.3 s after the fee invoice, then no `/api/feeds` and no `/api/nostr/boost`.
+  The page waited in `ensureSignerAvailable()`, which had no limit. ("Boost logged" is a `console.log`, so production
+  never prints it: its absence says nothing. Read the HTTP log.) `sendBoost` now ends "Sending..." when the wallet's
+  part is over, and the log, the fee and the note run beside each other, each with its own time limit. Do not `await` one
+  before another. The fee is paid as one split row (`lib/lightning/platform-fee.ts`): one invoice, one payment, and
+  `unknown` at the limit, which reads "probably paid", never "failed". Its state goes to `log-boost` in a second request
+  with `feeReportFor`, which adds to the boost's entry and is no second boost. A row that the wallet does not answer is
+  checked once at the payee's LUD-21 `verify` URL: "settled" makes it paid, anything else stays unknown. A wallet
+  timeout on an invoice is unknown too. When no row is confirmed the sheet offers Done and no Send. A sheet closed on a
+  running payment shows that payment when it opens again. Pinned by `lib/lightning/platform-fee.test.ts` and
+  `npm run e2e:autoboost` cases K to O.
 - **A routing record from a feed is checked before it goes into a keysend** (2026-12-09). `buildKeysendCustomRecords`
   (`lib/lightning/routing-record.ts`) is the one place that writes keysend TLV records. A routing record needs a
   numeric key from 65536 to 2^64 - 1 that is not a record the wallet or the app writes itself (5482373484, 34349334,
