@@ -4,15 +4,17 @@ import { isFountainRecipient, deriveFountainLightningAddress } from './fountain'
 import { LIGHTNING_CONFIG } from './config';
 import { BoostBoxService } from './boostbox';
 import type { WalletProviderType } from './wallet-detection';
+import { withTimeLimit } from '@/lib/time-limit';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from './keysend-outcome';
+import { isPreimageOf } from './lnurl-description-hash';
 import { checkRoutingRecords, ROUTING_RECORD_REFUSED_ERROR } from './routing-record';
 import type { WalletCallOptions } from './wallet-call';
 
 /** What a keysend call answers. `outcome: 'unknown'`: the wallet did not confirm the result. */
 type KeysendAnswer = { preimage?: string; error?: string; outcome?: 'unknown' };
-type SendKeysend = (pubkey: string, amount: number, message?: string, helipadMetadata?: any, options?: WalletCallOptions) => Promise<KeysendAnswer>;
+export type SendKeysend = (pubkey: string, amount: number, message?: string, helipadMetadata?: any, options?: WalletCallOptions) => Promise<KeysendAnswer>;
 /** `options.signal` is the row's stop (wallet-call.ts). */
-type SendPayment = (invoice: string, options?: WalletCallOptions) => Promise<{ preimage?: string; error?: string }>;
+export type SendPayment = (invoice: string, options?: WalletCallOptions) => Promise<{ preimage?: string; error?: string }>;
 
 export interface PaymentResult {
   success: boolean;
@@ -148,11 +150,14 @@ export class ValueSplitsService {
       // so that call pays nothing after the row was reported (wallet-call.ts).
       const rowStop = new AbortController();
       const walletCall: WalletCallOptions = { signal: rowStop.signal };
-      const sendPaymentForRow = (invoice: string) => {
+      // The invoice the wallet got, with the payee's LUD-21 verify URL when its server gives one.
+      let rowInvoice: { invoice: string; verifyUrl?: string } | undefined;
+      const sendPaymentForRow = (invoice: string, verifyUrl?: string) => {
         if (rowTimedOut) {
           console.warn('⚠️ Invoice not paid: this row already timed out and was reported as unconfirmed');
           return Promise.resolve({ error: PAYMENT_OUTCOME_UNKNOWN_ERROR });
         }
+        rowInvoice = { invoice, verifyUrl };
         return sendPayment(invoice, walletCall);
       };
 
@@ -294,12 +299,26 @@ export class ValueSplitsService {
           timer = setTimeout(() => {
             rowTimedOut = true;
             rowStop.abort();
-            resolve(unknownResult());
+            // The wallet's answer can get lost while the payment lands, so ask the payee once.
+            void this.paidAtPayee(rowInvoice).then((paid) => {
+              resolve(paid
+                ? { success: true, preimage: paid.preimage, recipient: recipient.address, amount }
+                : unknownResult());
+            });
           }, timeoutMs);
         });
+        // While the payee is asked, a late success still counts. A late failure does not: the row
+        // keeps the timer's answer.
+        const walletAnswer = paymentPromise.then(
+          (answer) => (rowTimedOut && !answer.success ? timeoutPromise : answer),
+          (error) => {
+            if (rowTimedOut) return timeoutPromise;
+            throw error;
+          }
+        );
 
         try {
-          result = await Promise.race([paymentPromise, timeoutPromise]);
+          result = await Promise.race([walletAnswer, timeoutPromise]);
         } finally {
           clearTimeout(timer);
         }
@@ -395,7 +414,7 @@ export class ValueSplitsService {
     recipient: ValueRecipient,
     amount: number,
     message: string | undefined,
-    sendPayment: (invoice: string) => Promise<{ preimage?: string; error?: string }>,
+    sendPayment: (invoice: string, verifyUrl?: string) => Promise<{ preimage?: string; error?: string }>,
     helipadMetadata?: Record<string, any>
   ): Promise<PaymentResult> {
     try {
@@ -415,13 +434,19 @@ export class ValueSplitsService {
         }
       }
 
-      const { invoice } = await LNURLService.payLightningAddress(
+      const { invoice, verify } = await LNURLService.payLightningAddress(
         recipient.address,
         amount,
         comment
       );
 
-      const result = await sendPayment(invoice);
+      const result = await sendPayment(invoice, verify);
+
+      // The wallet gave up waiting, which does not prove that nothing was paid: an NWC reply can get
+      // lost. A new boost fetches a new invoice, so never call this "failed".
+      if (result.error && /timed out|timeout/i.test(result.error)) {
+        return { success: false, outcome: 'unknown', error: PAYMENT_OUTCOME_UNKNOWN_ERROR, recipient: recipient.address, amount };
+      }
 
       return {
         success: !result.error,
@@ -460,6 +485,21 @@ export class ValueSplitsService {
         recipient: recipient.address,
         amount
       };
+    }
+  }
+
+  /**
+   * Asks the payee's server, once and for at most 5 s, whether the invoice is paid (LUD-21).
+   * Null means "not known", never "not paid". "Settled" counts only with the preimage of the
+   * invoice: a paid boost sends the fee and the Nostr note, so the server's word is not enough.
+   */
+  private static async paidAtPayee(sent?: { invoice: string; verifyUrl?: string }): Promise<{ preimage?: string } | null> {
+    if (!sent?.verifyUrl) return null;
+    try {
+      const answer = await withTimeLimit(LNURLService.checkPaymentStatus(sent.verifyUrl), 5000, 'verify: no answer');
+      return answer.settled && (await isPreimageOf(sent.invoice, answer.preimage)) ? { preimage: answer.preimage } : null;
+    } catch {
+      return null;
     }
   }
 

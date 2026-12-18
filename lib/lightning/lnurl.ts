@@ -177,6 +177,8 @@ export class LNURLService {
           'Accept': 'application/json',
           'User-Agent': USER_AGENT,
         },
+        // Runs before each boost, one address after the other; callers go on without the details.
+        signal: AbortSignal.timeout(8000),
       });
 
       if (!response.ok) {

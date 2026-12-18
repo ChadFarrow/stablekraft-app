@@ -12,7 +12,9 @@ import { looksLikeNostrIdentifier, resolveBoostSenderName } from '@/lib/lightnin
 import { LNURLService } from '@/lib/lightning/lnurl';
 import { BoostBoxService } from '@/lib/lightning/boostbox';
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
-import { PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
+import { hasUnknownPaymentOutcome, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
+import { payPlatformFee, type FeeOutcome } from '@/lib/lightning/platform-fee';
+import { withTimeLimit } from '@/lib/time-limit';
 import { boostResultLine, type BoostResultLine } from '@/lib/lightning/boost-result-line';
 import { fundingFromJson } from '@/lib/podcast-funding';
 import { Zap, Send, X, Mail, Check, ChevronDown, ChevronUp, AlertCircle, Info } from 'lucide-react';
@@ -55,6 +57,11 @@ interface BoostButtonProps {
   funding?: Array<{ url: string; message?: string }>;
 }
 
+// Boosts whose wallet part still runs, by song: the promise gives what the sheet then shows. Outside
+// the component, because Now Playing and the album card unmount the button when its sheet closes.
+// Without it the next tap on Boost offered a fresh Send beside a payment that still ran.
+const runningBoosts = new Map<string, Promise<{ error?: string; line?: BoostResultLine }>>();
+
 export function BoostButton({
   trackId,
   feedId,
@@ -94,6 +101,8 @@ export function BoostButton({
   // The result line after a boost that paid at least one row (lib/lightning/boost-result-line.ts):
   // refused rows and unconfirmed rows (which may have been paid) are counted apart.
   const [resultLine, setResultLine] = useState<BoostResultLine | null>(null);
+  // A quiet line about the 2 sat fee when it was not confirmed. The boost itself is paid.
+  const [feeNote, setFeeNote] = useState<string | null>(null);
   const [nostrError, setNostrError] = useState<string | null>(null);
   const [nostrStatus, setNostrStatus] = useState<'idle' | 'connecting' | 'signing' | 'success' | 'failed'>('idle');
   const [paymentStatuses, setPaymentStatuses] = useState<Map<string, { status: 'waiting' | 'pending' | 'sending' | 'success' | 'failed'; error?: string; amount?: number }>>(new Map());
@@ -106,6 +115,16 @@ export function BoostButton({
   const [resolvedMusicianPubkeys, setResolvedMusicianPubkeys] = useState<Array<{ address: string; pubkey: string }>>([]);
   // Once the field is edited by hand, no prefill effect may overwrite it.
   const senderNameTouchedRef = useRef(false);
+  // The fee and the Nostr note go on after the sheet shows its result, and the sheet can be closed
+  // and opened again meanwhile. Each send has a number; only the current one may write to the sheet.
+  const attemptRef = useRef(0);
+  // True from Send until the wallet's result: closing the sheet then only hides it.
+  const payingRef = useRef(false);
+  const sheetOpenRef = useRef(false);
+  sheetOpenRef.current = showModal;
+  // With the button gone (another page), the result comes as a toast.
+  useEffect(() => () => { sheetOpenRef.current = false; }, []);
+  const boostKey = `${trackId || feedId || ''}|${trackTitle || ''}`;
 
   const isNostrSignedIn = isNostrAuthenticated && !!nostrUser;
 
@@ -152,6 +171,28 @@ export function BoostButton({
     senderNameTouchedRef.current = false;
     prefillSenderName();
   }, [showModal, prefillSenderName]);
+
+  // A payment for this song that another instance of the button started: show it, then its result.
+  const followRunningBoost = () => {
+    const running = runningBoosts.get(boostKey);
+    if (!running || payingRef.current) return;
+    payingRef.current = true;
+    setIsSending(true);
+    void running.then(({ error, line }) => {
+      payingRef.current = false;
+      setIsSending(false);
+      if (error) {
+        setError(error);
+      } else {
+        setSuccess(true);
+        setResultLine(line ?? null);
+      }
+    });
+  };
+  useEffect(() => {
+    if (showModal) followRunningBoost();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showModal]);
 
   // Handle autoOpen - check connection first
   useEffect(() => {
@@ -338,9 +379,16 @@ export function BoostButton({
       await connect();
       return;
     }
+    // A payment is still running (the sheet was closed on it): show it, never a fresh Send.
+    if (payingRef.current) {
+      setShowModal(true);
+      return;
+    }
     // Reset states for clean modal open
+    attemptRef.current++;
     setError(null);
     setSuccess(false);
+    setFeeNote(null);
     setIsSending(false);
     setNostrError(null);
     setNostrStatus('idle');
@@ -348,14 +396,35 @@ export function BoostButton({
     setShowModal(true);
   };
 
+  const applyNostrError = setNostrError;
+  const applyNostrStatus = setNostrStatus;
+
   const sendBoost = async () => {
+    if (payingRef.current) return;
+    if (runningBoosts.has(boostKey)) {
+      followRunningBoost();
+      return;
+    }
+    const attempt = ++attemptRef.current;
+    const isCurrent = () => attemptRef.current === attempt;
+    // The note's result, for this send only. With the sheet gone, a note that failed gets a toast.
+    const setNostrError = (text: string | null) => {
+      if (isCurrent()) applyNostrError(text);
+      if (text && !(isCurrent() && sheetOpenRef.current)) toast.warning(`Boost sent, but not posted to Nostr: ${text}`);
+    };
+    const setNostrStatus: typeof applyNostrStatus = (status) => {
+      if (isCurrent()) applyNostrStatus(status);
+    };
+
     setIsSending(true);
     setError(null);
     setSuccess(false);
     setResultLine(null);
+    setFeeNote(null);
     setNostrError(null);
     setNostrStatus('idle');
 
+    let settle: (result: { error?: string; line?: BoostResultLine }) => void = () => {};
     try {
       const amount = parseInt(customAmount);
 
@@ -365,6 +434,8 @@ export function BoostButton({
         return;
       }
 
+      payingRef.current = true;
+      runningBoosts.set(boostKey, new Promise((resolve) => { settle = resolve; }));
       let result: { preimage?: string; error?: string } = { error: 'No payment method configured' };
 
       // Determine payment destination priority:
@@ -392,58 +463,43 @@ export function BoostButton({
         if (valueSplitResult.failedRecipients) {
           failedRecipients = valueSplitResult.failedRecipients;
         }
-      } else if (activeLightningAddress && LNURLService.isLightningAddress(activeLightningAddress)) {
-        // Pay to Lightning Address via LNURL-pay
-
-        try {
-          // Store metadata in BoostBox for LNURL payments
-          let comment = message;
-          if (LIGHTNING_CONFIG.features.boostbox) {
-            const boostboxResult = await BoostBoxService.storeMetadata(
-              buildHelipadMetadata(amount, message),
-              undefined,
-              activeLightningAddress
-            );
-            if (boostboxResult) {
-              comment = boostboxResult.desc;
-              collectedBoostboxUrls = [boostboxResult.url];
-            }
-          }
-
-          const { invoice } = await LNURLService.payLightningAddress(
-            activeLightningAddress,
-            amount,
-            comment
-          );
-
-          result = await sendPayment(invoice);
-        } catch (lnurlError) {
-          console.error('Lightning Address payment failed:', lnurlError);
-          result = { error: `Lightning Address payment failed: ${lnurlError instanceof Error ? lnurlError.message : 'Unknown error'}` };
-        }
-      } else if (activeLightningAddress && activeLightningAddress.length === 66 && (activeLightningAddress.startsWith('02') || activeLightningAddress.startsWith('03'))) {
-        // Pay to node pubkey via keysend
-        try {
-          const helipadMetadata = buildHelipadMetadata(amount, message);
-          console.log('📋 Final Helipad metadata:', helipadMetadata);
-
-          result = await sendKeysend(activeLightningAddress, amount, message, helipadMetadata);
-        } catch (keysendError) {
-          console.error('Keysend payment failed:', keysendError);
-          result = { error: `Keysend payment failed: ${keysendError instanceof Error ? keysendError.message : 'Unknown error'}` };
-        }
+      } else if (activeLightningAddress && (LNURLService.isLightningAddress(activeLightningAddress) || /^0[23].{64}$/.test(activeLightningAddress))) {
+        // One address (LNURL) or one node (keysend): paid as one split row, so it has the row's
+        // timer and an answer that never comes reads "may have been paid" (value-splits.ts).
+        const single = await ValueSplitsService.sendMultiRecipientPayment(
+          [{ type: LNURLService.isLightningAddress(activeLightningAddress) ? 'lnaddress' : 'node', address: activeLightningAddress, split: 100 }],
+          amount,
+          sendPayment,
+          sendKeysend,
+          message,
+          buildHelipadMetadata(amount, message),
+          undefined,
+          walletProviderType
+        );
+        collectedBoostboxUrls = single.boostboxUrls ?? [];
+        result = single.success
+          ? { preimage: single.primaryPreimage }
+          : { error: single.failedPayments[0]?.result?.error || 'Payment failed' };
       } else {
         // No V4V data available - no payment should be possible
         result = { error: 'No Value4Value configuration found for this track' };
       }
 
+      // From here the wallet's part is over: nothing below may hold up the result.
+      payingRef.current = false;
+      setIsSending(false);
+      const line = boostResultLine(failedRecipients);
+      runningBoosts.delete(boostKey);
+      settle({ error: result.error, line });
+
       if (result.error) {
         setError(result.error);
+        if (!sheetOpenRef.current) toast.error(`Boost: ${result.error}`);
 
         // A boost that fails outright used to reach the server not at all — logBoost
         // only ran on the success branch — so the one thing most worth a warning was
         // the one thing invisible from outside the sender's browser.
-        await logBoost({
+        void logBoost({
           trackId,
           feedId,
           amount,
@@ -457,11 +513,19 @@ export function BoostButton({
         });
       } else {
         setSuccess(true);
-        const line = boostResultLine(failedRecipients);
         setResultLine(line);
         // The per-row list is collapsed by default with several splits; open it when a
         // row needs a look, so "the list above" is on screen.
         if (line.showRows) setShowSplitDetails(true);
+        if (!sheetOpenRef.current) (line.tone === 'success' ? toast.success : toast.warning)(line.text);
+
+        // Not under Reduce Motion (HIG accessibility, Cognitive).
+        confetti({
+          particleCount: 100,
+          spread: 70,
+          origin: { y: 0.6 },
+          disableForReducedMotion: true,
+        });
 
         // Save sender name to localStorage for future boosts. An identifier-shaped
         // value is never persisted — resolveBoostSenderName would skip it on the next
@@ -470,22 +534,10 @@ export function BoostButton({
           localStorage.setItem('boostSenderName', senderName);
         }
 
-        // Send 2 sat platform fee metaboost (include BoostBox URLs as boost_link)
-        let platformFeeError: string | undefined;
-        try {
-          await sendPlatformFeeMetaboost(collectedBoostboxUrls);
-        } catch (feeError) {
-          // The recipients have already been paid, so a failed fee never fails the
-          // boost — but it must not be invisible either. It was previously swallowed
-          // into a console.warn nobody reads, which is how a fee could quietly stop
-          // going out while every boost still reported success.
-          platformFeeError = feeError instanceof Error ? feeError.message : String(feeError);
-          console.warn('Platform fee metaboost failed:', feeError);
-          toast.warning(`Boost sent. The ${LIGHTNING_CONFIG.platform.fee} sat StableKraft fee didn't go through: ${platformFeeError}`);
-        }
-
-        // Log the boost to the database
-        await logBoost({
+        // Three things follow a paid boost, and none of them waits for another: the log, the fee
+        // and the Nostr note. On 2026-12-18 a signer check that never ended kept a paid boost on
+        // "Sending..." for minutes; each step also has its own time limit.
+        const boostRecord = {
           trackId,
           feedId,
           amount,
@@ -494,9 +546,21 @@ export function BoostButton({
           preimage: result.preimage,
           paymentMethod: activeValueSplits?.length ? 'value-splits' :
                         activeLightningAddress ? 'lightning-address' : 'keysend',
-          feeStatus: platformFeeError ? 'failed' : 'sent',
-          feeError: platformFeeError,
           failedRecipients,
+        };
+        const logged = logBoost(boostRecord);
+
+        // The 2 sat fee (BoostBox URLs go along as boost_link). Its state is logged when it is known.
+        void sendPlatformFeeMetaboost(collectedBoostboxUrls).then(async (fee) => {
+          if (fee.status !== 'sent') {
+            console.warn(`Platform fee ${fee.status}:`, fee.error);
+            if (isCurrent()) {
+              setFeeNote(fee.status === 'unknown'
+                ? `Your boost is paid. The wallet did not confirm the ${LIGHTNING_CONFIG.platform.fee} sat StableKraft fee; it was probably paid too.`
+                : `Your boost is paid. The ${LIGHTNING_CONFIG.platform.fee} sat StableKraft fee did not go through. There is nothing to do.`);
+            }
+          }
+          await logBoost({ ...boostRecord, message: undefined, preimage: undefined, feeReportFor: (await logged) || 'unknown', feeStatus: fee.status, feeError: fee.error });
         });
 
         // Post to Nostr if user is authenticated and Nostr integration is enabled
@@ -529,8 +593,12 @@ export function BoostButton({
             });
             
             // Ensure signer is available, attempting reconnection if needed
-            const { ensureSignerAvailable, verifyNIP46Connection } = await import('@/lib/nostr/signer-reconnect');
-            const reconnectResult = await ensureSignerAvailable();
+            const { ensureSignerAvailable } = await import('@/lib/nostr/signer-reconnect');
+            const reconnectResult = await withTimeLimit(
+              ensureSignerAvailable(),
+              45000,
+              'Your signer did not answer in time. Open your signer app and check that it is connected'
+            );
 
             if (!reconnectResult.success) {
               console.error('❌ Boost: Signer not available:', reconnectResult.error);
@@ -559,37 +627,37 @@ export function BoostButton({
             // Fetch track data if trackId is available
             let actualAlbumName = albumName; // Keep original albumName as fallback
             if (trackId) {
-              const trackResponse = await fetch(`/api/music-tracks/${trackId}`);
-              if (trackResponse.ok) {
-                const trackResult = await trackResponse.json();
-                if (trackResult.success && trackResult.data) {
-                  trackData = trackResult.data;
-                  finalTrackTitle = trackData.title || finalTrackTitle;
-                  finalArtistName = trackData.artist || finalArtistName;
-                  finalFeedId = trackData.feedId || finalFeedId;
-                  trackImage = trackData.image || trackData.itunesImage || trackData.Feed?.image || null;
+              // Extra data for the note: without an answer the note goes out with what the caller gave.
+              const trackResult = await fetch(`/api/music-tracks/${trackId}`, { signal: AbortSignal.timeout(10000) })
+                .then((r) => (r.ok ? r.json() : null))
+                .catch((err) => { console.warn('Boost note: track lookup failed:', err); return null; });
+              if (trackResult?.success && trackResult.data) {
+                trackData = trackResult.data;
+                finalTrackTitle = trackData.title || finalTrackTitle;
+                finalArtistName = trackData.artist || finalArtistName;
+                finalFeedId = trackData.feedId || finalFeedId;
+                trackImage = trackData.image || trackData.itunesImage || trackData.Feed?.image || null;
+                
+                // Extract itemGuid from track (for podcast:item:guid tag)
+                if (!finalEpisodeGuid) {
+                  // Try track.guid first (this is the itemGuid)
+                  finalEpisodeGuid = trackData.guid || null;
                   
-                  // Extract itemGuid from track (for podcast:item:guid tag)
-                  if (!finalEpisodeGuid) {
-                    // Try track.guid first (this is the itemGuid)
-                    finalEpisodeGuid = trackData.guid || null;
-                    
-                    // If not found, try v4vValue.itemGuid
-                    if (!finalEpisodeGuid && trackData.v4vValue?.itemGuid) {
-                      finalEpisodeGuid = trackData.v4vValue.itemGuid;
-                    }
+                  // If not found, try v4vValue.itemGuid
+                  if (!finalEpisodeGuid && trackData.v4vValue?.itemGuid) {
+                    finalEpisodeGuid = trackData.v4vValue.itemGuid;
                   }
-                  
-                  // Extract feedGuid from track's Feed (for podcast:guid tag)
-                  // Try Feed.guid first (the real RSS podcast:guid), then fall back to v4vValue.feedGuid
-                  if (!finalFeedGuid) {
-                    finalFeedGuid = trackData.feedGuid || trackData.v4vValue?.feedGuid || null;
-                  }
-                  
-                  // Get the correct album name from the feed data if available
-                  if (trackData.feedId && trackData.Feed?.title) {
-                    actualAlbumName = trackData.Feed.title;
-                  }
+                }
+                
+                // Extract feedGuid from track's Feed (for podcast:guid tag)
+                // Try Feed.guid first (the real RSS podcast:guid), then fall back to v4vValue.feedGuid
+                if (!finalFeedGuid) {
+                  finalFeedGuid = trackData.feedGuid || trackData.v4vValue?.feedGuid || null;
+                }
+                
+                // Get the correct album name from the feed data if available
+                if (trackData.feedId && trackData.Feed?.title) {
+                  actualAlbumName = trackData.Feed.title;
                 }
               }
             }
@@ -600,7 +668,7 @@ export function BoostButton({
             const havePersons = !!trackData || persons.some(p => p?.npub);
             if ((!trackImage || !actualAlbumName || !havePersons) && finalFeedId) {
               try {
-                const feedResponse = await fetch(`/api/feeds/${finalFeedId}`);
+                const feedResponse = await fetch(`/api/feeds/${finalFeedId}`, { signal: AbortSignal.timeout(10000) });
                 if (feedResponse.ok) {
                   const feedResult = await feedResponse.json();
                   if (feedResult.success && feedResult.data) {
@@ -874,6 +942,10 @@ export function BoostButton({
                 paymentHash: result.preimage,
                 signedEvent, // Send the signed event (kind 1 note)
               }),
+              signal: AbortSignal.timeout(60000),
+            }).catch((err) => {
+              if (err?.name === 'TimeoutError') throw new Error('NOTE_RESULT_UNKNOWN');
+              throw err;
             });
 
             console.log('📥 Boost: API response status:', zapResponse.status);
@@ -927,7 +999,9 @@ export function BoostButton({
             // Provide helpful error messages based on the error
             const errorMessage = nostrError instanceof Error ? nostrError.message : String(nostrError);
 
-            if (errorMessage.includes('iOS') || errorMessage.includes('not supported')) {
+            if (errorMessage === 'NOTE_RESULT_UNKNOWN') {
+              setNostrError('The server did not answer in time, so the note may be on Nostr already.');
+            } else if (errorMessage.includes('iOS') || errorMessage.includes('not supported')) {
               setNostrError('NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect).');
             } else if (errorMessage.includes('No signer available')) {
               setNostrError('No Nostr signer available. Please connect a Nostr wallet (NIP-07 extension, NIP-46, or NIP-55).');
@@ -942,15 +1016,6 @@ export function BoostButton({
           console.log('⏭️ Boost: Skipping Nostr posting - one or more conditions not met');
         }
 
-        // Trigger confetti celebration after everything is complete! 🎉
-        // Not under Reduce Motion (HIG accessibility, Cognitive).
-        confetti({
-          particleCount: 100,
-          spread: 70,
-          origin: { y: 0.6 },
-          disableForReducedMotion: true,
-        });
-
         // The sheet stays open on the result. It used to close itself 2 s later
         // (4 s with a Nostr warning), which took the payment result and the warning
         // away before a slow reader got to them (HIG feedback; WCAG 2.2.1). The
@@ -960,9 +1025,18 @@ export function BoostButton({
       }
     } catch (err) {
       console.error('Boost error:', err);
-      setError(err instanceof Error ? err.message : 'Failed to send boost');
+      const error = err instanceof Error ? err.message : 'Failed to send boost';
+      if (isCurrent()) setError(error);
+      // Only when the payment itself threw: after its result this promise is settled already.
+      if (payingRef.current) {
+        runningBoosts.delete(boostKey);
+        settle({ error });
+      }
     } finally {
-      setIsSending(false);
+      if (isCurrent()) {
+        payingRef.current = false;
+        setIsSending(false);
+      }
     }
   };
 
@@ -1114,59 +1188,26 @@ export function BoostButton({
     }
   };
 
-  // Send 2 sat platform fee metaboost via Lightning Address (LNURL)
-  const sendPlatformFeeMetaboost = async (boostboxUrls?: string[]): Promise<void> => {
+  // The 2 sat platform fee metaboost, paid once over LNURL within a time limit. Never throws.
+  const sendPlatformFeeMetaboost = async (boostboxUrls?: string[]): Promise<FeeOutcome> => {
     const platformFee = LIGHTNING_CONFIG.platform.fee || 2;
-    const platformLightningAddress = LIGHTNING_CONFIG.platform.lightningAddress;
-
-    try {
-      const metaboostMessage = `Metaboost for ${trackTitle || 'track'} - Platform fee`;
-
-      // Build Helipad metadata and store in BoostBox for LNURL payment context
-      let comment: string | undefined = metaboostMessage;
-      if (LIGHTNING_CONFIG.features.boostbox) {
-        const helipadMetadata = buildHelipadMetadata(platformFee, metaboostMessage);
-        helipadMetadata.uuid = `metaboost-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-        helipadMetadata.name = APP_NAME;
-        if (boostboxUrls && boostboxUrls.length > 0) {
-          helipadMetadata.boost_link = boostboxUrls[0];
-        }
-        const boostboxResult = await BoostBoxService.storeMetadata(
-          helipadMetadata,
-          APP_NAME,
-          platformLightningAddress,
-          100
-        );
-        if (boostboxResult) {
-          comment = boostboxResult.desc;
-        }
-      }
-
-      const { invoice } = await LNURLService.payLightningAddress(
-        platformLightningAddress,
-        platformFee,
-        comment
-      );
-
-      // sendPayment RESOLVES with { error } on failure — it does not throw (see
-      // BitcoinConnectProvider, which parses the Lightning error and returns it).
-      // Discarding the result logged "✅ Platform fee sent" over every failed fee and
-      // left the caller's catch unreachable, so a fee that never went out was
-      // indistinguishable from one that did. The two other payment paths
-      // (value-splits.ts, and the single-recipient branch above) already check it.
-      // No retry here on purpose: sendPayment already retries no-route and timeout
-      // internally, and retrying from out here would re-issue a fresh invoice —
-      // double-paying whenever the first attempt actually settled but reported failure.
-      const result = await sendPayment(invoice);
-      if (result.error) {
-        throw new Error(result.error);
-      }
-
-      console.log(`✅ Platform fee sent via Lightning Address: ${platformFee} sats`);
-    } catch (error) {
-      console.error('Platform fee payment failed:', error);
-      throw error;
+    const metaboostMessage = `Metaboost for ${trackTitle || 'track'} - Platform fee`;
+    const metadata = buildHelipadMetadata(platformFee, metaboostMessage);
+    metadata.uuid = `metaboost-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+    metadata.name = APP_NAME;
+    if (boostboxUrls && boostboxUrls.length > 0) {
+      metadata.boost_link = boostboxUrls[0];
     }
+    return payPlatformFee({
+      name: APP_NAME,
+      address: LIGHTNING_CONFIG.platform.lightningAddress,
+      amount: platformFee,
+      message: metaboostMessage,
+      metadata,
+      sendPayment,
+      sendKeysend,
+      walletType: walletProviderType,
+    });
   };
 
   const logBoost = async (data: {
@@ -1179,12 +1220,14 @@ export function BoostButton({
     paymentMethod?: string;
     // Outcome of the platform-fee metaboost. Reported so a fee failure on someone
     // else's machine reaches the server logs — their browser console is unreachable.
-    feeStatus?: 'sent' | 'failed';
+    feeStatus?: FeeOutcome['status'];
     feeError?: string;
+    // Set on the fee's own report, which follows the boost's: the id the boost's log answered.
+    feeReportFor?: string;
     failedRecipients?: Array<{ name: string; amount: number; error: string }>;
     status?: 'succeeded' | 'failed';
     error?: string;
-  }) => {
+  }): Promise<string | undefined> => {
     try {
       // Determine recipient based on payment method
       let recipient = 'unknown';
@@ -1211,6 +1254,7 @@ export function BoostButton({
         preimage: data.preimage,
         feeStatus: data.feeStatus,
         feeError: data.feeError,
+        feeReportFor: data.feeReportFor,
         failedRecipients: data.failedRecipients?.length ? data.failedRecipients : undefined,
         status: data.status || 'succeeded',
         error: data.error,
@@ -1232,12 +1276,15 @@ export function BoostButton({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cleanLogData),
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!response.ok) {
         const errorText = await response.text();
         console.error('Log boost API error:', response.status, errorText);
+        return undefined;
       }
+      return (await response.json()).boostId;
     } catch (err) {
       console.error('Failed to log boost:', err);
     }
@@ -1245,6 +1292,15 @@ export function BoostButton({
 
   const handleCloseModal = () => {
     setShowModal(false);
+    sheetOpenRef.current = false; // also when onClose unmounts this button before its next render
+
+    // The payment still runs: keep its state, so opening the sheet again shows it and not Send.
+    if (payingRef.current) {
+      onClose?.();
+      return;
+    }
+    attemptRef.current++;
+    setFeeNote(null);
 
     // Reset amount to default from settings
     if (settings.defaultBoostAmount) {
@@ -1674,10 +1730,10 @@ export function BoostButton({
             {/* Nostr Status */}
             {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && (
               <div className="mb-4">
-                {nostrStatus === 'signing' && (
+                {(nostrStatus === 'connecting' || nostrStatus === 'signing') && (
                   <div className="p-3 bg-blue-900/50 border border-blue-700 rounded-lg text-blue-200 text-sm flex items-center gap-2">
                     <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
-                    <span>Signing boost event...</span>
+                    <span>{nostrStatus === 'signing' ? 'Waiting for your signer to sign the Nostr note...' : 'Posting to Nostr...'}</span>
                   </div>
                 )}
                 {nostrStatus === 'success' && (
@@ -1701,12 +1757,12 @@ export function BoostButton({
             {/* Action Buttons. flex-wrap: with large text "Send 1000000 sats" and Cancel
                 cannot share a narrow line, and without the wrap they pushed the dialog
                 sideways. At normal sizes they still sit side by side. */}
-            {success && !isSending ? (
+            {(success || hasUnknownPaymentOutcome(error)) && !isSending ? (
               // After a payment: the result stays on screen until the person closes
               // it, and Done is the only way forward, so a second tap cannot send
-              // the same boost again.
+              // the same boost again. The same when no row was confirmed: it may be paid.
               <div className="flex flex-wrap gap-3">
-                {!resultLine || resultLine.tone === 'success' ? (
+                {!success ? null : !resultLine || resultLine.tone === 'success' ? (
                   <p role="status" className="w-full text-sm text-green-300 flex items-center gap-2">
                     <Check size={16} className="flex-shrink-0" />
                     <span>Boost sent.</span>
@@ -1719,6 +1775,7 @@ export function BoostButton({
                     <span>{resultLine.text}</span>
                   </p>
                 )}
+                {feeNote && <p role="status" className="w-full text-xs text-gray-400">{feeNote}</p>}
                 <button
                   onClick={handleCloseModal}
                   className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 text-black rounded-lg font-semibold transition-colors"
@@ -1732,7 +1789,7 @@ export function BoostButton({
                 onClick={handleCloseModal}
                 className="flex-1 py-2 px-[16px] bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors"
               >
-                Cancel
+                {isSending ? 'Close' : 'Cancel'}
               </button>
               <button
                 onClick={sendBoost}

@@ -48,6 +48,9 @@ function invoiceWithHash(hash: Buffer, prefixAmount = '10n'): string {
 const reports: { message: string; data: Record<string, unknown> }[] = [];
 setDescriptionHashReporterForTests((message, data) => reports.push({ message, data }));
 
+// The payment hash of every example invoice in the BOLT11 spec.
+const SPEC_PAYMENT_HASH = '0001020304050607080900010203040506070809000102030405060708090102';
+
 const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -59,8 +62,14 @@ test('reads the description hash of the BOLT11 spec example', () => {
     ok: true,
     descriptionHashHex: SPEC_HASHED_SHA256,
     hasDescription: false,
+    paymentHashHex: SPEC_PAYMENT_HASH,
   });
-  assert.deepEqual(readDescriptionTags(SPEC_DESCRIBED), { ok: true, descriptionHashHex: null, hasDescription: true });
+  assert.deepEqual(readDescriptionTags(SPEC_DESCRIBED), {
+    ok: true,
+    descriptionHashHex: null,
+    hasDescription: true,
+    paymentHashHex: SPEC_PAYMENT_HASH,
+  });
 });
 
 test('anything that is not an invoice does not decode', () => {
