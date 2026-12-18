@@ -109,6 +109,8 @@ export class BoostBoxService {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        // Optional metadata: a slow BoostBox must not use up the time limit of the payment.
+        signal: AbortSignal.timeout(5000),
       });
 
       if (!response.ok) {

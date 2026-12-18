@@ -791,7 +791,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         const params = new URLSearchParams({ feedGuid: outgoingFeedGuid, itemGuid: outgoingItemGuid });
         if (chapterTitle) params.set('chapterTitle', chapterTitle);
 
-        const res = await fetch(`/api/lightning/value-splits?${params}`);
+        const res = await fetch(`/api/lightning/value-splits?${params}`, { signal: AbortSignal.timeout(15000) });
         const data = await res.json();
 
         if (data.success && data.data?.recipients?.length > 0) {
@@ -807,7 +807,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
             if (hostSplits.length === 0 && album.feedGuid) {
               try {
                 const feedParams = new URLSearchParams({ feedGuid: album.feedGuid });
-                const feedRes = await fetch(`/api/lightning/value-splits?${feedParams}`);
+                const feedRes = await fetch(`/api/lightning/value-splits?${feedParams}`, { signal: AbortSignal.timeout(15000) });
                 const feedData = await feedRes.json();
                 if (feedData.success && feedData.data?.recipients?.length > 0) {
                   hostSplits = boostSplitsFromApi(feedData.data.recipients, album.artist || 'Unknown');
@@ -830,7 +830,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         if (hostSplits.length === 0 && album.feedGuid) {
           try {
             const feedParams = new URLSearchParams({ feedGuid: album.feedGuid });
-            const feedRes = await fetch(`/api/lightning/value-splits?${feedParams}`);
+            const feedRes = await fetch(`/api/lightning/value-splits?${feedParams}`, { signal: AbortSignal.timeout(15000) });
             const feedData = await feedRes.json();
             if (feedData.success && feedData.data?.recipients?.length > 0) {
               hostSplits = boostSplitsFromApi(feedData.data.recipients, album.artist || 'Unknown');

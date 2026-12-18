@@ -44,6 +44,8 @@ export async function reportBoost(report: BoostReport): Promise<void> {
         recipient: report.recipient || 'unknown',
         status: report.status || 'succeeded',
       }),
+      // AutoBoost awaits this inside its "one at a time" lock: no limit here would stop every later one.
+      signal: AbortSignal.timeout(10000),
     });
   } catch (error) {
     console.warn('⚠️ Failed to report boost:', error);
