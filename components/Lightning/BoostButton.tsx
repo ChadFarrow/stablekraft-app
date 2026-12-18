@@ -57,6 +57,11 @@ interface BoostButtonProps {
   funding?: Array<{ url: string; message?: string }>;
 }
 
+// Boosts whose wallet part still runs, by song: the promise gives what the sheet then shows. Outside
+// the component, because Now Playing and the album card unmount the button when its sheet closes.
+// Without it the next tap on Boost offered a fresh Send beside a payment that still ran.
+const runningBoosts = new Map<string, Promise<{ error?: string; line?: BoostResultLine }>>();
+
 export function BoostButton({
   trackId,
   feedId,
@@ -117,6 +122,9 @@ export function BoostButton({
   const payingRef = useRef(false);
   const sheetOpenRef = useRef(false);
   sheetOpenRef.current = showModal;
+  // With the button gone (another page), the result comes as a toast.
+  useEffect(() => () => { sheetOpenRef.current = false; }, []);
+  const boostKey = `${trackId || feedId || ''}|${trackTitle || ''}`;
 
   const isNostrSignedIn = isNostrAuthenticated && !!nostrUser;
 
@@ -163,6 +171,28 @@ export function BoostButton({
     senderNameTouchedRef.current = false;
     prefillSenderName();
   }, [showModal, prefillSenderName]);
+
+  // A payment for this song that another instance of the button started: show it, then its result.
+  const followRunningBoost = () => {
+    const running = runningBoosts.get(boostKey);
+    if (!running || payingRef.current) return;
+    payingRef.current = true;
+    setIsSending(true);
+    void running.then(({ error, line }) => {
+      payingRef.current = false;
+      setIsSending(false);
+      if (error) {
+        setError(error);
+      } else {
+        setSuccess(true);
+        setResultLine(line ?? null);
+      }
+    });
+  };
+  useEffect(() => {
+    if (showModal) followRunningBoost();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showModal]);
 
   // Handle autoOpen - check connection first
   useEffect(() => {
@@ -371,6 +401,10 @@ export function BoostButton({
 
   const sendBoost = async () => {
     if (payingRef.current) return;
+    if (runningBoosts.has(boostKey)) {
+      followRunningBoost();
+      return;
+    }
     const attempt = ++attemptRef.current;
     const isCurrent = () => attemptRef.current === attempt;
     // The note's result, for this send only. With the sheet gone, a note that failed gets a toast.
@@ -390,6 +424,7 @@ export function BoostButton({
     setNostrError(null);
     setNostrStatus('idle');
 
+    let settle: (result: { error?: string; line?: BoostResultLine }) => void = () => {};
     try {
       const amount = parseInt(customAmount);
 
@@ -400,6 +435,7 @@ export function BoostButton({
       }
 
       payingRef.current = true;
+      runningBoosts.set(boostKey, new Promise((resolve) => { settle = resolve; }));
       let result: { preimage?: string; error?: string } = { error: 'No payment method configured' };
 
       // Determine payment destination priority:
@@ -452,6 +488,9 @@ export function BoostButton({
       // From here the wallet's part is over: nothing below may hold up the result.
       payingRef.current = false;
       setIsSending(false);
+      const line = boostResultLine(failedRecipients);
+      runningBoosts.delete(boostKey);
+      settle({ error: result.error, line });
 
       if (result.error) {
         setError(result.error);
@@ -474,7 +513,6 @@ export function BoostButton({
         });
       } else {
         setSuccess(true);
-        const line = boostResultLine(failedRecipients);
         setResultLine(line);
         // The per-row list is collapsed by default with several splits; open it when a
         // row needs a look, so "the list above" is on screen.
@@ -522,7 +560,7 @@ export function BoostButton({
                 : `Your boost is paid. The ${LIGHTNING_CONFIG.platform.fee} sat StableKraft fee did not go through. There is nothing to do.`);
             }
           }
-          await logBoost({ ...boostRecord, feeReportFor: (await logged) || 'unknown', feeStatus: fee.status, feeError: fee.error });
+          await logBoost({ ...boostRecord, message: undefined, preimage: undefined, feeReportFor: (await logged) || 'unknown', feeStatus: fee.status, feeError: fee.error });
         });
 
         // Post to Nostr if user is authenticated and Nostr integration is enabled
@@ -987,7 +1025,13 @@ export function BoostButton({
       }
     } catch (err) {
       console.error('Boost error:', err);
-      if (isCurrent()) setError(err instanceof Error ? err.message : 'Failed to send boost');
+      const error = err instanceof Error ? err.message : 'Failed to send boost';
+      if (isCurrent()) setError(error);
+      // Only when the payment itself threw: after its result this promise is settled already.
+      if (payingRef.current) {
+        runningBoosts.delete(boostKey);
+        settle({ error });
+      }
     } finally {
       if (isCurrent()) {
         payingRef.current = false;
@@ -1731,7 +1775,7 @@ export function BoostButton({
                     <span>{resultLine.text}</span>
                   </p>
                 )}
-                {feeNote && <p className="w-full text-xs text-gray-400">{feeNote}</p>}
+                {feeNote && <p role="status" className="w-full text-xs text-gray-400">{feeNote}</p>}
                 <button
                   onClick={handleCloseModal}
                   className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 text-black rounded-lg font-semibold transition-colors"

@@ -87,10 +87,14 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   before another. The fee is paid as one split row (`lib/lightning/platform-fee.ts`): one invoice, one payment, and
   `unknown` at the limit, which reads "probably paid", never "failed". Its state goes to `log-boost` in a second request
   with `feeReportFor`, which adds to the boost's entry and is no second boost. A row that the wallet does not answer is
-  checked once at the payee's LUD-21 `verify` URL: "settled" makes it paid, anything else stays unknown. A wallet
+  checked once at the payee's LUD-21 `verify` URL: "settled" with the preimage of that invoice (`isPreimageOf`)
+  makes it paid, anything else stays unknown. A wallet
   timeout on an invoice is unknown too. When no row is confirmed the sheet offers Done and no Send. A sheet closed on a
-  running payment shows that payment when it opens again. Pinned by `lib/lightning/platform-fee.test.ts` and
-  `npm run e2e:autoboost` cases K to O.
+  running payment shows that payment when it opens again. That state is in `runningBoosts`, outside the component:
+  Now Playing and the album card unmount the button when its sheet closes, so a ref in it was lost, and the next tap
+  offered a fresh Send beside the running payment (the review gate found it; the first test used the album page only,
+  where the button stays mounted). Pinned by `lib/lightning/platform-fee.test.ts` and
+  `npm run e2e:autoboost` cases K to Q.
 - **A routing record from a feed is checked before it goes into a keysend** (2026-12-09). `buildKeysendCustomRecords`
   (`lib/lightning/routing-record.ts`) is the one place that writes keysend TLV records. A routing record needs a
   numeric key from 65536 to 2^64 - 1 that is not a record the wallet or the app writes itself (5482373484, 34349334,

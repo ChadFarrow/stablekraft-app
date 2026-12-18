@@ -6,6 +6,7 @@
  */
 import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bech32 } from 'bech32';
@@ -21,7 +22,15 @@ afterEach(() => {
 
 const VERIFY = 'https://pay.example-label.com/verify/1';
 
-function stubLnurl({ verify, settled }: { verify?: boolean; settled?: boolean } = {}) {
+const PREIMAGE = 'cc'.repeat(32);
+/** Timestamp, the payment hash of PREIMAGE (`p`, 52 words), then a filler signature. */
+const INVOICE_WORDS = [
+  ...Array(7).fill(0), 1, 1, 20,
+  ...bech32.toWords(createHash('sha256').update(Buffer.from(PREIMAGE, 'hex')).digest()),
+  ...Array(104).fill(3),
+];
+
+function stubLnurl({ verify, settled, preimage = PREIMAGE }: { verify?: boolean; settled?: boolean; preimage?: string | null } = {}) {
   const seen = { invoices: 0, verifies: 0 };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -31,12 +40,12 @@ function stubLnurl({ verify, settled }: { verify?: boolean; settled?: boolean } 
       body = { tag: 'payRequest', callback: 'https://pay.example-label.com/cb', minSendable: 1000, maxSendable: 1e9, metadata: '[]' };
     } else if (url === VERIFY) {
       seen.verifies++;
-      body = { status: 'OK', settled: !!settled, preimage: settled ? 'cc' : null };
+      body = { status: 'OK', settled: !!settled, preimage: settled ? preimage : null };
     } else {
       seen.invoices++;
       const msat = Number(new URL(url).searchParams.get('amount'));
       body = {
-        pr: bech32.encode(`lnbc${(msat / 1000) * 10}n`, Array.from({ length: 300 }, (_, i) => (i * 5) % 32), 2000),
+        pr: bech32.encode(`lnbc${(msat / 1000) * 10}n`, INVOICE_WORDS, 2000),
         ...(verify ? { verify: VERIFY } : {}),
       };
     }
@@ -133,6 +142,20 @@ test('a lost wallet answer: the payee says the invoice is paid, so the fee is se
   mock.timers.tick(15_000);
   assert.deepEqual(await pending, { status: 'sent' });
   assert.equal(seen.verifies, 1);
+});
+
+test('a lost wallet answer: "settled" without the preimage of the invoice proves nothing', async () => {
+  for (const preimage of [null, 'cc', 'dd'.repeat(32)]) {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const seen = stubLnurl({ verify: true, settled: true, preimage });
+    const w = heldWallet();
+    const pending = pay(w.sendPayment);
+    await untilCalled(w.calls);
+    mock.timers.tick(15_000);
+    assert.equal((await pending).status, 'unknown', String(preimage));
+    assert.equal(seen.verifies, 1);
+    mock.timers.reset();
+  }
 });
 
 test('a lost wallet answer: "not settled" at the payee stays unknown, never failed, even after a late failure', async () => {

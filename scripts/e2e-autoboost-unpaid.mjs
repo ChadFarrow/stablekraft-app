@@ -48,8 +48,10 @@
  *   M. the wallet refuses the fee at once → `failed`, a quiet line, no toast.
  *   N. the signer never answers (the hang of 2026-12-18) → Done and the log do not wait for it.
  *   O. the sheet is closed on a running payment and opened again → it shows that payment, no Send.
+ *   P. as O from an album card, which unmounts the button with its sheet (as Now Playing does).
+ *   Q. as P, and the row timer fires → Done only.
  *
- * E to O intercept every Lightning request of the page in the browser (the Lightning Address
+ * E to Q intercept every Lightning request of the page in the browser (the Lightning Address
  * details, /api/lightning/lnurl/*, /api/lightning/boostbox): none reaches a server.
  *
  * Everything is on loopback: a throwaway Postgres database, a local feed server (one album, a
@@ -540,6 +542,16 @@ async function main() {
 
   }
 
+  // Opens the Boost sheet: the first visible button of the album page (it has one per layout), or the
+  // one on the album's card on the home page.
+  const clickBoost = (page, card) => page.evaluate((onCard, title) => {
+    const b = [...document.querySelectorAll(`button[title="${onCard ? 'Send a Lightning boost' : 'Send a boost'}"]`)]
+      .find((e) => e.offsetParent !== null && (!onCard || e.closest('a')?.textContent.includes(title)));
+    if (!b) return false;
+    b.click();
+    return true;
+  }, card, 'Late Answer Album');
+
   // --- a manual boost (the Boost dialog) ---------------------------
   async function openManualLane() {
   const page2 = await (await browser.createBrowserContext()).newPage();
@@ -609,11 +621,12 @@ async function main() {
    * the Lightning Address details give no keysend. `fee` and `signer`: the stub's modes. `during` runs
    * 1 s after the click, while the payment waits.
    */
-  async function manualBoost(label, { holdMs, unlockAfterMs, payFailOnceMs, keysendFallback = true, fee = '', signer = '', during, shot } = {}) {
+  async function manualBoost(label, { holdMs, unlockAfterMs, payFailOnceMs, keysendFallback = true, fee = '', signer = '', during, shot, card = false } = {}) {
     say(`\n${label}`);
     net.keysendFallback = keysendFallback;
     const before = { reports: reports2.length, resolve: forLabel(net.resolve).length, invoice: forLabel(net.invoice).length, details: net.details.length, boostbox: net.boostbox, fees: feeReports.length, notes: notes.length, allInvoices: net.invoice.length };
-    await page2.goto(`${APP}/album/${album2Id}?probe=manual${signer ? `&signer=${signer}` : ''}`, { waitUntil: 'networkidle2', timeout: 180000 });
+    // `card`: from the album card on the home page, which unmounts the Boost button with its sheet.
+    await page2.goto(`${APP}${card ? '/?filter=all&' : `/album/${album2Id}?`}probe=manual${signer ? `&signer=${signer}` : ''}`, { waitUntil: 'networkidle2', timeout: 180000 });
     await page2.evaluate((hold, payFailOnce, feeMode) => {
       localStorage.setItem('probe_fee', feeMode);
       localStorage.removeItem('probe_fail');
@@ -626,15 +639,9 @@ async function main() {
       window.__enables = [];
       window.__toasts = [];
     }, holdMs === undefined ? '' : `${LABEL_NODE}:${holdMs}`, payFailOnceMs ?? null, fee);
-    await page2.waitForSelector('button[title="Send a boost"]', { timeout: 60000 });
+    await page2.waitForSelector(card ? 'button[title="Send a Lightning boost"]' : 'button[title="Send a boost"]', { timeout: 60000 });
     await sleep(1500); // the wallet provider connects to the stub
-    // The album page has a boost button per layout; click the first one that is visible.
-    const opened = await page2.evaluate(() => {
-      const b = [...document.querySelectorAll('button[title="Send a boost"]')].find((e) => e.offsetParent !== null);
-      if (!b) return false;
-      b.click();
-      return true;
-    });
+    const opened = await clickBoost(page2, card);
     check(opened, 'opened the Boost dialog');
     await page2.waitForSelector('input[placeholder="Enter amount in sats"]', { timeout: 15000 });
     await page2.evaluate(() => {
@@ -886,6 +893,38 @@ async function main() {
   check(/2 sat StableKraft fee did not go through/.test(m.text) && !m.toasts.some((t) => /error|warning/.test(t.type || '')), 'a quiet line, no toast');
   }
 
+  // Closes the Boost sheet, opens it again from the same place, and gives the buttons it then shows.
+  const closeAndReopen = async (p, card) => {
+    await p.evaluate(() => document.querySelector('button[aria-label="Close boost dialog"]').click());
+    await sleep(500);
+    const closed = await p.evaluate(() => !document.querySelector('[role="dialog"][aria-labelledby="sk-boost-title"]'));
+    check(closed && await clickBoost(p, card), 'the sheet closed, and Boost was clicked again');
+    await sleep(500);
+    return p.evaluate(() => [...document.querySelectorAll('[role="dialog"][aria-labelledby="sk-boost-title"] button')].map((b) => (b.textContent || '').trim()));
+  };
+  const showsRunning = (reopened) => check(reopened?.includes('Sending...') && !reopened.some((t) => /^Send \d+ sats$/.test(t)),
+    `the sheet shows the running payment (got ${JSON.stringify(reopened)})`);
+
+  // P. As O, from an album card: the card unmounts the button with its sheet, as Now Playing does.
+  async function cardLane() {
+  const { manualBoost } = await openManualLane();
+  let reopened = null;
+  const p = await manualBoost('19. Case P: closed and opened again from an album card', {
+    card: true, unlockAfterMs: 6000, keysendFallback: false,
+    during: async (page) => { reopened = await closeAndReopen(page, true); },
+  });
+  showsRunning(reopened);
+  check(boostInvoices(p).length === 1 && p.sheet?.sent && p.sheet.done && !p.sheet.send, 'paid once, and the opened sheet ends on "Boost sent." with Done and no Send');
+  check(p.fees.length === 1 && p.feeInvoices.length === 1, `one fee (got ${p.fees.length}, ${p.feeInvoices.length})`);
+  // The same, when the row timer fires: the opened sheet must not offer Send either.
+  const q = await manualBoost('20. Case Q: as P, and the payment is never confirmed in time', {
+    card: true, unlockAfterMs: 17000, keysendFallback: false,
+    during: async (page) => { reopened = await closeAndReopen(page, true); },
+  });
+  showsRunning(reopened);
+  noSecondSend(q);
+  }
+
   async function signerLane() {
   const { manualBoost } = await openManualLane();
   // N. The signer never answers (the hang of 2026-12-18): the result and the log do not wait for it.
@@ -901,15 +940,9 @@ async function main() {
   let reopened = null;
   const o = await manualBoost('18. Case O: the sheet is closed and opened again while the payment runs', {
     unlockAfterMs: 6000, keysendFallback: false,
-    during: async (p) => {
-      await p.evaluate(() => document.querySelector('button[aria-label="Close boost dialog"]').click());
-      await sleep(500);
-      await p.evaluate(() => [...document.querySelectorAll('button[title="Send a boost"]')].find((b) => b.offsetParent !== null).click());
-      await sleep(500);
-      reopened = await p.evaluate(() => [...document.querySelectorAll('[role="dialog"][aria-labelledby="sk-boost-title"] button')].map((b) => (b.textContent || '').trim()));
-    },
+    during: async (p) => { reopened = await closeAndReopen(p, false); },
   });
-  check(reopened?.includes('Sending...') && !reopened.some((t) => /^Send \d+ sats$/.test(t)), `the sheet shows the running payment (got ${JSON.stringify(reopened)})`);
+  showsRunning(reopened);
   check(boostInvoices(o).length === 1 && o.sheet?.sent && o.sheet.done, 'paid once, and the opened sheet ends on "Boost sent." with Done');
 
   const moved = await fetch(`${APP}/api/album/a%20b`, { redirect: 'manual' });
@@ -919,7 +952,7 @@ async function main() {
   // E2E_LANES=silent,signer runs only those lanes.
   const lanes = {
     auto: autoBoostLane, row: rowTimerLane, unlock: unlockLane, invoice: invoiceLane, paid: invoicePaidLane,
-    silent: feeSilentLane, late: feeLateLane, signer: signerLane,
+    silent: feeSilentLane, late: feeLateLane, signer: signerLane, card: cardLane,
   };
   const only = (process.env.E2E_LANES || '').split(',').filter(Boolean);
   const results = await Promise.allSettled(Object.entries(lanes).filter(([name]) => !only.length || only.includes(name))

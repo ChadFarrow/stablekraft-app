@@ -6,6 +6,7 @@ import { BoostBoxService } from './boostbox';
 import type { WalletProviderType } from './wallet-detection';
 import { withTimeLimit } from '@/lib/time-limit';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from './keysend-outcome';
+import { isPreimageOf } from './lnurl-description-hash';
 import { checkRoutingRecords, ROUTING_RECORD_REFUSED_ERROR } from './routing-record';
 import type { WalletCallOptions } from './wallet-call';
 
@@ -149,14 +150,14 @@ export class ValueSplitsService {
       // so that call pays nothing after the row was reported (wallet-call.ts).
       const rowStop = new AbortController();
       const walletCall: WalletCallOptions = { signal: rowStop.signal };
-      // The payee's LUD-21 verify URL for the invoice the wallet got, when its server gives one.
-      let rowVerifyUrl: string | undefined;
+      // The invoice the wallet got, with the payee's LUD-21 verify URL when its server gives one.
+      let rowInvoice: { invoice: string; verifyUrl?: string } | undefined;
       const sendPaymentForRow = (invoice: string, verifyUrl?: string) => {
         if (rowTimedOut) {
           console.warn('⚠️ Invoice not paid: this row already timed out and was reported as unconfirmed');
           return Promise.resolve({ error: PAYMENT_OUTCOME_UNKNOWN_ERROR });
         }
-        rowVerifyUrl = verifyUrl;
+        rowInvoice = { invoice, verifyUrl };
         return sendPayment(invoice, walletCall);
       };
 
@@ -299,7 +300,7 @@ export class ValueSplitsService {
             rowTimedOut = true;
             rowStop.abort();
             // The wallet's answer can get lost while the payment lands, so ask the payee once.
-            void this.paidAtPayee(rowVerifyUrl).then((paid) => {
+            void this.paidAtPayee(rowInvoice).then((paid) => {
               resolve(paid
                 ? { success: true, preimage: paid.preimage, recipient: recipient.address, amount }
                 : unknownResult());
@@ -489,14 +490,14 @@ export class ValueSplitsService {
 
   /**
    * Asks the payee's server, once and for at most 5 s, whether the invoice is paid (LUD-21).
-   * Null means "not known", never "not paid". Only a row with no answer from the wallet asks, so a
-   * server that lies can only make its own unconfirmed row read as paid: no sats move on it.
+   * Null means "not known", never "not paid". "Settled" counts only with the preimage of the
+   * invoice: a paid boost sends the fee and the Nostr note, so the server's word is not enough.
    */
-  private static async paidAtPayee(verifyUrl: string | undefined): Promise<{ preimage?: string } | null> {
-    if (!verifyUrl) return null;
+  private static async paidAtPayee(sent?: { invoice: string; verifyUrl?: string }): Promise<{ preimage?: string } | null> {
+    if (!sent?.verifyUrl) return null;
     try {
-      const answer = await withTimeLimit(LNURLService.checkPaymentStatus(verifyUrl), 5000, 'verify: no answer');
-      return answer.settled ? { preimage: answer.preimage } : null;
+      const answer = await withTimeLimit(LNURLService.checkPaymentStatus(sent.verifyUrl), 5000, 'verify: no answer');
+      return answer.settled && (await isPreimageOf(sent.invoice, answer.preimage)) ? { preimage: answer.preimage } : null;
     } catch {
       return null;
     }

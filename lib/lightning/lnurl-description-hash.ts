@@ -26,6 +26,7 @@ export const DESCRIPTION_HASH_MISMATCH_ERROR =
 // BOLT11 invoices are far longer than bech32's default 90-character limit.
 const MAX_INVOICE_LENGTH = 7089;
 const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const TAG_PAYMENT_HASH = BECH32_CHARSET.indexOf('p');
 const TAG_DESCRIPTION = BECH32_CHARSET.indexOf('d');
 const TAG_DESCRIPTION_HASH = BECH32_CHARSET.indexOf('h');
 const TIMESTAMP_WORDS = 7; // 35 bits
@@ -33,10 +34,10 @@ const SIGNATURE_WORDS = 104; // 520 bits: 64-byte signature + recovery id
 const HASH_WORDS = 52; // 256 bits, padded to 260
 
 export type DescriptionTags =
-  | { ok: true; descriptionHashHex: string | null; hasDescription: boolean }
+  | { ok: true; descriptionHashHex: string | null; hasDescription: boolean; paymentHashHex: string | null }
   | { ok: false };
 
-/** The `h` and `d` tags of a BOLT11 invoice. Not ok for anything that does not decode as one. */
+/** The `h`, `d` and `p` tags of a BOLT11 invoice. Not ok for anything that does not decode as one. */
 export function readDescriptionTags(invoice: unknown): DescriptionTags {
   if (typeof invoice !== 'string' || invoice.length === 0 || invoice.length > MAX_INVOICE_LENGTH) {
     return { ok: false };
@@ -56,6 +57,7 @@ export function readDescriptionTags(invoice: unknown): DescriptionTags {
 
   const hashes: string[] = [];
   let hasDescription = false;
+  let paymentHashHex: string | null = null;
   let i = 0;
   while (i < fields.length) {
     // Each tagged field: 1 word type, 2 words length (in words), then the data.
@@ -74,12 +76,29 @@ export function readDescriptionTags(invoice: unknown): DescriptionTags {
       const bytes = bech32.fromWordsUnsafe(data);
       if (!bytes || bytes.length !== 32) return { ok: false };
       hashes.push(toHex(bytes));
+    } else if (type === TAG_PAYMENT_HASH && length === HASH_WORDS && paymentHashHex === null) {
+      const bytes = bech32.fromWordsUnsafe(data);
+      if (!bytes || bytes.length !== 32) return { ok: false };
+      paymentHashHex = toHex(bytes);
     }
   }
 
   // One description hash per invoice; two cannot both be the one the wallet is told about.
   if (hashes.length > 1) return { ok: false };
-  return { ok: true, descriptionHashHex: hashes[0] ?? null, hasDescription };
+  return { ok: true, descriptionHashHex: hashes[0] ?? null, hasDescription, paymentHashHex };
+}
+
+/**
+ * True only when `preimage` is the proof of payment of this invoice: its SHA-256 is the invoice's
+ * payment hash. A payee's server that says "settled" proves nothing without it.
+ */
+export async function isPreimageOf(invoice: unknown, preimage: unknown): Promise<boolean> {
+  if (typeof preimage !== 'string' || !/^[0-9a-f]{64}$/i.test(preimage)) return false;
+  const tags = readDescriptionTags(invoice);
+  const digest = defaultDigest();
+  if (!tags.ok || !tags.paymentHashHex || !digest) return false;
+  const bytes = Uint8Array.from(preimage.match(/../g)!, (byte) => parseInt(byte, 16));
+  return toHex(await digest(bytes)) === tags.paymentHashHex;
 }
 
 export type DescriptionHashCheck =
