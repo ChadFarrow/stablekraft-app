@@ -33,7 +33,13 @@
  *      the provider starts no retry of that invoice after the timer.
  *   I2. the same "no route" at once (control) → the provider retries once and the row is paid.
  *
- * E to I2 intercept every Lightning request of the page in the browser (the Lightning Address
+ * Then a payee that takes no comment (LUD-12, lib/lightning/lnurl.ts):
+ *
+ *   J. no keysend fallback, BoostBox answers, and the payee sends no `commentAllowed` and refuses a
+ *      request that carries a comment → the row is paid with no comment and no error, and the fee
+ *      address, which takes 255 characters, still gets its BoostBox link.
+ *
+ * E to J intercept every Lightning request of the page in the browser (the Lightning Address
  * details, /api/lightning/lnurl/*, /api/lightning/boostbox): none reaches a server.
  *
  * Everything is on loopback: a throwaway Postgres database, a local feed server (one album, a
@@ -478,7 +484,10 @@ async function main() {
   await page2.setRequestInterception(true);
   // Every Lightning request of this page is answered here, in the browser: none reaches a server.
   // keysendFallback false: the details give no keysend, so the row is paid over LNURL only.
-  const net = { details: [], resolve: [], invoice: [], boostbox: 0, keysendFallback: true };
+  // The label sends no commentAllowed and refuses a comment; every other address takes 255 characters.
+  const NO_COMMENTS = 'LNURL-pay destination does not support comments';
+  const BOOSTBOX_LINK = 'rss::payment::boost https://boostbox.invalid/boost/probe';
+  const net = { details: [], resolve: [], invoice: [], boostbox: 0, keysendFallback: true, boostboxUp: false };
   const reports2 = [];
   page2.on('request', (req) => {
     const url = req.url();
@@ -495,15 +504,19 @@ async function main() {
     if (url === `${APP}/api/lightning/lnurl/resolve`) {
       const address = JSON.parse(req.postData() || '{}').address;
       net.resolve.push({ address, at: Date.now() });
-      return json({ tag: 'payRequest', callback: `https://pay.example-label.com/cb/${encodeURIComponent(address)}`, minSendable: 1000, maxSendable: 1e11, metadata: '[["text/plain","probe"]]' });
+      return json({ tag: 'payRequest', callback: `https://pay.example-label.com/cb/${encodeURIComponent(address)}`, minSendable: 1000, maxSendable: 1e11, metadata: '[["text/plain","probe"]]', ...(address === LABEL ? {} : { commentAllowed: 255 }) });
     }
     if (url === `${APP}/api/lightning/lnurl/invoice`) {
       const body = JSON.parse(req.postData() || '{}');
-      net.invoice.push({ callback: body.callback, amount: Number(body.amount), at: Date.now() });
+      net.invoice.push({ callback: body.callback, amount: Number(body.amount), comment: body.comment, at: Date.now() });
+      if (body.comment && body.callback.includes(encodeURIComponent(LABEL))) {
+        return req.respond({ status: 400, contentType: 'application/json', headers: cors, body: JSON.stringify({ error: NO_COMMENTS }) });
+      }
       return json({ pr: invoiceFor(Number(body.amount)) });
     }
     if (url === `${APP}/api/lightning/boostbox`) {
       net.boostbox++;
+      if (net.boostboxUp) return json({ id: 'probe', url: BOOSTBOX_LINK.split(' ')[1], desc: `${BOOSTBOX_LINK} probe message` });
       return req.respond({ status: 503, headers: cors, body: '' });
     }
     if (url.includes('/api/lightning/log-boost') && req.method() === 'POST') {
@@ -699,6 +712,19 @@ async function main() {
   const i2Calls = boostInvoices(i2);
   check(i2Calls.length === 2 && i2Calls[0].failed && !i2Calls[1].failed, `one retry of the same invoice (got ${i2Calls.length} wallet calls for it)`);
   check(i2.report?.status === 'succeeded', `report status succeeded (got ${i2.report?.status})`);
+
+  // J. The payee takes no comment: none is sent, and the row is paid.
+  net.boostboxUp = true;
+  const invoicesBefore = net.invoice.length;
+  const j = await manualBoost('13. Case J: manual boost, the payee sends no commentAllowed and refuses a comment', { keysendFallback: false });
+  check(j.boostbox >= 1, `the BoostBox record was stored (got ${j.boostbox})`);
+  check(j.invoice.length === 1 && j.invoice[0].comment === undefined, `one invoice request for the row, with no comment (got ${JSON.stringify(j.invoice.map((i) => i.comment ?? null))})`);
+  check(j.invoice.length === 1 && j.invoice[0].amount === 50_000, 'the invoice is for the full 50 sats');
+  check(boostInvoices(j).length === 1, `the row was paid once (got ${boostInvoices(j).length})`);
+  check(j.report?.status === 'succeeded' && !j.report?.failedRecipients, `report: succeeded, no unpaid row (got ${j.report?.status} "${(j.report?.error || '').slice(0, 60)}")`);
+  check(j.sheet?.sent && !j.text.includes(NO_COMMENTS), 'the sheet says "Boost sent." and shows no comment error');
+  const fee = net.invoice.slice(invoicesBefore).filter((i) => !i.callback.includes(encodeURIComponent(LABEL)));
+  check(fee.length === 1 && fee[0].comment?.startsWith(BOOSTBOX_LINK), `the fee address keeps its comment (got ${JSON.stringify(fee.map((i) => i.comment ?? null))})`);
   await page2.close();
 }
 
