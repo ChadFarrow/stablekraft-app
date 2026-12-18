@@ -55,7 +55,8 @@ npm run e2e:autoboost            # track-end AutoBoost with a stub wallet: 2 of 
                                  # confirmed"; a manual boost whose keysend answers after the 15 s row timer starts no
                                  # LNURL fallback; a wallet that unlocks after that timer gets no keysend and no
                                  # invoice, and no retry starts after it; a paid manual boost leaves the sheet open
-                                 # on its result (Done, no Send) — LOCAL database, Lightning requests
+                                 # on its result (Done, no Send); a payee with no commentAllowed gets no
+                                 # comment and is paid — LOCAL database, Lightning requests
                                  # answered in the browser, no payment leaves
 npm run e2e:wavlake-gate         # the one Wavlake gate in a running server: nightly Step 5 reads oldest first, 1.5 s
                                  # apart, stops at a stub's 429 and writes nothing on that row; another host's 503
