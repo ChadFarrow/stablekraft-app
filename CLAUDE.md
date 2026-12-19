@@ -72,6 +72,8 @@ npm run e2e:wavlake-gate         # the one Wavlake gate in a running server: nig
 npm run e2e:downloads-boost      # a song played from /downloads: Now Playing's Boost sheet names the artist and the
                                  # splits, as on the album page, for an album and for a single saved track; no
                                  # lookup in Offline mode — LOCAL database, a stub wallet, nothing is paid
+# Every e2e script that starts `next` gives it scripts/loopback-only.cjs, so the server can post to no public host
+# (lib/e2e-server-guard.test.ts). Only e2e:wavlake-gate may also reach wavlake.com (loopback-or-wavlake.cjs).
 
 # Reading PRODUCTION. `railway login` needs a real TTY — it fails in any non-interactive
 # shell, Claude Code's `!` prefix included ("Cannot login in non-interactive mode"), so run

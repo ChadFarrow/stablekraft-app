@@ -189,6 +189,8 @@ async function main() {
       DATABASE_URL: DB_URL,
       ADMIN_SECRET: ADMIN,
       NEXT_PUBLIC_NOSTR_RELAYS: 'ws://127.0.0.1:7777',
+      // No socket beyond this machine: the server of a test posts nothing to a public host.
+      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
       // The feeds below are served from 127.0.0.1, which the feed fetch guard refuses.
       // lib/feed-fetch.ts honours this for a loopback literal only, and never in production.
       FEED_FETCH_ALLOW_LOOPBACK: '1',
@@ -199,6 +201,7 @@ async function main() {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
     await sleep(1000);
   }
+  check(fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on'), 'the server runs with the network guard');
 
   const api = async (method, p, body, admin = false) => {
     const r = await fetch(`${APP}${p}`, {

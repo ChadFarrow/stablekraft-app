@@ -351,6 +351,8 @@ async function main() {
       DATABASE_URL: DB_URL,
       ADMIN_SECRET: ADMIN,
       NEXT_PUBLIC_NOSTR_RELAYS: 'ws://127.0.0.1:7777',
+      // No socket beyond this machine: the server of a test posts nothing to a public host.
+      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
       // The feed is served from 127.0.0.1, which the feed fetch guard refuses.
       // lib/feed-fetch.ts honours this for a loopback literal only, and never in production.
       FEED_FETCH_ALLOW_LOOPBACK: '1',
@@ -361,6 +363,7 @@ async function main() {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
     await sleep(1000);
   }
+  check(fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on'), 'the server runs with the network guard');
 
   console.log('\n1. Adding the album (POST /api/feeds)');
   const added = await fetch(`${APP}/api/feeds`, {
@@ -418,8 +421,13 @@ async function main() {
       if (c.ppid === 1 && !crashpadsBefore.has(c.pid)) { try { process.kill(c.pid); } catch {} }
     }
   }]);
-  // Compile the album page once, before the lanes ask for it at the same time.
-  await Promise.all([albumId, album2Id].map((id) => fetch(`${APP}/album/${id}`).then((r) => r.text())));
+  // Compile both pages and the routes they call before the lanes start: a late compile makes `next dev`
+  // reload every open page, and a lane then loses its click or its toasts (seen 2026-12-19).
+  const warm = await browser.newPage();
+  for (const p of [`/album/${albumId}`, '/?filter=all']) {
+    await warm.goto(`${APP}${p}`, { waitUntil: 'networkidle2', timeout: 180000 });
+  }
+  await warm.close();
 
   // Each lane has its own browser context (storage, page, records), so the lanes share nothing but
   // the server. Lane 1 alone counts server log lines and BoostFailure rows, by its own song title.
