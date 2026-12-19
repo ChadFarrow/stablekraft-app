@@ -125,3 +125,24 @@ test('every read and write of the wallet backup asks for access first', () => {
     assert.match(source, new RegExp(`export async function ${fn}\\([^{]*\\{\\n  await requireBackupAccess\\(pubkey\\);`));
   }
 });
+
+test('the signer of a restored sign-in must name the account of that sign-in', async () => {
+  const { NIP46Client } = await import('./nip46-client');
+  const { SignerAccountError } = await import('./nip46-pairing');
+  const client = new NIP46Client() as any;
+  client.connect = async () => {
+    client.connection = { signerUrl: `bunker://${signer}`, token: SECRET, connected: false, pubkey: '' };
+  };
+  const account = app.publicKey;
+  // The account of the session counts when the saved connection does not hold one.
+  for (const [saved, session] of [[account, undefined], [undefined, account], [account, account]]) {
+    await client.restore({ signerUrl: `bunker://${signer}`, token: SECRET, connected: false, pubkey: saved }, session);
+    assert.throws(() => client.signedInAs(signer), SignerAccountError);
+    assert.equal(client.connection.pubkey, '', 'and it does not become the account');
+    assert.equal(client.connection.proven, undefined);
+    assert.equal(client.signedInAs(account), account);
+    assert.equal(client.connection.proven, true);
+  }
+  const reconnect = readFileSync('lib/nostr/signer-reconnect.ts', 'utf8');
+  assert.doesNotMatch(reconnect, /\.pubkey = /, 'only the signer names the account');
+});

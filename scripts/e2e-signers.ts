@@ -1613,7 +1613,8 @@ async function pairingSecret() {
   const other = new StandInSigner(generateSecretKey());
   cleanups.push({ name: 'stop the other signer', fn: () => other.close() });
 
-  for (const [name, relays] of [['two relays', undefined], ['one relay', [RELAY_WSS]]] as const) {
+  // Each case has its own browser context and its own signer, so they run side by side.
+  const pairs = async (name: string, relays?: string[]) => {
     const { browserContextId } = await browser.send('Target.createBrowserContext');
     const p = await openPage(browser, browserContextId);
     const sk = generateSecretKey();
@@ -1648,7 +1649,7 @@ async function pairingSecret() {
       const over = await p.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
       check(over <= 0, 'no overflow at phone width');
     }
-    await amberSignIn(p, signer, getPublicKey(sk), { link, relays: relays && [...relays] });
+    await amberSignIn(p, signer, getPublicKey(sk), { link, relays });
     note(`paired over ${name}`);
     const saved = () => p.evaluate<{ signerAppPubkey?: string; proven?: boolean; pubkey?: string }>(`JSON.parse(localStorage.getItem('nostr_nip46_connection'))`);
     const isSaved = async (when: string) => {
@@ -1683,9 +1684,20 @@ async function pairingSecret() {
       check(await p.waitFor(`document.body.innerText.includes(${JSON.stringify(AGAIN)})`, 10000, 'the message').then(() => true, () => false), 'and a tap on it says what to do');
     }
     await p.close();
+  };
+  // `next dev` reloads every open page when it compiles a new one, so compile both before the cases.
+  const warm = await openPage(browser);
+  for (const path of ['/settings', '/']) {
+    await warm.goto(`${APP}${path}`);
+    await sleep(3000);
   }
+  await warm.close();
+  await Promise.all([pairs('two relays'), pairs('one relay', [RELAY_WSS]), bunkerOtherKey(browser), bunkerAccount(browser)]);
+  await browser.close();
+}
 
-  // A bunker:// link names the key of its signer, and only that key answers.
+/** A bunker:// link names the key of its signer, and only that key answers. */
+async function bunkerOtherKey(browser: Browser) {
   const { browserContextId } = await browser.send('Target.createBrowserContext');
   const p = await openPage(browser, browserContextId);
   const bunker = new StandInSigner(generateSecretKey());
@@ -1699,7 +1711,38 @@ async function pairingSecret() {
   check(!(await p.evaluate(`localStorage.getItem('nostr_user') || localStorage.getItem('nostr_nip46_connection')`)), 'and no sign-in is saved');
   await screenshots(p, 'bunker-other-key');
   await p.close();
-  await browser.close();
+}
+
+/** A restored sign-in keeps its account. The signer must name that one, also after "Reconnect signer". */
+async function bunkerAccount(browser: Browser) {
+  const { browserContextId: again } = await browser.send('Target.createBrowserContext');
+  const q = await openPage(browser, again);
+  const accountSk = generateSecretKey();
+  const holder = new StandInSigner(accountSk);
+  cleanups.push({ name: 'stop the account signer', fn: () => holder.close() });
+  await holder.listenOn([RELAY_WSS]);
+  await startSignIn(q, 'bunker', `bunker://${holder.signerPubkey}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${'b2'.repeat(16)}`);
+  await q.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'the bunker sign-in to finish');
+  const RECONNECT = '^Rebuild the NIP-46 signer connection'; // Its title, which the helper reads before its text
+  const reconnect = async (text: string) => {
+    await q.goto(`${APP}/settings`);
+    await q.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
+    await sleep(3000);
+    await q.evaluate(`__sk.click('${RECONNECT}')`);
+    return q.waitFor(`document.body.innerText.includes(${JSON.stringify(text)})`, 40000, text).then(() => true, () => false);
+  };
+  check(await reconnect('Signer reconnected'), 'a bunker sign-in reconnects from the settings page');
+  await walletPicker(q, 'and it has its wallet backup', RESTORE);
+  await q.evaluate(`(() => { for (const k of ['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey']) { const v = localStorage.getItem(k); if (v) localStorage.setItem(k, v.replaceAll('"proven":true', '"proven":false')); } })()`);
+  holder.userSk = generateSecretKey();
+  check(await reconnect('now uses another account'), 'a signer that now holds another account gets a clear message');
+  check(
+    !(await q.evaluate<boolean>(`['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey'].some((k) => (localStorage.getItem(k) || '').includes('"proven":true'))`)),
+    'and no saved sign-in counts as proved by it',
+  );
+  holder.userSk = accountSk;
+  check(await reconnect('Signer reconnected'), 'with the account of the sign-in it connects again');
+  await q.close();
 }
 
 // ---------------------------------------------------------------------------

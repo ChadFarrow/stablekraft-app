@@ -29,6 +29,9 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   connection from before it was recorded (2026-12-19) has none. It still signs; `backupAccess` in
   `lib/nostr/nwc-backup.ts` asks for a new sign-in before the wallet backup is read or written, and the screens say so.
   It also compares the account of the signer with the account of the backup.
+- **Only the signer names the account** (`signedInAs`). `restore(saved, account)` tells the client which account is
+  signed in, and a signer that names another one ends the restore with `SignerAccountError`. A caller never writes the
+  session's account into the connection; after a login it is the author of the event that the signer signed.
 
 ## Its relays
 

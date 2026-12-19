@@ -3,6 +3,7 @@
  * Handles restoring NIP-46/NIP-55 connections when signer becomes unavailable
  */
 
+import { WrongSignerError } from './nip46-pairing';
 import { getUnifiedSigner } from './signer';
 
 export type LoginType = 'extension' | 'nip05' | 'nip46' | 'nip55' | 'nsecbunker' | 'amber' | null;
@@ -87,12 +88,6 @@ async function restoreNIP46Connection(
       };
     }
 
-    // Set pubkey if missing
-    if (!savedConnection.pubkey && currentUserPubkey) {
-      savedConnection.pubkey = currentUserPubkey;
-      console.log('✅ Set pubkey on connection from current user');
-    }
-
     console.log('✅ Found saved NIP-46/nsecBunker connection, restoring...', {
       hasToken: !!savedConnection.token,
       hasPubkey: !!savedConnection.pubkey,
@@ -100,20 +95,24 @@ async function restoreNIP46Connection(
 
     // Create client and restore connection
     const client = new NIP46Client();
-    await client.restore(savedConnection);
+    await client.restore(savedConnection, currentUserPubkey);
 
     // Authenticate
     console.log('🔐 Authenticating NIP-46/nsecBunker connection...');
     try {
       await client.authenticate();
     } catch (authError) {
+      if (authError instanceof WrongSignerError) {
+        await client.disconnect().catch(() => {});
+        throw authError;
+      }
       console.warn('⚠️ Authentication failed, trying once more with a fresh connection...', authError);
       try {
         await client.disconnect();
       } catch {
         // Ignore disconnect errors
       }
-      await client.restore(savedConnection);
+      await client.restore(savedConnection, currentUserPubkey);
       await client.authenticate();
     }
 
@@ -139,10 +138,9 @@ async function restoreNIP46Connection(
       }
     }
 
-    // Save the connection
+    // Save the connection, with the account that the signer named. restore() compared it with ours.
     const connection = client.getConnection();
     if (connection) {
-      connection.pubkey = currentUserPubkey || connection.pubkey;
       saveNIP46Connection(connection);
       console.log('💾 Saved restored connection to localStorage');
     }
@@ -189,6 +187,7 @@ async function restoreNIP46Connection(
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error('❌ Reconnection error:', errorMessage);
+    if (error instanceof WrongSignerError) return { success: false, error: errorMessage };
     return {
       success: false,
       error: `Reconnection failed: ${errorMessage}. Please try reconnecting your signer.`

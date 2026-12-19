@@ -325,7 +325,7 @@ export class UnifiedSigner {
           const client = new NIP46Client();
           // restore() puts the saved pubkey in the connection object from the start
           // This allows authenticate() to skip the connect request if we're already authenticated
-          await client.restore(savedConnection);
+          await client.restore(savedConnection, currentUserPubkey);
           
           // authenticate() will now see the pubkey and skip the connect request
           await client.authenticate();
@@ -396,7 +396,7 @@ export class UnifiedSigner {
           } else {
             try {
               const client = new NIP46Client();
-              await client.restore(savedConnection);
+              await client.restore(savedConnection, currentUserPubkey);
               await client.authenticate();
 
               this.nip46Signer = new NIP46Signer(client);
@@ -458,7 +458,7 @@ export class UnifiedSigner {
         } else {
           try {
             const client = new NIP46Client();
-            await client.restore(savedConnection);
+            await client.restore(savedConnection, currentUserPubkey);
             await client.authenticate();
             
             this.nip46Signer = new NIP46Signer(client);

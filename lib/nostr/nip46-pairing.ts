@@ -83,10 +83,20 @@ export function accountKey(result: unknown): string {
   throw new Error('The signer did not return a public key. Please try connecting again.');
 }
 
+/** A signer answered, and it is not the one of this sign-in. The text is for the user. */
+export class WrongSignerError extends Error {}
+
 /** The signer of a `bunker://` link answered, but not with the key that its link names. */
-export class SignerKeyError extends Error {
+export class SignerKeyError extends WrongSignerError {
   constructor() {
     super('Your signer app answered with another key than the one in its bunker:// link. Update the signer app, or make a new link there.');
+  }
+}
+
+/** The signer of a saved sign-in now holds another account than the one that is signed in. */
+export class SignerAccountError extends WrongSignerError {
+  constructor() {
+    super('Your signer app now uses another account. Choose the account of this sign-in there, or sign out and sign in again.');
   }
 }
 

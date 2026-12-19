@@ -40,7 +40,8 @@ export class StandInSigner {
   private sockets = new Map<string, WebSocket>();
   private seenRequests = new Set<string>();
 
-  constructor(private readonly userSk: Uint8Array) {}
+  /** `userSk` is the account that the signer holds; a test can change it, as a user can in the app. */
+  constructor(public userSk: Uint8Array) {}
 
   /**
    * Approve a pairing link: listen on its relays, then send the connect answer there.

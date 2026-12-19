@@ -8,7 +8,7 @@
 import { Event, getEventHash, EventTemplate, finalizeEvent } from 'nostr-tools';
 import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
-import { PAIRING_LIMIT_MS, accountKey, readSignerEvent, SignerKeyError, type SignerMessage } from './nip46-pairing';
+import { PAIRING_LIMIT_MS, accountKey, readSignerEvent, SignerAccountError, SignerKeyError, WrongSignerError, type SignerMessage } from './nip46-pairing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
 import { SignerRelays, SignerRequestError, refusedRequestError, replyOutgrowsRequest } from './nip46-relays';
@@ -164,13 +164,18 @@ export class NIP46Client {
     }
   }
 
+  /** The account of a restored sign-in. The signer must name this one and no other. */
+  private expectedAccount: string | undefined;
+
   /**
    * Connect again from a saved connection: same signer key, same account, no new pairing.
+   * `account` is the one that is signed in, for a connection that was saved without it.
    */
-  async restore(saved: NIP46Connection): Promise<void> {
+  async restore(saved: NIP46Connection, account: string | null | undefined = saved.pubkey): Promise<void> {
     if (!saved.signerUrl.startsWith('bunker://') && !saved.signerAppPubkey && !saved.pubkey) {
       throw new Error('The saved sign-in does not name its signer. Please sign in again.');
     }
+    this.expectedAccount = account || saved.pubkey || undefined;
     await this.connect(saved.signerUrl, saved.token, false, saved.pubkey, saved.signerAppPubkey, saved.relays);
     // Kept when a bunker:// handshake of this load failed too: its link still names the same key.
     if (this.connection && saved.proven) this.connection.proven = true;
@@ -196,6 +201,7 @@ export class NIP46Client {
   private signedInAs(result: unknown): string {
     if (!this.connection) throw new Error('Not connected');
     const pubkey = accountKey(result);
+    if (this.expectedAccount && pubkey !== this.expectedAccount) throw new SignerAccountError();
     this.connection.pubkey = pubkey;
     this.connection.connected = true;
     this.connection.connectedAt = Date.now();
@@ -407,10 +413,11 @@ export class NIP46Client {
         try {
           this.signedInAs(await this.sendRequest('get_public_key', []));
         } catch (pubkeyError) {
+          if (pubkeyError instanceof WrongSignerError) throw pubkeyError;
           console.warn('⚠️ NIP-46: Failed to get pubkey after connect:', pubkeyError);
         }
       } catch (connectError) {
-        if (connectError instanceof SignerKeyError) throw connectError;
+        if (connectError instanceof WrongSignerError) throw connectError;
         console.warn('⚠️ NIP-46: Connect request failed or timed out:', connectError);
 
         const eventsAfterConnect = this.eventCounter;
@@ -429,7 +436,10 @@ export class NIP46Client {
         // Don't throw - the signer might still respond to get_public_key
       }
     } catch (error) {
-      if (error instanceof SignerKeyError) throw error; // Its text is for the user
+      if (error instanceof WrongSignerError) {
+        await this.disconnect().catch(() => {}); // Nothing may use this client
+        throw error;
+      }
       console.error('❌ NIP-46: Failed to parse bunker:// URI:', error);
       throw new Error(`Failed to parse bunker:// URI: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -640,9 +650,11 @@ export class NIP46Client {
     this.debugLog('📨 NIP-46: Event from relay:', event.id.slice(0, 16), read.is);
     if (read.is === 'ignored') return;
 
-    this.eventCounter++;
-    this.lastEventTime = Date.now();
-    if (typeof window !== 'undefined') (window as any).__NIP46_EVENT_COUNT__ = this.eventCounter;
+    if (read.is !== 'other-key') {
+      this.eventCounter++;
+      this.lastEventTime = Date.now();
+      if (typeof window !== 'undefined') (window as any).__NIP46_EVENT_COUNT__ = this.eventCounter;
+    }
 
     if (read.is === 'unproven') {
       console.warn('⚠️ NIP-46: A signer answered without the secret of this link. The link stays open.');
@@ -1572,6 +1584,7 @@ export class NIP46Client {
       // Step 2: Get the user's public key
       return this.signedInAs(await this.sendRequest('get_public_key', []));
     } catch (error) {
+      if (error instanceof WrongSignerError) throw error;
       const errorMessage = error instanceof Error ? error.message : String(error);
 
       // Provide helpful error message

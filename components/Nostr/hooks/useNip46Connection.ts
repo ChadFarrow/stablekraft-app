@@ -134,7 +134,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
         // connection object directly, which left the client with no relay
         // link — signing requests would silently fail.
         const client = new NIP46Client();
-        await client.restore(storedConnection);
+        await client.restore(storedConnection, currentUserPubkey);
         await client.authenticate();
 
         setNip46Client(client);
