@@ -1016,7 +1016,9 @@ export class NIP46Client {
               '  • If prompt appeared but timed out: Amber might be waiting for approval\n' +
               '  • Check Amber\'s "Recent Requests" or activity log\n' +
               '  • Verify Amber is connected to at least one of these relays:\n' +
-              '    - wss://nos.lol\n' +
+              '    - wss://relay.damus.io\n' +
+              '    - wss://nostr.oxtr.dev\n' +
+              '    - wss://theforest.nostr1.com\n' +
               '    - wss://relay.primal.net\n' +
               '  • If it keeps failing, sign in again with a new connection link';
           }

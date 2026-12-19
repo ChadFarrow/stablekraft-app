@@ -39,7 +39,9 @@ const LOCAL = `ws://127.0.0.1:${process.env.PORT || 7777}`;
 // The app's own defaults, minus nothing. Kept in step with lib/nostr/relay.ts.
 const SOURCE_RELAYS = [
   'wss://nos.lol',
+  'wss://relay.snort.social',
   'wss://relay.primal.net',
+  'wss://theforest.nostr1.com',
   'wss://relay.damus.io',
 ];
 

@@ -13,7 +13,7 @@ import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installNodeWebSocket } from './node-websocket';
-import { RelayManager, getDefaultRelays, noteRelays, relaysAreIsolated, resolvePublishRelays } from './relay';
+import { RelayManager, noteRelays, relaysAreIsolated, resolvePublishRelays } from './relay';
 
 // The connect cases below aim at a relay that is deliberately not listening.
 // Undici's WebSocket re-fires `error` from inside the `close()` that
@@ -84,23 +84,28 @@ test('with no override, production behaviour is unchanged', () => {
   });
 });
 
-test('a note goes to the signer\'s relays, the defaults, Fountain and Chad\'s relay, each once', () => {
+test('a note goes to the signer\'s relays, the four shared ones and Chad\'s relay, each once', () => {
+  const shared = ['wss://relay.fountain.fm', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.damus.io', 'wss://chadf.nostr1.com'];
   withEnv(undefined, () => {
+    assert.deepEqual(noteRelays(), shared);
     assert.deepEqual(noteRelays(['wss://mine.example', 'wss://nos.lol/']), [
-      'wss://mine.example',
-      'wss://nos.lol',
-      'wss://relay.primal.net',
-      'wss://relay.damus.io',
-      'wss://relay.fountain.fm',
-      'wss://chadf.nostr1.com',
+      'wss://mine.example', 'wss://nos.lol', ...shared.filter((r) => r !== 'wss://nos.lol'),
     ]);
-    // A read counts a relay that refuses the kind as silent, so these two stay out of it.
-    assert.deepEqual(getDefaultRelays(), ['wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.damus.io']);
   });
+  // A public list in the env var is not a local test: the notes still go out.
+  withEnv('wss://one.example', () => assert.deepEqual(noteRelays(), shared));
 });
 
-test('a note stays on the local relay of an isolated build', () => {
-  withEnv(LOCAL, () => assert.deepEqual(noteRelays(USER_RELAYS), [LOCAL]));
+test('a note stays on the local relay of an isolated build, in a server route too', () => {
+  const had = process.env.NEXT_PUBLIC_NOSTR_RELAYS;
+  process.env.NEXT_PUBLIC_NOSTR_RELAYS = LOCAL;
+  try {
+    assert.equal('window' in globalThis, false, 'this case is about the server');
+    assert.deepEqual(noteRelays(USER_RELAYS), [LOCAL]);
+  } finally {
+    if (had === undefined) delete process.env.NEXT_PUBLIC_NOSTR_RELAYS;
+    else process.env.NEXT_PUBLIC_NOSTR_RELAYS = had;
+  }
 });
 
 test('a loopback relay is still dropped from a USER relay list', () => {

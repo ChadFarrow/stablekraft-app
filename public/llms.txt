@@ -47,9 +47,9 @@ Base URL: https://stablekraft.app. Use the API to find an id; never build a slug
 
 - Sign-in: a NIP-07 extension or a NIP-46 remote signer. An agent never needs the person's `nsec`.
 - Favorites: one kind 10333 list ("PC 2.0 Favorites"), shared with other Podcasting 2.0 apps. Entries are NIP-73 identifiers: `podcast:guid:<feed guid>`, `podcast:item:guid:<item guid>`, `podcast:publisher:guid:<guid>`. Part of the list can be private (NIP-44 encrypted). Per-item favorites also go out as NIP-51 kind 30001 events.
-- Boost notes: kind 1, with paired NIP-73 `i` and `k` tags. Find them with the filter `{"kinds":[1],"#k":["podcast:guid","podcast:item:guid"]}`.
+- Boost notes: kind 1, with paired NIP-73 `i` and `k` tags. Find them with the filter `{"kinds":[1],"#k":["podcast:guid","podcast:item:guid"]}`. They go to the person's own relays and to `wss://relay.fountain.fm`, `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` and `wss://chadf.nostr1.com` (the owner's, whitelisted keys only).
 - Published playlists: kind 34139.
-- Relays: the person's own NIP-65 relays (kind 10002), plus these defaults: `wss://nos.lol`, `wss://relay.primal.net`, `wss://relay.damus.io`. Boost notes also go to `wss://relay.fountain.fm`.
+- Relays: the person's own NIP-65 relays (kind 10002), plus these defaults: `wss://nos.lol`, `wss://relay.snort.social`, `wss://relay.primal.net`, `wss://theforest.nostr1.com`, `wss://relay.damus.io`.
 
 ## Optional
 

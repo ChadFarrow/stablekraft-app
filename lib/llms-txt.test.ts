@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { noteRelays } from './nostr/relay';
+import { getDefaultRelays, noteRelays } from './nostr/relay';
 
 /**
  * public/llms.txt (served at /llms.txt) tells AI assistants how to read this app.
@@ -83,9 +83,13 @@ test('the home filters llms.txt names are ones app/page.tsx accepts', () => {
 test('the relays llms.txt names are the default relays in code', () => {
   const section = TEXT.slice(TEXT.indexOf('Relays:'));
   const named = [...section.split('\n')[0].matchAll(/`(wss:\/\/[^`]+)`/g)].map((m) => m[1]);
-  // Chad's own relay gets the notes too. It is left out: it is no place to look for a listener's note.
-  const sent = noteRelays().filter((r) => r !== 'wss://chadf.nostr1.com');
-  assert.deepEqual([...named].sort(), sent.sort());
+  assert.deepEqual([...named].sort(), [...getDefaultRelays()].sort());
+});
+
+test('the relays llms.txt names for a boost note are the ones in code', () => {
+  const line = TEXT.split('\n').find((l) => l.startsWith('- Boost notes:')) ?? '';
+  const named = [...line.matchAll(/`(wss:\/\/[^`]+)`/g)].map((m) => m[1]);
+  assert.deepEqual(named.sort(), noteRelays().sort());
 });
 
 test('every Nostr kind llms.txt names is one the code uses', () => {
