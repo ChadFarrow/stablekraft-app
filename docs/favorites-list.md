@@ -1,6 +1,6 @@
 # The shared favorites list (kind 10333): reading, merging and publishing
 
-Read before you edit `lib/nostr/favorites-single-list.ts` (`mergeSingleList`, `frameForCompare`, `projectNodes`, `publishedRecordFrom`, `itemClaim`, `suppressOwnRemovals`), `lib/nostr/favorites-sync-client.ts` (`publishSingleList`), `lib/nostr/pc20-identifiers.ts` or `/api/favorites/sync-shared`, change `SHARED_FAVORITES_APPLY_DELETES`, or write a new form of the list.
+Read before you edit `lib/nostr/favorites-single-list.ts` (`mergeSingleList`, `frameForCompare`, `projectNodes`, `publishedRecordFrom`, `itemClaim`, `suppressOwnRemovals`, `nextListTime`), `lib/nostr/favorites-sync-client.ts` (`publishSingleList`), `lib/nostr/pc20-identifiers.ts` or `/api/favorites/sync-shared`, change `SHARED_FAVORITES_APPLY_DELETES`, or write a new form of the list.
 
 Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
 
@@ -91,6 +91,11 @@ Note: "This file used to state" names `CLAUDE.md`.
   `sk_single_list_published:<pubkey>` record that makes those answerable is written on the digest-**unchanged**
   path too, or it never bootstraps; and the **inbound reconcile applies the same filter**, because it runs
   *before* the push and otherwise re-creates what the publish has not yet removed → `favorites-cross-app`.
+- **A list is always newer than the one it replaces** (`nextListTime`, 2026-12-19): the clock, or the time of the list
+  that was read plus one. Of two replaceable events with one `created_at` a relay keeps the LOWER ID, so the second
+  of two taps in one second could be lost, and a list from a device with a fast clock beat every later
+  one. The relay answers OK either way. Never put the bare clock in a list, and never a wait in the test: a 1.1 s
+  sleep in `e2e:signers` hid this.
 - **Favorites bugs are verified against the relay and the database, never the UI.** The heart clearing, the row
   being gone, and the entry leaving the list are three different facts, and on 2026-08-13 they disagreed three
   times in a row — a removed favorite still sitting in Postgres, then one deleted and silently re-created two

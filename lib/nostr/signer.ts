@@ -4,7 +4,7 @@
  */
 
 import { Event, EventTemplate } from 'nostr-tools';
-import { NIP46Client } from './nip46-client';
+import { restoreSigner, type NIP46Client } from './nip46-client';
 import { NIP55Client } from './nip55-client';
 import { loadNIP46Connection, saveNIP46Connection, clearNIP46Connection, getPreferredSigner, savePreferredSigner } from './nip46-storage';
 import { isAndroid, isIOS } from '@/lib/utils/device';
@@ -322,13 +322,7 @@ export class UnifiedSigner {
         }
 
         try {
-          const client = new NIP46Client();
-          // restore() puts the saved pubkey in the connection object from the start
-          // This allows authenticate() to skip the connect request if we're already authenticated
-          await client.restore(savedConnection, currentUserPubkey);
-          
-          // authenticate() will now see the pubkey and skip the connect request
-          await client.authenticate();
+          const client = await restoreSigner(savedConnection, currentUserPubkey);
           
           this.nip46Signer = new NIP46Signer(client);
           this.activeSigner = this.nip46Signer;
@@ -395,9 +389,7 @@ export class UnifiedSigner {
             clearNIP46Connection();
           } else {
             try {
-              const client = new NIP46Client();
-              await client.restore(savedConnection, currentUserPubkey);
-              await client.authenticate();
+              const client = await restoreSigner(savedConnection, currentUserPubkey);
 
               this.nip46Signer = new NIP46Signer(client);
               this.activeSigner = this.nip46Signer;
@@ -457,9 +449,7 @@ export class UnifiedSigner {
           clearNIP46Connection();
         } else {
           try {
-            const client = new NIP46Client();
-            await client.restore(savedConnection, currentUserPubkey);
-            await client.authenticate();
+            const client = await restoreSigner(savedConnection, currentUserPubkey);
             
             this.nip46Signer = new NIP46Signer(client);
             this.activeSigner = this.nip46Signer;

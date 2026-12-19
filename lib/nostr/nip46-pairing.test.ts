@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 import { bytesToHex } from 'nostr-tools/utils';
 import { PAIRING_LIMIT_MS, accountKey, mayHoldWalletBackup, readSignerEvent, type SignerLink } from './nip46-pairing';
@@ -145,4 +145,39 @@ test('the signer of a restored sign-in must name the account of that sign-in', a
   }
   const reconnect = readFileSync('lib/nostr/signer-reconnect.ts', 'utf8');
   assert.doesNotMatch(reconnect, /\.pubkey = /, 'only the signer names the account');
+});
+
+test('a restore that fails leaves no client with open sockets', async () => {
+  const { NIP46Client, restoreSigner } = await import('./nip46-client');
+  const proto = NIP46Client.prototype as any;
+  const { restore, authenticate, disconnect, getConnection } = proto;
+  const saved = { signerUrl: `bunker://${signer}`, token: SECRET, connected: false, proven: true };
+  let closed = 0;
+  proto.disconnect = async () => void closed++;
+  try {
+    proto.authenticate = async () => signer;
+    proto.getConnection = function () { return this.connection; };
+    proto.restore = async function (c: object) { this.connection = { ...c }; };
+    assert.ok((await restoreSigner(saved, signer)) instanceof NIP46Client);
+    assert.equal(closed, 0);
+    // Without the proof: a pairing link is not even opened, a bunker:// signer must answer now.
+    await assert.rejects(restoreSigner({ ...saved, signerUrl: 'nostrconnect://x', proven: undefined }, signer), /sign in again/);
+    assert.equal(closed, 0);
+    await assert.rejects(restoreSigner({ ...saved, proven: undefined }, signer), /sign in again/);
+    assert.equal(closed, 1);
+    closed = 0;
+    proto.authenticate = async () => { throw new Error('no answer'); };
+    await assert.rejects(restoreSigner(saved, signer), /no answer/);
+    assert.equal(closed, 1);
+    proto.restore = async () => { throw new Error('no relay'); };
+    await assert.rejects(restoreSigner(saved, signer), /no relay/);
+    assert.equal(closed, 2);
+  } finally {
+    Object.assign(proto, { restore, authenticate, disconnect, getConnection });
+  }
+  const others = ['lib', 'components', 'contexts', 'app']
+    .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: 'utf8' }).map((file) => `${dir}/${file}`))
+    .filter((file) => /(?<!\.test)\.tsx?$/.test(file) && file !== 'lib/nostr/nip46-client.ts');
+  assert.ok(others.length > 100);
+  for (const file of others) assert.doesNotMatch(readFileSync(file, 'utf8'), /lient\.restore\(/, `${file}: restore a saved signer through restoreSigner`);
 });

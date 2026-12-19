@@ -813,6 +813,7 @@ async function openPage(browser: Browser, browserContextId?: string) {
     );
   };
   return {
+    send: s,
     targetId,
     sessionId,
     s,
@@ -1103,9 +1104,6 @@ async function albumCycle(ctx: Ctx, p: Page, album: Album, half: 'public' | 'pri
   await checkRows(ctx, { albums: [album], tracks: [...keptTracks, track] }, 'after the two hearts');
 
   // The case #257 exists for: give up the album, keep its track.
-  // A second apart: two lists of one `created_at` are a tie, and a relay keeps the lower id
-  // (the relay log names it). The publish does not yet move its time past the list it replaces.
-  await sleep(1100);
   await tapHeart(p, album, 'album');
   await waitHeart(p, album, 'album', false);
   v = await afterTap(
@@ -1287,6 +1285,11 @@ async function runSigner(ctx: Ctx, name: string, p: Page, how: 'extension' | 'bu
   }
   const start = await readList(ctx);
   check(!!start && ctx.foreign.every((t) => has(start.pub, t)), "the other app's list is there after sign-in");
+  if (how === 'extension') {
+    // Every publish below replaces a list that is newer than this machine's clock.
+    await seedList(ctx, Math.floor(Date.now() / 1000) + 600);
+    note('the list now has a time 10 minutes ahead, as from a device with a fast clock');
+  }
 
   section(`${name}: public — favorite ${ctx.albums[0].title} and a track, then unfavorite the album`);
   await albumCycle(ctx, p, ctx.albums[0], 'public', []);
@@ -1364,6 +1367,40 @@ async function amberLink(p: Page): Promise<string> {
     30000,
     'the pairing link for Amber',
   );
+}
+
+async function freshAmberLink(p: Page): Promise<string> {
+  await p.goto(`${APP}/`);
+  await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
+  await sleep(1500);
+  await p.evaluate(`__sk.click('^User Menu$')`);
+  await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
+  await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
+  return amberLink(p);
+}
+
+const SIGN_IN_AGAIN = 'Please sign in again with your signer app.';
+const SIGN_IN_KEYS = ['nostr_user', 'nostr_login_type', 'nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey', 'nostr_signer_proved_account'];
+
+/** Make the saved sign-in of this page look like one from before 2026-12-19: nothing says that it was proved. */
+async function makeOld(p: Page) {
+  await p.evaluate(`(() => {
+    localStorage.removeItem('nostr_signer_proved_account');
+    for (const k of ['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey']) {
+      const v = localStorage.getItem(k);
+      if (v) localStorage.setItem(k, v.replaceAll(',"proven":true', ''));
+    }
+  })()`);
+}
+
+/** Load the app with an old sign-in, and see it end with one line, here and on the server. */
+async function signInEnds(p: Page, what: string, limitMs = 60000) {
+  await p.goto(`${APP}/`);
+  const said = await p.waitFor(`document.body.innerText.includes(${JSON.stringify(SIGN_IN_AGAIN)})`, limitMs, 'the line').then(() => true, () => false);
+  check(said, `${what} ends at the next page load, and says "${SIGN_IN_AGAIN}"`);
+  const left = await p.evaluate<string[]>(`${JSON.stringify(SIGN_IN_KEYS)}.filter((k) => localStorage.getItem(k) && localStorage.getItem(k) !== '{}')`);
+  const session = await p.evaluate<number>(`fetch('/api/nostr/auth/session', { cache: 'no-store' }).then((r) => r.status)`);
+  check(left.length === 0 && session === 401, `nothing of it is left: saved keys ${left.join(', ') || 'none'}, the server session answers ${session}`);
 }
 
 /** Desktop and phone pictures in $E2E_SCREENS. Nothing without it. */
@@ -1607,7 +1644,7 @@ async function largeList(album: Album) {
  * The pairing link carries a secret, and the signer that returns it is the
  * signer (NIP-46). Anything else leaves the link open and changes nothing.
  */
-async function pairingSecret() {
+async function pairingSecret(ctx: Ctx) {
   section('A pairing link takes the answer with its secret, and no other');
   const browser = await Browser.launch('pairing');
   const other = new StandInSigner(generateSecretKey());
@@ -1620,13 +1657,7 @@ async function pairingSecret() {
     const sk = generateSecretKey();
     const signer = new StandInSigner(sk);
     cleanups.push({ name: 'stop the stand-in signer', fn: () => signer.close() });
-    await p.goto(`${APP}/`);
-    await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
-    await sleep(1500);
-    await p.evaluate(`__sk.click('^User Menu$')`);
-    await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
-    await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
-    const link = await amberLink(p);
+    const link = await freshAmberLink(p);
     if (!relays) {
       const state = `['nostr_nip46_connection', 'nostr_user', 'nostr_login_type', 'nostr_pending_nwc_backup_offer'].filter((k) => localStorage.getItem(k))`;
       const notASignIn = async (what: string) => {
@@ -1665,23 +1696,37 @@ async function pairingSecret() {
       check(other.heard.length === requests, 'the secret is accepted one time: a second signer gets no request');
       await isSaved('after the second answer');
 
-      const AGAIN = 'sign out and sign in again';
       await walletPicker(p, 'after a reload the signer is connected again, and the wallet backup is there', RESTORE);
       await isSaved('after the reload');
-      await p.evaluate(`(() => { for (const k of ['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey']) { const v = localStorage.getItem(k); if (v) localStorage.setItem(k, v.replaceAll('"proven":true', '"proven":false')); } })()`);
-      await walletPicker(p, 'a saved sign-in that was never proved has no wallet backup, and says what to do', AGAIN);
-      check(!(await p.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(RESTORE)})`)), 'and the restore button is not shown');
-      await screenshots(p, 'wallet-backup-sign-in-again');
-      // The same for the account menu, which has a backup row once a wallet is connected.
-      const nwc = `nostr+walletconnect://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${Buffer.from(generateSecretKey()).toString('hex')}`;
-      await p.evaluate(`localStorage.setItem('bc:config', ${JSON.stringify(JSON.stringify({ connectorName: 'NWC', connectorType: 'nwc.generic', nwcUrl: nwc }))})`);
+
+      const account = getPublicKey(sk);
+      const user = await ctx.prisma.user.findUniqueOrThrow({ where: { nostrPubkey: account } });
+      const track = await ctx.prisma.track.findFirstOrThrow({ where: { guid: ctx.albums[0].tracks[0].guid } });
+      await ctx.prisma.favoriteTrack.create({ data: { userId: user.id, trackId: track.id } });
+      const favorites = () => p.evaluate<string>(`fetch('/api/favorites/tracks', { cache: 'no-store' }).then((r) => r.text())`);
+      check((await favorites()).includes(track.title), 'the account has a favorite');
+      const settings = () => p.evaluate<Record<string, string>>(`Object.fromEntries(Object.entries(localStorage).filter(([k]) => !${JSON.stringify(SIGN_IN_KEYS)}.includes(k)))`);
+      await p.evaluate(`localStorage.setItem('sk_data_saver', '1')`);
+      const before = await settings();
+      await makeOld(p);
+      const savedOne = `localStorage.getItem('nostr_user') && localStorage.getItem('nostr_nip46_connection') ? 'kept' : 'gone'`;
+      await p.send('Network.enable');
+      await p.send('Network.setBlockedURLs', { urls: ['*/api/nostr/auth/logout'] });
       await p.goto(`${APP}/`);
-      await openMenu(p);
-      const row = await p.waitFor(`/Sign in again/.test(__sk.find('NWC Backup', 'i')?.innerText || '')`, 30000, 'the backup row').then(() => true, () => false);
-      check(row, 'the account menu says the same on its backup row');
-      await screenshots(p, 'menu-backup-sign-in-again');
-      await p.evaluate(`__sk.click('NWC Backup', 'i')`);
-      check(await p.waitFor(`document.body.innerText.includes(${JSON.stringify(AGAIN)})`, 10000, 'the message').then(() => true, () => false), 'and a tap on it says what to do');
+      await sleep(5000);
+      check((await p.evaluate<string>(savedOne)) === 'kept', 'with the server out of reach the old sign-in is left whole for the next load');
+      await p.send('Network.setBlockedURLs', { urls: [] });
+      await signInEnds(p, 'a sign-in from before the proof was recorded');
+      await screenshots(p, 'old-sign-in-ended');
+      const after = await settings();
+      const lost = Object.keys(before).filter((k) => after[k] === undefined);
+      check(lost.length === 0, `no other saved value of this browser is gone (${Object.keys(before).length} kept${lost.length ? `, lost: ${lost.join(', ')}` : ''})`);
+      check((await ctx.prisma.favoriteTrack.count({ where: { userId: user.id } })) === 1, 'the favorite is still in the account');
+      await amberSignIn(p, signer, account, { link: await freshAmberLink(p) });
+      check((await favorites()).includes(track.title), 'and it is there again after the new sign-in');
+      await p.goto(`${APP}/`);
+      await sleep(5000);
+      check((await p.evaluate<string>(`localStorage.getItem('nostr_signer_proved_account') || ''`)) === account, 'the new sign-in stays');
     }
     await p.close();
   };
@@ -1721,7 +1766,8 @@ async function bunkerAccount(browser: Browser) {
   const holder = new StandInSigner(accountSk);
   cleanups.push({ name: 'stop the account signer', fn: () => holder.close() });
   await holder.listenOn([RELAY_WSS]);
-  await startSignIn(q, 'bunker', `bunker://${holder.signerPubkey}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${'b2'.repeat(16)}`);
+  const link = `bunker://${holder.signerPubkey}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${'b2'.repeat(16)}`;
+  await startSignIn(q, 'bunker', link);
   await q.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'the bunker sign-in to finish');
   const RECONNECT = '^Rebuild the NIP-46 signer connection'; // Its title, which the helper reads before its text
   const reconnect = async (text: string) => {
@@ -1733,15 +1779,26 @@ async function bunkerAccount(browser: Browser) {
   };
   check(await reconnect('Signer reconnected'), 'a bunker sign-in reconnects from the settings page');
   await walletPicker(q, 'and it has its wallet backup', RESTORE);
-  await q.evaluate(`(() => { for (const k of ['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey']) { const v = localStorage.getItem(k); if (v) localStorage.setItem(k, v.replaceAll('"proven":true', '"proven":false')); } })()`);
   holder.userSk = generateSecretKey();
   check(await reconnect('now uses another account'), 'a signer that now holds another account gets a clear message');
-  check(
-    !(await q.evaluate<boolean>(`['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey'].some((k) => (localStorage.getItem(k) || '').includes('"proven":true'))`)),
-    'and no saved sign-in counts as proved by it',
-  );
   holder.userSk = accountSk;
   check(await reconnect('Signer reconnected'), 'with the account of the sign-in it connects again');
+
+  const proved = () => q.evaluate<boolean>(`(localStorage.getItem('nostr_nip46_connection') || '').includes('"proven":true') && !!localStorage.getItem('nostr_user')`);
+  await makeOld(q);
+  await q.goto(`${APP}/`);
+  check(await q.waitFor(`(localStorage.getItem('nostr_nip46_connection') || '').includes('"proven":true')`, 40000, 'the proof').then(proved, () => false), 'an old bunker sign-in whose signer answers proves itself at the page load, and stays');
+  await makeOld(q);
+  holder.close();
+  await signInEnds(q, 'an old bunker sign-in whose signer does not answer', 90000);
+  await holder.listenOn([RELAY_WSS]);
+  await q.evaluate(`localStorage.clear()`);
+  await startSignIn(q, 'bunker', link);
+  await q.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'the second bunker sign-in to finish');
+  await q.waitFor(`!!localStorage.getItem('nostr_signer_proved_account')`, 60000, 'the proof of the new sign-in');
+  await makeOld(q);
+  holder.userSk = generateSecretKey();
+  await signInEnds(q, 'an old bunker sign-in whose signer holds another account', 90000);
   await q.close();
 }
 
@@ -1833,7 +1890,7 @@ async function main() {
   // The large list first. It restarts
   // the relays, which empties them, so the list of the other parts is seeded after it.
   if (runs('large')) await largeList(albums[0]);
-  if (runs('pairing')) await pairingSecret();
+  if (runs('pairing')) await pairingSecret(ctx);
   if (ONLY === 'large' || ONLY === 'pairing') return;
   await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
   ok("another app's list seeded under the throwaway key");
@@ -1846,6 +1903,13 @@ async function main() {
   if (runs('nip07')) {
     const p7 = await openPage(browser);
     await runSigner(ctx, 'NIP-07 (nos2x)', p7, 'extension');
+    await walletPicker(p7, 'an extension sign-in has its wallet backup', RESTORE);
+    // A NIP-05 name is read only, also in a browser that has an extension.
+    await p7.evaluate(`localStorage.setItem('nostr_login_type', 'nip05')`);
+    await walletPicker(p7, 'the wallet picker opens for a NIP-05 sign-in', 'wallet');
+    await sleep(5000);
+    check(!(await p7.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(RESTORE)})`)), 'and it offers no wallet backup');
+    await p7.evaluate(`localStorage.setItem('nostr_login_type', 'extension')`);
     const kinds = [...new Set(prompts)];
     // nos2x 2.5.2 hands out the public key without asking; everything else asks once.
     check(

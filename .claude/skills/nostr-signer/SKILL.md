@@ -10,7 +10,8 @@ Signing in with Nostr and getting events signed and published. Wallet/Lightning 
 ## Tests for this subsystem
 
 ```
-npx tsx --test lib/nostr/nwc-backup.test.ts         # NWC backup pure helpers
+npm run test:one -- lib/nostr/nwc-backup.test.ts    # NWC backup pure helpers
+npx tsx --test lib/nostr/signer-sign-in.test.ts     # which saved sign-ins still hold at page load
 npx tsx --test lib/nostr/nip46-pacing.test.ts       # NIP-46 pacing: a request too soon waits, never throws
 E2E_ONLY=nip46 npm run e2e:signers                  # a real `nak bunker` through the login modal, public + private
 npx tsx --test lib/nostr/nip46-pairing.test.ts      # who counts as the signer
@@ -30,7 +31,8 @@ Invariants (do not revert):
 - **Pre-sign ping is boost-scoped** (`BoostButton.tsx` → `pingSigner`, 5s timeout): relay socket alive ≠ signer subscription alive. Do **not** move the ping inside `signEvent` — scoping it to boost keeps the extra round-trip off non-boost callers. Ping failure fails boost fast with a `Reconnect` toast → `reconnectSignerManually()`.
 - **The signer's key has one name, `signerAppPubkey`**, in the live connection and in the saved one. It comes from
   the answer that returned the secret of the pairing link, or from the `bunker://` link; requests are sealed for it
-  and only its answers count. `proven` beside it says that this happened, and the wallet backup needs it. Read
+  and only its answers count. `proven` beside it says that this happened; without it nothing signs, the
+  sign-in ends at the next page load, and there is no wallet backup. Restore a saved one with `restoreSigner` only. Read
   `docs/remote-signer.md`, *Who the signer is*, before you change any of this.
 - **`NostrProvider` has its own `visibilitychange` handler** (`contexts/NostrContext.tsx`), in addition to `useNip46Connection`'s modal-scoped one. The provider-scoped handler keeps boost/favorite working on `/favorites`, NowPlaying, etc. while the modal is unmounted. Do **not** delete as "redundant".
 - **NIP-44 works over NIP-46 and needs no router changes** (added 2026-07-26 for the NWC backup). `NIP46Client.nip44Encrypt/nip44Decrypt` → `sendRequest('nip44_encrypt'|'nip44_decrypt')`, surfaced as `UnifiedSigner.supportsNip44()`/`nip44Encrypt`/`nip44Decrypt` and confirmed against real Amber. Replies resolve by request id

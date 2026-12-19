@@ -18,6 +18,7 @@
 import { nip44, type Event } from 'nostr-tools';
 import { hexToBytes } from './keys';
 import type { NIP46Connection } from './nip46-storage';
+import { SIGN_IN_AGAIN } from './signer-sign-in';
 
 /** A link that nobody answered is closed after this; the dialog makes a new one long before. */
 export const PAIRING_LIMIT_MS = 5 * 60 * 1000;
@@ -97,6 +98,13 @@ export class SignerKeyError extends WrongSignerError {
 export class SignerAccountError extends WrongSignerError {
   constructor() {
     super('Your signer app now uses another account. Choose the account of this sign-in there, or sign out and sign in again.');
+  }
+}
+
+/** A saved sign-in without `proven` (nip46-storage.ts). Nothing signs through it. */
+export class OldSignInError extends WrongSignerError {
+  constructor() {
+    super(SIGN_IN_AGAIN);
   }
 }
 
