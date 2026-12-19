@@ -16,6 +16,7 @@ import {
   EMPTY_BASELINE,
   WHOLE_LIST_PRIVACY_MOVE,
   claimedByBaseline,
+  countNamedFavorites,
   parseBaseline,
   publishGate,
   publishPlan,
@@ -743,6 +744,136 @@ test('an adopted foreign private entry is NOT republished as a public tag', () =
     [],
     'and we do not claim an entry we did not publish'
   );
+});
+
+/** Publish one local track, public mode, over a private half that another app wrote. */
+const trackBesidePrivateHalf = (
+  privateTags: string[][],
+  local: FavoriteEntry,
+  publicTags: string[][] = [['i', showId(MUSIC_A)]]
+) =>
+  publishPlan({
+    mode: 'public',
+    publicRead: parseSingleList([['alt', LIST_ALT], ['medium', 'music'], ...publicTags]),
+    privateRead: parseSingleList([['medium', 'music'], ...privateTags]),
+    local: groupForSingleList([local]),
+    baseline: EMPTY_BASELINE,
+  });
+
+test('a track the private half names stays out of the public tags, in every form we can read', () => {
+  // The test above covers a feed entry. An item that names its own feed is a
+  // node of its own and has to be counted too.
+  const feed = showId(FOREIGN);
+  const item = itemId('t1');
+  const forms: Record<string, string[][]> = {
+    'feed-first, names its own feed': [['i', feed, item]],
+    'feed-first, feed guid in upper case': [['i', showId(FOREIGN.toUpperCase()), item]],
+    'legacy, under its feed entry': [['i', feed], ['i', item]],
+    'legacy, no feed above it': [['i', item]],
+    'item guid with a URL after it': [['i', item, 'https://example.invalid/t1']],
+  };
+  for (const [name, tags] of Object.entries(forms)) {
+    const plan = trackBesidePrivateHalf(tags, track('t1', FOREIGN, 'music'));
+    assert.equal(plan.tags.some((t) => t.includes(item)), false, `${name}: in the public tags`);
+    // A legacy item under its feed entry goes back in the three-element form.
+    const kept = name.startsWith('legacy, under') ? ['i', feed, item] : tags[0];
+    assert.ok(
+      plan.privateTags!.some((t) => JSON.stringify(t) === JSON.stringify(kept)),
+      `${name}: it stays in the private half`
+    );
+    assert.deepEqual(plan.baseline.public.items, [], `${name}: we do not claim it`);
+    assert.equal(plan.inBothHalves, 0, `${name}: it is in one half`);
+    assert.ok(plan.carriedInOtherHalf > 0, `${name}: and the count on screen includes it`);
+  }
+});
+
+test('an album the private half names stays out of the public tags, also with a legacy item under it', () => {
+  const feed = ['i', showId(FOREIGN)];
+  const forms: Record<string, string[][]> = {
+    'the feed entry alone': [feed],
+    'with a legacy item under it': [feed, ['i', itemId('t1')]],
+    'with an item that names it': [feed, ['i', showId(FOREIGN), itemId('t1')]],
+    'in upper case': [['i', showId(FOREIGN.toUpperCase())]],
+  };
+  for (const [name, tags] of Object.entries(forms)) {
+    const plan = trackBesidePrivateHalf(tags, album(FOREIGN, 'music'));
+    assert.deepEqual(feedsOf(plan.tags), [showId(MUSIC_A)], `${name}: in the public tags`);
+    assert.deepEqual(plan.baseline.public.feeds, [], `${name}: we do not claim it`);
+  }
+  // Already in the public half: it stays there, and stays ours to publish.
+  const both = trackBesidePrivateHalf([feed], album(FOREIGN, 'music'), [feed, ['i', itemId('t2')]]);
+  assert.equal(both.tags.filter((t) => t.length === 2 && t[1] === showId(FOREIGN)).length, 1);
+  assert.deepEqual(both.baseline.public.feeds, [FOREIGN]);
+});
+
+test('a private track is held back under whichever feed its row has here', () => {
+  // The inbound reconcile finds a track by its item guid alone, and the database
+  // holds one row per item guid. So the row it adopts can belong to another feed
+  // than the private entry names, and only the item guid ties the two together.
+  const item = itemId('t1');
+  const theirs = ['i', showId(FOREIGN), item];
+  const plan = trackBesidePrivateHalf([theirs], track('t1', MUSIC_B, 'music'));
+  assert.equal(plan.tags.some((t) => t.includes(item)), false);
+  assert.deepEqual(plan.baseline.public.items, [], 'and we do not claim it');
+
+  // The public half has to name the same pair to keep it: the same item guid in
+  // another feed is another track, and says nothing about this one.
+  const mine = ['i', showId(MUSIC_B), item];
+  const has = (tags: string[][], tag: string[]) => tags.some((t) => JSON.stringify(t) === JSON.stringify(tag));
+  const other = trackBesidePrivateHalf([theirs], track('t1', FOREIGN, 'music'), [mine]);
+  assert.equal(has(other.tags, theirs), false, 'the private pair is not published');
+  assert.equal(has(other.tags, mine), true, 'the public pair stays');
+
+  const same = trackBesidePrivateHalf([theirs], track('t1', MUSIC_B, 'music'), [mine]);
+  assert.equal(has(same.tags, mine), true, 'a pair that is public already stays public');
+  assert.equal(same.baseline.public.items.length, 1, 'and stays ours');
+  assert.equal(same.inBothHalves, 0, 'two tracks, not one in both halves');
+});
+
+test('an item with no feed in the public half does not license a track the private half names', () => {
+  const orphan = ['i', itemId('t1')];
+  const pair = ['i', showId(FOREIGN), itemId('t1')];
+  const local = track('t1', FOREIGN, 'music');
+  const plan = publishPlan({
+    mode: 'public',
+    publicRead: parseSingleList([['alt', LIST_ALT], ['medium', 'music'], orphan]),
+    privateRead: parseSingleList([['medium', 'music'], pair]),
+    local: groupForSingleList([local]),
+    baseline: EMPTY_BASELINE,
+  });
+  const items = plan.tags.filter((t) => t[0] === 'i');
+  assert.deepEqual(items, [orphan], 'the orphan is carried as it was read, and no pair joins it');
+  assert.deepEqual(plan.baseline.public.items, []);
+});
+
+test('a mode switch still moves our own items that name their feed, and then settles', () => {
+  // The control: to hold back all that the other half names would pass the tests
+  // above and strand the user's own list. What we claim there is not carried.
+  const local = groupForSingleList([track('t1', MUSIC_A, 'music')]);
+  const step = (mode: 'public' | 'private', last?: ReturnType<typeof publishPlan>) =>
+    publishPlan({
+      mode,
+      publicRead: last ? parseSingleList(last.tags) : EMPTY_PARSED,
+      privateRead: last ? parseSingleList(last.privateTags!) : EMPTY_PARSED,
+      local,
+      baseline: last ? last.baseline : EMPTY_BASELINE,
+    });
+  const before = step('private');
+  assert.deepEqual(feedsOf(before.privateTags!), [itemId('t1')]);
+  const after = step('public', before);
+  assert.deepEqual(feedsOf(after.tags), [itemId('t1')], 'it arrived in the public half');
+  assert.deepEqual(feedsOf(after.privateTags!), [], 'and left the private one');
+  const settled = step('public', after);
+  assert.deepEqual(settled.tags, after.tags, 'the next cycle changes nothing');
+  assert.deepEqual(settled.privateTags, after.privateTags);
+});
+
+test('a track both halves already name keeps its public tag and is reported as in both', () => {
+  const tag = ['i', showId(FOREIGN), itemId('t1')];
+  const plan = trackBesidePrivateHalf([tag], track('t1', FOREIGN, 'music'), [tag]);
+  assert.equal(plan.tags.filter((t) => t.includes(itemId('t1'))).length, 1);
+  assert.equal(plan.inBothHalves, 1);
+  assert.equal(countNamedFavorites(parseSingleList([tag, ['i', showId(MUSIC_A), itemId('t2')]])), 2);
 });
 
 test('claimedByBaseline keeps our items and drops the rest of the group', () => {
