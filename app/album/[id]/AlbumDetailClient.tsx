@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, type SyntheticEvent } from 'react';
 import Link from 'next/link';
 import ArtworkImage from '@/components/ArtworkImage';
 import { useSearchParams } from 'next/navigation';
@@ -10,8 +10,9 @@ import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
 import { buildPageBackgroundStyle } from '@/lib/page-background-style';
 import { pickCanvasBackground } from '@/lib/podcast-images';
 import { artworkImageUrl } from '@/lib/artwork-image-url';
+import { showNextImage } from '@/lib/image-fallback';
 import { generateAlbumHref, generateAlbumSlug, generatePublisherSlug, getPublisherInfo } from '@/lib/url-utils';
-import { useAudio, useAudioTime } from '@/contexts/AudioContext';
+import { useAudio } from '@/contexts/AudioContext';
 import { useScrollDetectionContext } from '@/components/ScrollDetectionProvider';
 import ControlsBar from '@/components/ControlsBar';
 import BackButton from '@/components/BackButton';
@@ -51,6 +52,13 @@ let lastShownBackground: string | null = null;
 const HERO_ART_SIZE = 280;
 const heroArtworkSrc = (coverArt: string) => getAlbumArtworkUrl(coverArt, 'medium', true);
 
+// The image handlers below keep one identity between renders, here and in the component. next/image
+// puts `onError` in the dependencies of its ref callback and runs `img.src = img.src` each time that
+// changes, and Safari then requests the image again (docs/pwa-and-data-saver.md).
+const showThumbnailPlaceholder = (e: SyntheticEvent<HTMLImageElement>) => {
+  showNextImage(e.currentTarget, [getPlaceholderImageUrl('thumbnail')]);
+};
+
 // A <podcast:image> canvas is its own image — nothing else on the page shows it — so it keeps the
 // full-size proxy route it always had.
 function canvasBackgroundUrl(canvas: string): string {
@@ -82,10 +90,8 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
     shuffleAllTracks,
     setFullscreenMode
   } = useAudio();
-  // The clock lives in its own context so a 4Hz tick does not re-render
-  // every useAudio() consumer. Only components that DISPLAY a position
-  // subscribe here. See contexts/AudioContext.tsx.
-  const { currentTime: globalCurrentTime, duration: globalDuration } = useAudioTime();
+  // No useAudioTime() here: this page shows no position, and the clock renders its reader at
+  // every tick. See contexts/AudioContext.tsx.
 
   // Track URL parameter for deep linking
   const searchParams = useSearchParams();
@@ -117,7 +123,24 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
   const [isClient, setIsClient] = useState(false);
   const [backgroundLoaded, setBackgroundLoaded] = useState(false);
   const [albumArtLoaded, setAlbumArtLoaded] = useState(false);
-  const [albumArtError, setAlbumArtError] = useState(false);
+  // The cover that failed to load, not a flag: the placeholder that takes its place loads fine, and a
+  // flag that its onLoad cleared put the dead cover back, again and again.
+  const [failedCoverArt, setFailedCoverArt] = useState<string | null>(null);
+
+  // Stable on purpose: see showThumbnailPlaceholder above.
+  const coverArt = album?.coverArt;
+  const handleHeroLoad = useCallback(() => setAlbumArtLoaded(true), []);
+  const handleHeroError = useCallback(() => {
+    setFailedCoverArt(coverArt ?? null);
+    setAlbumArtLoaded(true);
+  }, [coverArt]);
+  const handleTrackArtError = useCallback((e: SyntheticEvent<HTMLImageElement>) => {
+    console.warn('🖼️ Image failed for track:', e.currentTarget.alt, 'URL:', e.currentTarget.src);
+    showNextImage(e.currentTarget, [
+      getAlbumArtworkUrl(coverArt || '', 'thumbnail', true),
+      getPlaceholderImageUrl('thumbnail'),
+    ]);
+  }, [coverArt]);
   // Mobile: track rows are one line; the per-row actions live behind a kebab.
   const [expandedTrackKey, setExpandedTrackKey] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState(false);
@@ -751,7 +774,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                 ~830px and up with the player (~750px without) keep the full 320px. */}
             <div className="relative group mx-auto lg:mx-0 w-[260px] h-[260px] lg:w-full lg:h-auto lg:aspect-square lg:max-w-[clamp(160px,calc(100dvh-var(--sk-player-reserve)-366px),320px)] lg:flex-shrink-0">
             <ArtworkImage
-              src={albumArtError || !album?.coverArt ? getPlaceholderImageUrl('medium') : heroArtworkSrc(album.coverArt)}
+              src={!album?.coverArt || album.coverArt === failedCoverArt ? getPlaceholderImageUrl('medium') : heroArtworkSrc(album.coverArt)}
               alt={album.title}
               width={HERO_ART_SIZE}
               height={HERO_ART_SIZE}
@@ -760,18 +783,8 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
               }`}
               style={{ objectFit: 'cover' }}
               priority // Always prioritize album art loading
-              onLoad={() => {
-                setAlbumArtLoaded(true);
-                setAlbumArtError(false);
-              }}
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                if (!albumArtError) {
-                  setAlbumArtError(true);
-                  target.src = getPlaceholderImageUrl('medium');
-                }
-                setAlbumArtLoaded(true);
-              }}
+              onLoad={handleHeroLoad}
+              onError={handleHeroError}
               placeholder="empty"
             />
             
@@ -1054,10 +1067,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                       height={64}
                       className="w-full h-full object-cover"
                       loading="lazy"
-                      onError={(e) => {
-                        const target = e.target as HTMLImageElement;
-                        target.src = getPlaceholderImageUrl('thumbnail');
-                      }}
+                      onError={showThumbnailPlaceholder}
                       placeholder="empty"
                     />
                   </div>
@@ -1171,24 +1181,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                           className="w-full h-full object-cover"
                           priority={displayIndex < 5} // Priority for first 5 tracks
                           loading={displayIndex < 5 ? 'eager' : 'lazy'}
-                          onError={(e) => {
-                            const target = e.target as HTMLImageElement;
-                            console.warn('🖼️ Image failed for track:', track.title, 'URL:', target.src);
-                            
-                            // Try album art as fallback if not already using it
-                            const albumArtUrl = getAlbumArtworkUrl(album?.coverArt || '', 'thumbnail', true);
-                            const placeholderUrl = getPlaceholderImageUrl('thumbnail');
-                            
-                            // If current src is not album art and album art exists, try it
-                            if (target.src !== albumArtUrl && album?.coverArt) {
-                              console.log('🔄 Trying album art fallback for:', track.title);
-                              target.src = albumArtUrl;
-                            } else {
-                              // Use placeholder as final fallback
-                              console.log('🖼️ Using placeholder for:', track.title);
-                              target.src = placeholderUrl;
-                            }
-                          }}
+                          onError={handleTrackArtError}
                           placeholder="empty"
                         />
                         {/* Play Button Overlay - On album artwork */}
@@ -1374,11 +1367,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                             width={150}
                             height={150}
                             className="w-full h-full object-cover rounded-md"
-                            onError={(e) => {
-                              // Fallback to placeholder on error
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('thumbnail');
-                            }}
+                            onError={showThumbnailPlaceholder}
                           />
                           <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 rounded-md transition-all duration-200 flex items-center justify-center">
                             <Play className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
