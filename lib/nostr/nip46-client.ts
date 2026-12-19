@@ -8,7 +8,7 @@
 import { Event, getEventHash, EventTemplate, finalizeEvent } from 'nostr-tools';
 import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
-import { PAIRING_LIMIT_MS, accountKey, readSignerEvent, SignerAccountError, SignerKeyError, WrongSignerError, type SignerMessage } from './nip46-pairing';
+import { PAIRING_LIMIT_MS, accountKey, OldSignInError, readSignerEvent, SignerAccountError, SignerKeyError, WrongSignerError, type SignerMessage } from './nip46-pairing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
 import { SignerRelays, SignerRequestError, refusedRequestError, replyOutgrowsRequest } from './nip46-relays';
@@ -2116,4 +2116,21 @@ export class NIP46Client {
   }
 }
 
-
+/**
+ * The client of a saved sign-in, connected and proved to hold `account`. Every restore
+ * comes through here: one that fails leaves no client with open sockets behind, and one
+ * without `proven` is refused, unless its `bunker://` signer answers now.
+ */
+export async function restoreSigner(saved: NIP46Connection, account: string | null | undefined): Promise<NIP46Client> {
+  if (!saved.proven && !saved.signerUrl.startsWith('bunker://')) throw new OldSignInError();
+  const client = new NIP46Client();
+  try {
+    await client.restore(saved, account);
+    await client.authenticate();
+    if (!client.getConnection()?.proven) throw new OldSignInError();
+    return client;
+  } catch (error) {
+    await client.disconnect().catch(() => {});
+    throw error;
+  }
+}

@@ -9,6 +9,7 @@
 import { generateKeyPair } from './keys';
 import { getBrowserSecretStore } from '../secure-store';
 import { AppKeyStore, readLegacyKeys, type AppKeyPair } from './nip46-app-keys';
+import { CONNECTION_KEY as STORAGE_KEY, CONNECTIONS_BY_PUBKEY_KEY as STORAGE_KEY_BY_PUBKEY } from './signer-sign-in';
 
 /**
  * NIP-46 Connection interface
@@ -26,13 +27,12 @@ export interface NIP46Connection {
   /**
    * The signer returned the secret of the pairing link, or is the key that a bunker://
    * link names, and then said which account it holds. Absent on a connection saved before
-   * 2026-12-19. The wallet backup needs it (mayHoldWalletBackup in nip46-pairing.ts).
+   * 2026-12-19: that sign-in ends at the next page load (signer-sign-in.ts), and restoreSigner
+   * in nip46-client.ts refuses it. The wallet backup needs it too (mayHoldWalletBackup).
    */
   proven?: boolean;
 }
 
-const STORAGE_KEY = 'nostr_nip46_connection';
-const STORAGE_KEY_BY_PUBKEY = 'nostr_nip46_connections_by_pubkey'; // Store multiple connections per user
 const TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export interface StoredConnection {

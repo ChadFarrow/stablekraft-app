@@ -2,7 +2,7 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { APP_NAME } from '@/lib/constants';
-import { NIP46Client } from '@/lib/nostr/nip46-client';
+import { NIP46Client, restoreSigner } from '@/lib/nostr/nip46-client';
 
 export interface Nip46ConnectionState {
   // Core state
@@ -133,9 +133,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
         // establish a real relay WebSocket. The old code injected the stored
         // connection object directly, which left the client with no relay
         // link — signing requests would silently fail.
-        const client = new NIP46Client();
-        await client.restore(storedConnection, currentUserPubkey);
-        await client.authenticate();
+        const client = await restoreSigner(storedConnection, currentUserPubkey);
 
         setNip46Client(client);
         nip46ClientRef.current = client;
