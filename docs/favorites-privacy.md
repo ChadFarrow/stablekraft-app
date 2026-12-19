@@ -6,13 +6,17 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 
 Note: "Same exit as a silent relay" names `docs/server-relay-sockets.md`. `strandedInPublicHalf` is gone: `carriedInOtherHalf` of `publishPlan` (`lib/nostr/favorites-privacy.ts`) replaced it.
 
-- **What the private half names stays out of the public tags** (`withoutCarried`, through `namedFavoritesIn`), for an
-  item that names its own feed (feed-first or item-first), an item under a feed entry, and any tag with an item guid at
-  position 1. `namesFavorites` asks the same of a half for "is it empty?", and the mode decisions use it. A tag whose
-  position 2 or feed guid we cannot read is carried and not counted. Until 2026-12-19 an item that names its own feed was
-  not counted, so a track that this account had adopted from an encrypted list could go out as a public `i` tag on a
-  list with no `visibility` tag. A new wire form of an item must be added there too. Pins: "an adopted private TRACK is
-  not republished" and "an encrypted half is not empty" in `favorites-privacy.test.ts`.
+- **What the carried private half names stays out of the public tags** (`withoutCarried`, through `namedFavoritesIn` in
+  `lib/nostr/favorites-privacy.ts`). It needs the decrypted half. It counts every form of an item that the parser reads:
+  one that names its own feed (feed-first or item-first), one under a feed entry, and an orphan. `namesFavorites` asks
+  the same of a half for "is it empty?", and the mode decisions use it. **Two keys on purpose:** the private half holds a
+  track back by its item guid alone, because a row that the inbound reconcile adopted can belong to another feed than the
+  entry names (it matched on the item guid only, and still does for a legacy item). The public half keeps a track only
+  when it names the same feed AND item. Feed guids compare without letter case. A feed entry counts with or without
+  legacy items under it (`feedEntriesIn`), although the count on screen leaves the second kind out. A tag whose position
+  2 or feed guid we cannot read is carried and not counted. A new item form needs a line there and in the test "a track
+  the private half names stays out of the public tags". A favorite that both halves already name keeps its public tag:
+  the settings panel reports it, and a choice of Private moves the whole list.
 - **Favorites have a public/private/off choice, and the private half is a SECOND list in `content`.**
   Public entries are `i` tags; private ones are a NIP-44 encrypt-to-self of a tag array. Three rules
   only work together, and each shipped as a production bug in the sibling app: the digest compares

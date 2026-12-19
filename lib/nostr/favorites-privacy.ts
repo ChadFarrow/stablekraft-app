@@ -411,6 +411,19 @@ function mergeMovedNodes(here: ListNode[], moving: ListNode[]): ListNode[] {
   return out;
 }
 
+interface NamedFavorites {
+  /** Feed guids in lower case. */
+  feeds: Set<string>;
+  /** `itemKey` per item: its feed and its own guid, or no feed for an orphan. */
+  items: Set<string>;
+  /** The item guids alone, whatever feed they name. */
+  itemGuids: Set<string>;
+}
+
+/** An item guid is unique only inside its feed, so the key is both. A feed guid
+ *  is a UUID and compares without letter case; an item guid compares exactly. */
+const itemKey = (itemGuid: string, feedGuid = ''): string => `${feedGuid.toLowerCase()}|${itemGuid}`;
+
 /**
  * The favorites a half actually names, as opposed to the identifiers in it.
  *
@@ -424,33 +437,51 @@ function mergeMovedNodes(here: ListNode[], moving: ListNode[]): ListNode[] {
  * other, and counting that as "in both halves" would report a defect that is
  * not there.
  *
- * EVERY FORM OF AN ITEM COUNTS: the pair, feed-first or item-first (an `item`
- * node), an item under a group, and a `loose` tag that names one (a legacy
- * orphan, or a URL hint with no feed). `withoutCarried` decides from this what
- * must not reach the public tags, so a form that is missed here is an encrypted
- * favorite published in the clear. Until 2026-12-19 only groups and orphans
- * counted, and every item that named its own feed was missed.
+ * EVERY FORM OF AN ITEM COUNTS, because `withoutCarried` decides from this what
+ * stays out of the public tags: an item that names its own feed, feed-first or
+ * item-first (an `item` node), an item under a group, and an orphan. A new form
+ * the parser learns has to be counted here too.
  */
-function namedFavoritesIn(nodes: ListNode[]): { feeds: Set<string>; items: Set<string> } {
-  const feeds = new Set<string>();
-  const items = new Set<string>();
+function namedFavoritesIn(nodes: ListNode[]): NamedFavorites {
+  const named: NamedFavorites = { feeds: new Set(), items: new Set(), itemGuids: new Set() };
+  const addItem = (itemGuid: string, feedGuid?: string) => {
+    named.items.add(itemKey(itemGuid, feedGuid));
+    named.itemGuids.add(itemGuid);
+  };
   for (const node of nodes) {
     if (node.t === 'item') {
-      items.add(node.item.itemGuid);
+      addItem(node.item.itemGuid, node.item.feedGuid);
     } else if (node.t === 'group') {
-      if (node.group.itemGuids.length === 0) feeds.add(node.group.feedGuid);
-      for (const guid of node.group.itemGuids) items.add(guid);
+      const { feedGuid, itemGuids } = node.group;
+      if (itemGuids.length === 0) named.feeds.add(feedGuid.toLowerCase());
+      for (const guid of itemGuids) addItem(guid, feedGuid);
     } else {
+      // An item with no feed: a legacy orphan, whatever follows its guid.
       const guid = node.loose.tag[0] === 'i' ? parseItemGuid(node.loose.tag[1] ?? '') : null;
-      if (guid) items.add(guid);
+      if (guid) addItem(guid);
     }
   }
-  return { feeds, items };
+  return named;
 }
 
 /**
- * How many favorites a half names — for a sentence on screen, never for a
- * decision. Counted the same way everywhere so two numbers shown side by side
+ * Every feed entry on a half, also one with legacy items under it.
+ *
+ * The count above leaves that one out, because it can be only a placement. The
+ * guard may not: the entry goes back out as a feed entry either way, and an
+ * album withheld for nothing can be published later, while a disclosure stays.
+ */
+function feedEntriesIn(nodes: ListNode[]): Set<string> {
+  const feeds = new Set<string>();
+  for (const node of nodes) {
+    if (node.t === 'group' && node.group.favorited) feeds.add(node.group.feedGuid.toLowerCase());
+  }
+  return feeds;
+}
+
+/**
+ * How many favorites a half names — for a sentence on screen. A decision asks
+ * `namesFavorites`. Counted the same way everywhere so two numbers shown side by side
  * are comparable: itemless groups plus items, placements excluded.
  */
 export function countNamedFavorites(list: ParsedSingleList): number {
@@ -507,16 +538,24 @@ function withoutCarried(
   carried: ParsedSingleList,
   activeRead: ParsedSingleList
 ): SingleListGroup[] {
-  const theirs = namedFavoritesIn(carried.nodes);
-  if (theirs.feeds.size === 0 && theirs.items.size === 0) return local;
+  if (carried.nodes.length === 0) return local;
+  const theirGuids = namedFavoritesIn(carried.nodes).itemGuids;
   const ours = namedFavoritesIn(activeRead.nodes);
+  const theirFeeds = feedEntriesIn(carried.nodes);
+  const ourFeeds = feedEntriesIn(activeRead.nodes);
 
   const out: SingleListGroup[] = [];
   for (const group of local) {
-    const dropFeed =
-      group.favorited && theirs.feeds.has(group.feedGuid) && !ours.feeds.has(group.feedGuid);
+    const feed = group.feedGuid.toLowerCase();
+    const dropFeed = group.favorited && theirFeeds.has(feed) && !ourFeeds.has(feed);
+    // TWO KEYS ON PURPOSE, and each fails closed. The other half holds a track
+    // back by its item guid ALONE: the inbound reconcile matched every track on
+    // that until it read the pair, and still does for a legacy item, so the row
+    // it adopted can sit under another feed here than the entry names. This
+    // half keeps one only by the PAIR, because the same item guid in another
+    // feed is another track.
     const itemGuids = group.itemGuids.filter(
-      (guid) => !theirs.items.has(guid) || ours.items.has(guid)
+      (guid) => !theirGuids.has(guid) || ours.items.has(itemKey(guid, group.feedGuid))
     );
     if (dropFeed && itemGuids.length === 0) continue;
     if (!dropFeed && itemGuids.length === group.itemGuids.length) {
