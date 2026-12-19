@@ -35,6 +35,8 @@ export class StandInSigner {
   private readonly signerSk = generateSecretKey();
   /** Amber answers from a key of its own per connection, not the user's. */
   readonly signerPubkey = getPublicKey(this.signerSk);
+  /** Answer with this key instead of the one that the link names. */
+  answerSk?: Uint8Array;
   private sockets = new Map<string, WebSocket>();
   private seenRequests = new Set<string>();
 
@@ -87,6 +89,7 @@ export class StandInSigner {
     this.heard.push(req.method);
     if (this.mood === 'silent') return;
     const answer = (result: string) => this.send(event.pubkey, { id: req.id, result });
+    if (req.method === 'connect') return answer('ack');
     if (req.method === 'ping') return answer('pong');
     if (req.method === 'get_public_key') return answer(getPublicKey(this.userSk));
     if (req.method === 'sign_event') {
@@ -103,10 +106,11 @@ export class StandInSigner {
 
   /** One event, sent to every relay of the connection — so the app hears it once per relay. */
   private send(client: string, body: Record<string, string>) {
-    const key = nip44.getConversationKey(this.signerSk, client);
+    const sk = this.answerSk ?? this.signerSk;
+    const key = nip44.getConversationKey(sk, client);
     const event = finalizeEvent(
       { kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', client]], content: nip44.encrypt(JSON.stringify(body), key) },
-      this.signerSk,
+      sk,
     );
     for (const ws of this.sockets.values()) if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(['EVENT', event]));
   }

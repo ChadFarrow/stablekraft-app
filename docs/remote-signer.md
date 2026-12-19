@@ -18,11 +18,17 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   since 3.0.0 (November 2024), and answered in NIP-04 until about 3.4.1: this app does not read that, it shows the hint. For a
   `bunker://` connect request Amber, nak and Aegis say `ack` and Clave returns the secret that was sent: both are
   fine there. Amber and Primal sign with a key that is not the account's, so ask `get_public_key` after the pairing.
+- **A `bunker://` signer answers with the key of its link.** NIP-46 says so, the request is sealed for that key, and
+  Amber, Clave, nak and Aegis sign with it (for Aegis: `server_nip46_signer.dart` at fb6c099 takes the private key of
+  the `p` tag of the request for both). 3d8d42ca (2026-01) made room for an Aegis of that time that used two keys; the
+  Aegis of today does not need it. A signer that answers the connect request with another key gets its own message at
+  once (`SignerKeyError`).
 - **Answers go to their request by id, and by id only** (`settleRequest`), never by the shape of the result. A signer
   that changes the id times out.
 - **`proven` goes with the saved connection**, and only an answered pairing or a `bunker://` handshake sets it. A
   connection from before it was recorded (2026-12-19) has none. It still signs; `backupAccess` in
   `lib/nostr/nwc-backup.ts` asks for a new sign-in before the wallet backup is read or written, and the screens say so.
+  It also compares the account of the signer with the account of the backup.
 
 ## Its relays
 

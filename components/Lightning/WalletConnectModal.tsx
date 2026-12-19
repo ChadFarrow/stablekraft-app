@@ -98,7 +98,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
     }
     let cancelled = false;
     (async () => {
-      const access = await backupAccess();
+      const access = await backupAccess(pubkey);
       if (!cancelled) setBackupUse(access);
     })();
     return () => { cancelled = true; };

@@ -1,7 +1,7 @@
 /**
  * Which events from a relay count as the signer, and for how long a pairing is open.
  *
- * A `nostrconnect://` link carries a secret that this app made for that link alone.
+ * A `nostrconnect://` link carries a secret made for that link alone, by this app unless the user pasted the link.
  * NIP-46: the signer returns it as the `result` of its connect answer, the client MUST
  * validate it, and the author of that answer is the signer from then on. So there are
  * two states and one rule for each:
@@ -36,7 +36,9 @@ export type SignerEvent =
   /** For this app while a pairing is open, but without the secret. Changes nothing. */
   | { is: 'unproven' }
   /** An answer of the known signer. Its `id` says to which request. */
-  | { is: 'answer'; message: SignerMessage };
+  | { is: 'answer'; message: SignerMessage }
+  /** The same, from a key that is not the signer's. Never an answer; it can only explain a failure. */
+  | { is: 'other-key'; message: SignerMessage };
 
 export interface SignerLink {
   app: { publicKey: string; privateKey: string };
@@ -61,14 +63,13 @@ function unseal(event: Event, app: SignerLink['app']): SignerMessage | null {
 
 export function readSignerEvent(event: Event, link: SignerLink, now: number = Date.now()): SignerEvent {
   if (event.kind !== 24133 || !event.tags.some((t) => t[0] === 'p' && t[1] === link.app.publicKey)) return IGNORED;
-  if (link.signer && event.pubkey !== link.signer) return IGNORED;
   const open = !link.signer && !!link.secret && now < (link.pairingEndsAt ?? 0);
   const message = unseal(event, link.app);
   // A signer from before NIP-44 (Amber until about 3.4.1): say so instead of waiting in silence.
   if (!message && open && event.content.includes('?iv=')) return { is: 'unproven' };
   // A request, not an answer: this app serves none.
   if (!message || (message.result === undefined && message.error === undefined)) return IGNORED;
-  if (link.signer) return { is: 'answer', message };
+  if (link.signer) return { is: event.pubkey === link.signer ? 'answer' : 'other-key', message };
 
   if (!open) return IGNORED;
   if (message.result === link.secret) return { is: 'paired', signer: event.pubkey };
@@ -82,14 +83,25 @@ export function accountKey(result: unknown): string {
   throw new Error('The signer did not return a public key. Please try connecting again.');
 }
 
+/** The signer of a `bunker://` link answered, but not with the key that its link names. */
+export class SignerKeyError extends Error {
+  constructor() {
+    super('Your signer app answered with another key than the one in its bunker:// link. Update the signer app, or make a new link there.');
+  }
+}
+
 /**
  * May the wallet backup be read or written through this signer?
  *
  * The backup is sealed to the signed-in account, so a remote signer must have proved
- * which account that is. A connection that was saved before this was recorded has no
+ * that it holds this account. A connection that was saved before this was recorded has no
  * `proven`, and gets it with the next sign-in.
  */
-export function mayHoldWalletBackup(signerType: string | null, connection: Pick<NIP46Connection, 'proven'> | null): boolean {
+export function mayHoldWalletBackup(
+  signerType: string | null,
+  connection: Pick<NIP46Connection, 'proven' | 'pubkey'> | null,
+  account: string,
+): boolean {
   const remote = signerType === 'nip46' || signerType === 'nsecbunker';
-  return !remote || connection?.proven === true;
+  return !remote || (connection?.proven === true && connection.pubkey === account);
 }

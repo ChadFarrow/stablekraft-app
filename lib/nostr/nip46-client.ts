@@ -8,7 +8,7 @@
 import { Event, getEventHash, EventTemplate, finalizeEvent } from 'nostr-tools';
 import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
-import { PAIRING_LIMIT_MS, accountKey, readSignerEvent, type SignerMessage } from './nip46-pairing';
+import { PAIRING_LIMIT_MS, accountKey, readSignerEvent, SignerKeyError, type SignerMessage } from './nip46-pairing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
 import { SignerRelays, SignerRequestError, refusedRequestError, replyOutgrowsRequest } from './nip46-relays';
@@ -410,6 +410,7 @@ export class NIP46Client {
           console.warn('⚠️ NIP-46: Failed to get pubkey after connect:', pubkeyError);
         }
       } catch (connectError) {
+        if (connectError instanceof SignerKeyError) throw connectError;
         console.warn('⚠️ NIP-46: Connect request failed or timed out:', connectError);
 
         const eventsAfterConnect = this.eventCounter;
@@ -428,6 +429,7 @@ export class NIP46Client {
         // Don't throw - the signer might still respond to get_public_key
       }
     } catch (error) {
+      if (error instanceof SignerKeyError) throw error; // Its text is for the user
       console.error('❌ NIP-46: Failed to parse bunker:// URI:', error);
       throw new Error(`Failed to parse bunker:// URI: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -647,8 +649,12 @@ export class NIP46Client {
       this.onPairingNoticeCallback?.('unproven');
     } else if (read.is === 'paired') {
       void this.finishPairing(read.signer);
-    } else {
+    } else if (read.is === 'answer') {
       this.settleRequest(read.message);
+    } else if (read.message.id && this.pendingRequests.get(read.message.id)?.method === 'connect') {
+      // The request is sealed for the key of the bunker:// link, so whoever knows its id holds that
+      // key and answers with another one. Say so now; the sign-in would only run into its time limit.
+      this.settleRequest({ id: read.message.id, error: new SignerKeyError() });
     }
   }
 
@@ -688,6 +694,7 @@ export class NIP46Client {
       );
     }
 
+    if (error instanceof SignerKeyError) return pending.reject(error);
     if (error) {
       const { message, code } = typeof error === 'object' ? (error as { message?: string; code?: number }) : { message: String(error), code: undefined };
       // Amber says this when the connection is approved already: a success.
@@ -867,7 +874,7 @@ export class NIP46Client {
     }
 
     // Create NIP-46 request event (kind 24133)
-    const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const id = `${Date.now()}-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
     const request: NIP46Request = {
       id,
       method,

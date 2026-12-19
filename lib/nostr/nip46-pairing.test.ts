@@ -74,8 +74,8 @@ test('a known signer is the only one that answers, for a pairing, a bunker:// li
   assert.deepEqual(read(sealed(signerSk, { id: '7', result: 'ack' }), paired), { is: 'answer', message: { id: '7', result: 'ack' } });
   assert.deepEqual(read(sealed(signerSk, { id: '7', error: 'no' }), { app, signer }), { is: 'answer', message: { id: '7', error: 'no' } });
   for (const result of ['ack', SECRET, signer]) {
-    assert.equal(read(sealed(otherSk, { id: '7', result }), paired).is, 'ignored');
-    assert.equal(read(sealed(otherSk, { id: '7', result }), { ...open, signer }).is, 'ignored');
+    const message = { id: '7', result };
+    for (const link of [paired, { ...open, signer }]) assert.deepEqual(read(sealed(otherSk, message), link), { is: 'other-key', message });
   }
 });
 
@@ -86,13 +86,14 @@ test('an account is 64 hex characters', () => {
 
 test('the wallet backup needs a proven pairing, and an extension has none to prove', () => {
   for (const remote of ['nip46', 'nsecbunker']) {
-    assert.equal(mayHoldWalletBackup(remote, { proven: true }), true);
-    assert.equal(mayHoldWalletBackup(remote, { proven: false }), false);
-    assert.equal(mayHoldWalletBackup(remote, {}), false, 'saved before it was recorded');
-    assert.equal(mayHoldWalletBackup(remote, null), false);
+    assert.equal(mayHoldWalletBackup(remote, { proven: true, pubkey: signer }, signer), true);
+    assert.equal(mayHoldWalletBackup(remote, { proven: true, pubkey: app.publicKey }, signer), false, 'another account');
+    assert.equal(mayHoldWalletBackup(remote, { proven: false, pubkey: signer }, signer), false);
+    assert.equal(mayHoldWalletBackup(remote, { pubkey: signer }, signer), false, 'saved before it was recorded');
+    assert.equal(mayHoldWalletBackup(remote, null, signer), false);
   }
-  assert.equal(mayHoldWalletBackup('nip07', null), true);
-  assert.equal(mayHoldWalletBackup(null, null), true);
+  assert.equal(mayHoldWalletBackup('nip07', null, signer), true);
+  assert.equal(mayHoldWalletBackup(null, null, signer), true);
 });
 
 test('the client reads relay events through readSignerEvent alone', () => {
@@ -121,6 +122,6 @@ test('a link without a secret opens no pairing', async () => {
 test('every read and write of the wallet backup asks for access first', () => {
   const source = readFileSync(new URL('./nwc-backup.ts', import.meta.url), 'utf8');
   for (const fn of ['fetchNwcBackup', 'publishNwcBackup']) {
-    assert.match(source, new RegExp(`export async function ${fn}\\([^{]*\\{\\n  await requireBackupAccess\\(\\);`));
+    assert.match(source, new RegExp(`export async function ${fn}\\([^{]*\\{\\n  await requireBackupAccess\\(pubkey\\);`));
   }
 });

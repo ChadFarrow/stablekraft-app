@@ -1197,7 +1197,8 @@ async function switchToPrivate(ctx: Ctx, p: Page, keptTracks: Album['tracks'][nu
   check(!/podcast:item:guid|podcast:guid/.test(JSON.stringify(v.event.tags)), 'Private: no guid at all is left readable in the tags');
 }
 
-async function signIn(p: Page, how: 'extension' | 'bunker', ctx: Ctx, bunkerUri?: string) {
+/** Opens the dialog and asks for the sign-in; does not wait for it. */
+async function startSignIn(p: Page, how: 'extension' | 'bunker', bunkerUri?: string) {
   await p.goto(`${APP}/`);
   await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
   await sleep(1500);
@@ -1221,6 +1222,10 @@ async function signIn(p: Page, how: 'extension' | 'bunker', ctx: Ctx, bunkerUri?
     const clicked = await p.evaluate<boolean>(`__sk.click('^Connect', 'i')`);
     if (!clicked) fatal(`no Connect button beside the bunker field (buttons: ${JSON.stringify(await p.evaluate('__sk.labels()'))})`);
   }
+}
+
+async function signIn(p: Page, how: 'extension' | 'bunker', ctx: Ctx, bunkerUri?: string) {
+  await startSignIn(p, how, bunkerUri);
   const me = await until(
     () =>
       p.evaluate<string | null>(
@@ -1679,6 +1684,21 @@ async function pairingSecret() {
     }
     await p.close();
   }
+
+  // A bunker:// link names the key of its signer, and only that key answers.
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const p = await openPage(browser, browserContextId);
+  const bunker = new StandInSigner(generateSecretKey());
+  cleanups.push({ name: 'stop the bunker signer', fn: () => bunker.close() });
+  bunker.answerSk = generateSecretKey();
+  await bunker.listenOn([RELAY_WSS]);
+  await startSignIn(p, 'bunker', `bunker://${bunker.signerPubkey}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${'a1'.repeat(16)}`);
+  const said = await p.waitFor(`document.body.innerText.includes('answered with another key')`, 20000, 'the message').then(() => true, () => false);
+  check(said, 'a bunker signer that answers with another key than its link gets a clear message at once');
+  check(bunker.heard.join() === 'connect', `and no request after the first (${bunker.heard.join()})`);
+  check(!(await p.evaluate(`localStorage.getItem('nostr_user') || localStorage.getItem('nostr_nip46_connection')`)), 'and no sign-in is saved');
+  await screenshots(p, 'bunker-other-key');
+  await p.close();
   await browser.close();
 }
 

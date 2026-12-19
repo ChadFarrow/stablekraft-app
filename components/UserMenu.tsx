@@ -125,7 +125,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
 
       // An extension connection has no connection string, so there is nothing
       // this row could back up.
-      const access = (await getConnectedNwcUri()) ? await backupAccess() : 'unsupported';
+      const access = (await getConnectedNwcUri()) ? await backupAccess(pubkey) : 'unsupported';
       if (access !== 'ok') {
         setBackupStatus(access === 'sign-in-again' ? access : 'hidden');
         return;

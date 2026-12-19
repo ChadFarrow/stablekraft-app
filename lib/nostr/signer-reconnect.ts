@@ -94,7 +94,6 @@ async function restoreNIP46Connection(
     }
 
     console.log('✅ Found saved NIP-46/nsecBunker connection, restoring...', {
-      signerUrl: savedConnection.signerUrl,
       hasToken: !!savedConnection.token,
       hasPubkey: !!savedConnection.pubkey,
     });

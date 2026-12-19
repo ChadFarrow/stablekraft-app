@@ -103,7 +103,7 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
     
     console.log('💾 NIP-46: Saved connection to localStorage:', {
       userPubkey: connection.pubkey ? connection.pubkey.slice(0, 16) + '...' : 'N/A',
-      relayUrl: connection.signerUrl,
+      relays: connection.relays,
       note: 'Connection tied to user\'s Nostr account (pubkey), not connection token',
     });
   } catch (error) {
