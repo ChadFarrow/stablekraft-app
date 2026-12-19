@@ -1,6 +1,6 @@
 # The remote signer (NIP-46): who it is, its relays, and what a relay refuses
 
-Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
+Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/signer-sign-in.ts` (`savedSignIn`), `settleOldSignIn` in `contexts/NostrContext.tsx`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
 
 ## Who the signer is
 
@@ -26,9 +26,19 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
 - **Answers go to their request by id, and by id only** (`settleRequest`), never by the shape of the result. A signer
   that changes the id times out.
 - **`proven` goes with the saved connection**, and only an answered pairing or a `bunker://` handshake sets it. A
-  connection from before it was recorded (2026-12-19) has none. It still signs; `backupAccess` in
-  `lib/nostr/nwc-backup.ts` asks for a new sign-in before the wallet backup is read or written, and the screens say so.
-  It also compares the account of the signer with the account of the backup.
+  connection from before it was recorded (2026-12-19) has none, and nothing signs through it.
+- **A remote-signer sign-in without `proven` ends at the next page load** (Chad, 2026-12-19), here and in the session
+  cookie, with one line: "Please sign in again with your signer app." `savedSignIn` decides. A `bunker://` sign-in is
+  asked first, for `PROVE_LIMIT_MS`, and stays when its signer answers for the same account. Extension, NIP-55 and
+  NIP-05 sign-ins are not touched, and nothing but the sign-in is removed from the browser. The proof of a SIGN-IN is
+  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days. Out of reach of this app's
+  server, the sign-in is left for the next load, because its cookie could not be ended.
+- **Every restore goes through `restoreSigner`** (`nip46-client.ts`). It refuses a connection without `proven` and
+  closes the client when the restore fails; before, each of five callers had its own copy and left the sockets open.
+- **The wallet backup is for a sign-in in which a signer signed for the account** (`backupAccess`, `SIGNED_LOGINS`: a
+  list of the login types that may, so a new type has none until it is added). It also compares the account of the
+  signer with the account of the backup, and `signAndPublish` checks the author of the signed event before it opens a
+  relay.
 - **Only the signer names the account** (`signedInAs`). `restore(saved, account)` tells the client which account is
   signed in, and a signer that names another one ends the restore with `SignerAccountError`. A caller never writes the
   session's account into the connection; after a login it is the author of the event that the signer signed.
@@ -70,7 +80,7 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   format, so it starts in PC20-Nostr.
 
 Tests: `lib/nostr/nip46-pairing.test.ts` and `E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay
-and two, a reload, and the wallet backup); `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
+and two, a reload, the wallet backup, and the end of an old sign-in); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
 `E2E_ONLY=large npm run e2e:signers` — a stand-in for Amber that pairs from the link, two local relays, one with
 strfry's limit, and a list of 464 entries. It also drives each notice on /favorites and its button
 (`E2E_SCREENS=<folder>` saves screenshots).

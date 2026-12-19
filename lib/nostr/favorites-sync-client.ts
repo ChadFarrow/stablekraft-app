@@ -34,6 +34,7 @@ import {
   statedVisibility,
   tagsFromNodes,
   suppressOwnRemovals,
+  nextListTime,
   templateFromTags,
   PRIVATE_PLAINTEXT_MAX,
   type SingleList,
@@ -837,7 +838,7 @@ async function publishSingleList(
     const built = await buildContent(pubkey, plan.privateTags, privateHalf, timer);
     if ('failure' in built) return built.failure;
 
-    const template = templateFromTags(plan.tags, Math.floor(Date.now() / 1000), built.content);
+    const template = templateFromTags(plan.tags, nextListTime(read.updatedAt), built.content);
     let signed: Awaited<ReturnType<typeof signSharedEvent>>;
     try {
       signed = timer
@@ -1147,7 +1148,7 @@ export async function withdrawFromSharedFavorites(opts: {
   }
 
   try {
-    const template = templateFromTags(plan.tags, Math.floor(Date.now() / 1000), built.content);
+    const template = templateFromTags(plan.tags, nextListTime(read.updatedAt), built.content);
     const signed = await signSharedEvent(template, opts.pubkey);
     const refused = await publishToRelays(signed, relayUrls);
     if (refused) {

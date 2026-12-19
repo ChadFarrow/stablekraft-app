@@ -1030,6 +1030,17 @@ export function singleListTemplate(items: FavoriteEntry[], createdAt: number) {
 }
 
 /**
+ * The time of a list that replaces the one read at `readAt` (0: there was none).
+ *
+ * Always later than that one, also within the same second or after a device with a fast
+ * clock: of two replaceable events with one `created_at` a relay keeps the lower id, and
+ * of two times the later, so a list that is not newer can lose without an error.
+ */
+export function nextListTime(readAt: number, nowMs: number = Date.now()): number {
+  return Math.max(Math.floor(nowMs / 1000), readAt + 1);
+}
+
+/**
  * The unsigned event template for a republish.
  *
  * `content` is REQUIRED and has no default. It used to be hardcoded to `''`,

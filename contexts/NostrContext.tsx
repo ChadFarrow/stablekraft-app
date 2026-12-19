@@ -5,6 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip65';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
+import { PROVED_ACCOUNT_KEY, PROVE_LIMIT_MS, SIGN_IN_AGAIN, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
 export interface NostrUser {
@@ -162,8 +163,69 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, user?.nostrPubkey, user?.loginType, (user?.relays || []).join(',')]);
 
+  // Logout
+  const logout = useCallback(() => {
+    localStorage.removeItem(NOSTR_USER_KEY);
+    localStorage.removeItem('nostr_login_type'); // Remove login type
+    localStorage.removeItem(PROVED_ACCOUNT_KEY);
+    clearStoredUserRelays(); // Clear NIP-65 relay list
+    setUser(null);
+
+    // Clean up NIP-46 signer and connection state so the next login starts fresh
+    import('@/lib/nostr/signer').then(({ resetUnifiedSigner }) => {
+      resetUnifiedSigner().catch(err => {
+        console.warn('Failed to reset signer on logout:', err);
+      });
+    }).catch(err => {
+      console.warn('Failed to import signer module on logout:', err);
+    });
+
+    // Clear saved NIP-46 connection data from localStorage
+    import('@/lib/nostr/nip46-storage').then(({ clearNIP46Connection }) => {
+      clearNIP46Connection();
+    }).catch(err => {
+      console.warn('Failed to clear NIP-46 connection on logout:', err);
+    });
+
+    // Call logout API
+    fetch('/api/nostr/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(err => {
+      console.error('Logout API error:', err);
+    });
+  }, []);
+
+  // A remote-signer sign-in from before its proof was recorded ends here, and the user signs
+  // in again (lib/nostr/signer-sign-in.ts). True: it stays, because its bunker:// signer
+  // proved it just now, or because this app's server is out of reach: then its session
+  // cannot be ended either, nothing can be signed, and the next load asks again.
+  const settleOldSignIn = useCallback(async (account: string, loginType: string | undefined, ask: boolean): Promise<boolean> => {
+    if (!navigator.onLine) return true;
+    if (ask) {
+      const { proveSavedSignIn } = await import('@/lib/nostr/signer-reconnect');
+      const proved = await Promise.race([
+        proveSavedSignIn(account).catch(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PROVE_LIMIT_MS)),
+      ]);
+      if (proved) return savedSignIn(account, loginType) === 'holds';
+    }
+    const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
+    try {
+      await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch {
+      return true;
+    }
+    logout();
+    clearNIP46ConnectionForUser(account);
+    toast.info(SIGN_IN_AGAIN, { duration: 15_000 });
+    return false;
+  }, [logout]);
+
   // Load user from localStorage on mount
+  const settling = useRef(false);
   useEffect(() => {
+    if (settling.current) return; // React runs this twice in development
     try {
       const storedUser = localStorage.getItem(NOSTR_USER_KEY);
 
@@ -186,26 +248,40 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           if (loginType) {
             userData.loginType = loginType;
           }
-          setUser(userData);
-          
-          if (process.env.NODE_ENV === 'development') {
-            console.log('✅ NostrContext: User loaded from localStorage', {
-              userId: userData.id,
-              npub: userData.nostrNpub?.slice(0, 16) + '...',
-              loginType: userData.loginType || 'extension',
-            });
-          }
+          const signIn = () => {
+            setUser(userData);
 
-          // Fetch user's NIP-65 relay list in the background
-          if (userData.nostrPubkey) {
-            fetchAndStoreUserRelays(userData.nostrPubkey).then((relays) => {
-              if (relays) {
-                console.log(`✅ NostrContext: Fetched ${relays.write.length} write relays for user`);
-              }
-            }).catch((err) => {
-              console.warn('⚠️ NostrContext: Failed to fetch user relays:', err);
-            });
+            if (process.env.NODE_ENV === 'development') {
+              console.log('✅ NostrContext: User loaded from localStorage', {
+                userId: userData.id,
+                npub: userData.nostrNpub?.slice(0, 16) + '...',
+                loginType: userData.loginType || 'extension',
+              });
+            }
+
+            // Fetch user's NIP-65 relay list in the background
+            if (userData.nostrPubkey) {
+              fetchAndStoreUserRelays(userData.nostrPubkey).then((relays) => {
+                if (relays) {
+                  console.log(`✅ NostrContext: Fetched ${relays.write.length} write relays for user`);
+                }
+              }).catch((err) => {
+                console.warn('⚠️ NostrContext: Failed to fetch user relays:', err);
+              });
+            }
+          };
+
+          const held = userData.nostrPubkey ? savedSignIn(userData.nostrPubkey, userData.loginType) : 'holds';
+          if (held !== 'holds') {
+            // Not signed in, and still loading, until it is known whether the sign-in stays.
+            settling.current = true;
+            settleOldSignIn(userData.nostrPubkey, userData.loginType, held === 'ask')
+              .then((stays) => { if (stays) signIn(); })
+              .catch((err) => console.error('❌ NostrContext: Failed to settle the saved sign-in:', err))
+              .finally(() => setIsLoading(false));
+            return;
           }
+          signIn();
         } catch (parseError) {
           console.error('❌ NostrContext: Failed to parse user data:', parseError);
         }
@@ -217,9 +293,9 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       console.error('❌ NostrContext: Error loading user from localStorage:', error);
     } finally {
-      setIsLoading(false);
+      if (!settling.current) setIsLoading(false);
     }
-  }, []);
+  }, [settleOldSignIn]);
 
   // Auto-refresh profile data when user is loaded without a displayName.
   // The login API intentionally returns null profile fields to avoid a slow
@@ -270,38 +346,6 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user]);
 
-
-  // Logout
-  const logout = useCallback(() => {
-    localStorage.removeItem(NOSTR_USER_KEY);
-    localStorage.removeItem('nostr_login_type'); // Remove login type
-    clearStoredUserRelays(); // Clear NIP-65 relay list
-    setUser(null);
-
-    // Clean up NIP-46 signer and connection state so the next login starts fresh
-    import('@/lib/nostr/signer').then(({ resetUnifiedSigner }) => {
-      resetUnifiedSigner().catch(err => {
-        console.warn('Failed to reset signer on logout:', err);
-      });
-    }).catch(err => {
-      console.warn('Failed to import signer module on logout:', err);
-    });
-
-    // Clear saved NIP-46 connection data from localStorage
-    import('@/lib/nostr/nip46-storage').then(({ clearNIP46Connection }) => {
-      clearNIP46Connection();
-    }).catch(err => {
-      console.warn('Failed to clear NIP-46 connection on logout:', err);
-    });
-
-    // Call logout API
-    fetch('/api/nostr/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(err => {
-      console.error('Logout API error:', err);
-    });
-  }, []);
 
   // Users who logged in before session cookies existed hold `nostr_user` in
   // localStorage but no cookie. Probe once on mount; if the session is stale,

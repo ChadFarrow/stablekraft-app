@@ -33,17 +33,21 @@ import { mayHoldWalletBackup } from './nip46-pairing';
 
 export const BACKUP_SIGN_IN_AGAIN = 'To use the wallet backup, sign out and sign in again with your signer app.';
 
+/** The sign-ins in which a signer signed for the account. A NIP-05 name proves no account, also beside an extension. */
+const SIGNED_LOGINS = ['extension', 'nip46', 'nsecbunker', 'nip55'];
+
 /**
  * May this session use the backup? `unsupported` is final for the signer (NIP-55, read-only
  * nip05, an extension with no nip44). `sign-in-again` is a remote signer whose pairing was
  * never proved (`proven` in nip46-storage.ts), or that holds another account, which a new sign-in settles.
  */
 export async function backupAccess(pubkey: string): Promise<'ok' | 'unsupported' | 'sign-in-again'> {
-  if (!(await signerSupportsNip44())) return 'unsupported';
+  const login = localStorage.getItem('nostr_login_type');
+  if (!SIGNED_LOGINS.includes(login ?? '') || !(await signerSupportsNip44())) return 'unsupported';
   const { getUnifiedSigner } = await import('./signer');
   const signer = getUnifiedSigner();
   // The stored login type too: the account came in that way, whichever signer is active now.
-  const types = [signer.getSignerType(), localStorage.getItem('nostr_login_type')];
+  const types = [signer.getSignerType(), login];
   const connection = signer.getNIP46Client()?.getConnection() ?? null;
   return types.every((type) => mayHoldWalletBackup(type, connection, pubkey)) ? 'ok' : 'sign-in-again';
 }
@@ -282,6 +286,9 @@ async function signAndPublish(pubkey: string, content: string): Promise<void> {
   };
 
   const signed = await signer.signEvent(unsigned as any);
+  if (signed.pubkey !== pubkey) {
+    throw new Error('Your signer now uses another account. Choose the account of this sign-in there.');
+  }
 
   // RelayManager.publish() only reaches relays that were explicitly connected —
   // it iterates `this.relays`, which connect() populates. Skipping this step

@@ -51,7 +51,7 @@ async function restoreNIP46Connection(
 
   try {
     const { loadNIP46Connection, saveNIP46Connection } = await import('./nip46-storage');
-    const { NIP46Client } = await import('./nip46-client');
+    const { restoreSigner } = await import('./nip46-client');
 
     // Debug: Check what's in localStorage
     if (typeof window !== 'undefined') {
@@ -94,27 +94,11 @@ async function restoreNIP46Connection(
     });
 
     // Create client and restore connection
-    const client = new NIP46Client();
-    await client.restore(savedConnection, currentUserPubkey);
-
-    // Authenticate
-    console.log('🔐 Authenticating NIP-46/nsecBunker connection...');
-    try {
-      await client.authenticate();
-    } catch (authError) {
-      if (authError instanceof WrongSignerError) {
-        await client.disconnect().catch(() => {});
-        throw authError;
-      }
+    const client = await restoreSigner(savedConnection, currentUserPubkey).catch((authError) => {
+      if (authError instanceof WrongSignerError) throw authError;
       console.warn('⚠️ Authentication failed, trying once more with a fresh connection...', authError);
-      try {
-        await client.disconnect();
-      } catch {
-        // Ignore disconnect errors
-      }
-      await client.restore(savedConnection, currentUserPubkey);
-      await client.authenticate();
-    }
+      return restoreSigner(savedConnection, currentUserPubkey);
+    });
 
     // Verify client is connected
     const isClientConnected = client.isConnected();
@@ -131,6 +115,7 @@ async function restoreNIP46Connection(
         console.log('✅ NIP-46 client authenticated after retry');
       } catch (authError) {
         const errorMsg = authError instanceof Error ? authError.message : String(authError);
+        await client.disconnect().catch(() => {});
         return {
           success: false,
           error: `Authentication failed: ${errorMsg}. Please try reconnecting your signer.`
@@ -193,6 +178,17 @@ async function restoreNIP46Connection(
       error: `Reconnection failed: ${errorMessage}. Please try reconnecting your signer.`
     };
   }
+}
+
+/** A saved `bunker://` sign-in without `proven`: does its signer answer now, for this account? */
+export async function proveSavedSignIn(account: string): Promise<boolean> {
+  const signer = getUnifiedSigner();
+  await signer.ensureInitialized(); // Restores the saved connection, which asks the signer
+  const connection = signer.getNIP46Client()?.getConnection();
+  if (!connection?.proven || connection.pubkey !== account) return false;
+  const { saveNIP46Connection } = await import('./nip46-storage');
+  saveNIP46Connection(connection);
+  return true;
 }
 
 /**

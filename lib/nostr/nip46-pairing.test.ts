@@ -146,3 +146,35 @@ test('the signer of a restored sign-in must name the account of that sign-in', a
   const reconnect = readFileSync('lib/nostr/signer-reconnect.ts', 'utf8');
   assert.doesNotMatch(reconnect, /\.pubkey = /, 'only the signer names the account');
 });
+
+test('a restore that fails leaves no client with open sockets', async () => {
+  const { NIP46Client, restoreSigner } = await import('./nip46-client');
+  const proto = NIP46Client.prototype as any;
+  const { restore, authenticate, disconnect, getConnection } = proto;
+  const saved = { signerUrl: `bunker://${signer}`, token: SECRET, connected: false, proven: true };
+  let closed = 0;
+  proto.disconnect = async () => void closed++;
+  try {
+    proto.authenticate = async () => signer;
+    proto.getConnection = function () { return this.connection; };
+    proto.restore = async function (c: object) { this.connection = { ...c }; };
+    assert.ok((await restoreSigner(saved, signer)) instanceof NIP46Client);
+    assert.equal(closed, 0);
+    // Without the proof: a pairing link is not even opened, a bunker:// signer must answer now.
+    await assert.rejects(restoreSigner({ ...saved, signerUrl: 'nostrconnect://x', proven: undefined }, signer), /sign in again/);
+    assert.equal(closed, 0);
+    await assert.rejects(restoreSigner({ ...saved, proven: undefined }, signer), /sign in again/);
+    assert.equal(closed, 1);
+    closed = 0;
+    proto.authenticate = async () => { throw new Error('no answer'); };
+    await assert.rejects(restoreSigner(saved, signer), /no answer/);
+    assert.equal(closed, 1);
+    proto.restore = async () => { throw new Error('no relay'); };
+    await assert.rejects(restoreSigner(saved, signer), /no relay/);
+    assert.equal(closed, 2);
+  } finally {
+    Object.assign(proto, { restore, authenticate, disconnect, getConnection });
+  }
+  for (const file of ['lib/nostr/signer.ts', 'lib/nostr/signer-reconnect.ts', 'components/Nostr/hooks/useNip46Connection.ts'])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /client\.restore\(/, `${file} restores through restoreSigner`);
+});
