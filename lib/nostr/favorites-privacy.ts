@@ -416,6 +416,8 @@ interface NamedFavorites {
   feeds: Set<string>;
   /** `itemKey` per item: its feed and its own guid, or no feed for an orphan. */
   items: Set<string>;
+  /** The item guids alone, whatever feed they name. */
+  itemGuids: Set<string>;
 }
 
 /** An item guid is unique only inside its feed, so the key is both. A feed guid
@@ -441,22 +443,25 @@ const itemKey = (itemGuid: string, feedGuid = ''): string => `${feedGuid.toLower
  * to be counted here too.
  */
 function namedFavoritesIn(nodes: ListNode[]): NamedFavorites {
-  const feeds = new Set<string>();
-  const items = new Set<string>();
+  const named: NamedFavorites = { feeds: new Set(), items: new Set(), itemGuids: new Set() };
+  const addItem = (itemGuid: string, feedGuid?: string) => {
+    named.items.add(itemKey(itemGuid, feedGuid));
+    named.itemGuids.add(itemGuid);
+  };
   for (const node of nodes) {
     if (node.t === 'item') {
-      items.add(itemKey(node.item.itemGuid, node.item.feedGuid));
+      addItem(node.item.itemGuid, node.item.feedGuid);
     } else if (node.t === 'group') {
       const { feedGuid, itemGuids } = node.group;
-      if (itemGuids.length === 0) feeds.add(feedGuid.toLowerCase());
-      for (const guid of itemGuids) items.add(itemKey(guid, feedGuid));
+      if (itemGuids.length === 0) named.feeds.add(feedGuid.toLowerCase());
+      for (const guid of itemGuids) addItem(guid, feedGuid);
     } else {
       // An item with no feed: a legacy orphan, whatever follows its guid.
       const guid = node.loose.tag[0] === 'i' ? parseItemGuid(node.loose.tag[1] ?? '') : null;
-      if (guid) items.add(itemKey(guid));
+      if (guid) addItem(guid);
     }
   }
-  return { feeds, items };
+  return named;
 }
 
 /**
@@ -525,7 +530,7 @@ function withoutCarried(
   activeRead: ParsedSingleList
 ): SingleListGroup[] {
   if (carried.nodes.length === 0) return local;
-  const theirs = namedFavoritesIn(carried.nodes);
+  const theirGuids = namedFavoritesIn(carried.nodes).itemGuids;
   const ours = namedFavoritesIn(activeRead.nodes);
   const theirFeeds = feedEntriesIn(carried.nodes);
   const ourFeeds = feedEntriesIn(activeRead.nodes);
@@ -534,14 +539,14 @@ function withoutCarried(
   for (const group of local) {
     const feed = group.feedGuid.toLowerCase();
     const dropFeed = group.favorited && theirFeeds.has(feed) && !ourFeeds.has(feed);
-    const itemGuids = group.itemGuids.filter((guid) => {
-      const pair = itemKey(guid, group.feedGuid);
-      if (ours.items.has(pair)) return true;
-      // An orphan names no feed, so it may be this track. In the carried half
-      // that withholds it; in the active half it answers only for an orphan.
-      if (theirs.items.has(pair)) return false;
-      return !theirs.items.has(itemKey(guid)) || ours.items.has(itemKey(guid));
-    });
+    // TWO KEYS ON PURPOSE, and each fails closed. The other half holds a track
+    // back by its item guid ALONE: the inbound reconcile matches on that, so the
+    // row it adopted can sit under another feed here than the entry names. This
+    // half keeps one only by the PAIR, because the same item guid in another
+    // feed is another track.
+    const itemGuids = group.itemGuids.filter(
+      (guid) => !theirGuids.has(guid) || ours.items.has(itemKey(guid, group.feedGuid))
+    );
     if (dropFeed && itemGuids.length === 0) continue;
     if (!dropFeed && itemGuids.length === group.itemGuids.length) {
       out.push(group);
