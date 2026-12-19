@@ -174,3 +174,10 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `keepStatus`. Until then it read every publisher in one request, bare `fetch`, 100 ms apart, with no stop: harmless
   for 12 Wavlake publishers, the 429 burst again for ~560. It shares `lastFetched` with the weekly re-read, so the two
   read the same rows in turn, not twice.
+- **"No tracks" is always true for a publisher, so a query for unparsed feeds must leave publishers out**
+  (`UNPARSED_FEEDS_WHERE` in `lib/feeds/unparsed-feeds.ts`, for nightly Step 4 and the admin "Parse Missing Tracks").
+  Step 4 missed it until 2026-12-19 and read every active publisher 10 times a night. Nobody saw it with 80 of them;
+  the revive to 280 pushed a pass past Railway's 300 s, and the cut pass went on in the server beside Step 5 and took
+  the Wavlake gate from it. Two lessons: before a job gets more rows, look for every query that selects them, and give
+  a nightly call a time budget of its own, because a 502 does not stop the work. Test:
+  `lib/feeds/unparsed-feeds.test.ts`, which calls the route.

@@ -46,7 +46,7 @@ export async function lookupFeedByGuid(guid: string) {
     const headers = generateAuthHeaders();
     const url = `${API_BASE_URL}/podcasts/byguid?guid=${encodeURIComponent(guid)}`;
 
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
 
     if (!response.ok) {
       return null;
@@ -90,7 +90,8 @@ export async function parseFeedXML(feedUrl: string): Promise<ParseFeedResult | n
     const response = await fetch(feedUrl, {
       headers: {
         'User-Agent': USER_AGENT
-      }
+      },
+      signal: AbortSignal.timeout(20000)
     });
 
     if (!response.ok) {
@@ -509,7 +510,7 @@ export async function importFeedToDatabase(feedData: any, episodes: ParsedEpisod
 export async function getEpisodesFromAPI(feedId: number): Promise<ParsedEpisode[] | null> {
   try {
     const headers = generateAuthHeaders();
-    const episodesResponse = await fetch(`${API_BASE_URL}/episodes/byfeedid?id=${feedId}&max=1000`, { headers });
+    const episodesResponse = await fetch(`${API_BASE_URL}/episodes/byfeedid?id=${feedId}&max=1000`, { headers, signal: AbortSignal.timeout(20000) });
 
     if (!episodesResponse.ok) {
       return null;

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { UNPARSED_FEEDS_WHERE } from '@/lib/feeds/unparsed-feeds';
 import crypto from 'crypto';
 import { ValueTagParser } from '@/lib/lightning/value-parser';
 import { isValidFeedUrl, normalizeUrl } from '@/lib/url-utils';
@@ -325,11 +326,7 @@ export async function GET() {
         }
 
         const unparsedFeeds = await prisma.feed.findMany({
-          where: {
-            status: 'active',
-            type: { not: 'publisher' },
-            Track: { none: {} }
-          },
+          where: UNPARSED_FEEDS_WHERE,
           take: 500
         });
 
