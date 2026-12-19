@@ -203,6 +203,8 @@ async function main() {
   cleanups.push(['stop media server', () => media.close()]);
 
   // --- app ----------------------------------------------------------------------
+  // Another dev server on this port would get the test's writes, and it can use the production database.
+  if (await fetch(APP).then(() => true, () => false)) throw new Error(`${APP} is in use: stop that server first`);
   const logPath = path.join(SCRATCH, 'next.log');
   const log = fs.openSync(logPath, 'w');
   const next = spawn(path.join(ROOT, 'node_modules/.bin/next'), ['dev', '-p', '3001', '-H', '127.0.0.1'], {
@@ -226,7 +228,8 @@ async function main() {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
     await sleep(1000);
   }
-  check(fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on'), 'the server runs with the network guard');
+  if (!fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
+  ok('the server runs with the network guard');
 
   console.log('\n1. Adding the two albums (POST /api/feeds)');
   const ids = {};

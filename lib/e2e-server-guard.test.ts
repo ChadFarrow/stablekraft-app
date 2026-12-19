@@ -42,7 +42,13 @@ test('the Wavlake exception still refuses every other host', () => {
       ];
       console.log(JSON.stringify(out));
     })();`;
-  const r = spawnSync(process.execPath, ['--require', join(SCRIPTS, 'loopback-or-wavlake.cjs'), '-e', probe], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, ['--require', join(SCRIPTS, 'loopback-or-wavlake.cjs'), '-e', probe], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    // test:all preloads loopback-only.cjs through NODE_OPTIONS. With it, the exception could let every host through unseen.
+    env: { ...process.env, NODE_OPTIONS: '' },
+  });
+  assert.equal(r.status, 0, `the probe did not end, so a host was let through\n${r.stderr}`);
   const out: string[] = JSON.parse(r.stdout);
   assert.equal(out.length, 5, r.stderr);
   for (const line of out) assert.match(line, /^loopback-only: this test may not reach /);
