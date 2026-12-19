@@ -41,6 +41,7 @@ import {
   type SingleListGroup,
 } from './favorites-single-list';
 import {
+  namesFavorites,
   publishGate,
   publishPlan,
   seedModeFromWire,
@@ -296,9 +297,6 @@ const fromBaseline = (b: PrivacyBaseline) => ({
   private: [...b.private.feeds.map(showId), ...b.private.items],
 });
 
-const hasEntries = (list: ParsedSingleList) =>
-  list.groups.length > 0 || list.orphanItemGuids.length > 0;
-
 // --- one cycle --------------------------------------------------------------
 
 export function plan(input: {
@@ -341,8 +339,8 @@ export function plan(input: {
       privateRead = parseSingleList(decoded);
     }
   }
-  const hasPublic = hasEntries(publicRead);
-  const hasPrivate = hasEntries(privateRead);
+  const hasPublic = namesFavorites(publicRead);
+  const hasPrivate = namesFavorites(privateRead);
 
   // `resolveMode`: a stored setting wins; otherwise seed from the tag, then
   // from emptiness, and 'off' — publish nothing — when neither can say or the

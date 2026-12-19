@@ -11,6 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   EMPTY_BASELINE,
@@ -24,6 +25,7 @@ import {
   wireContradictsMode,
   withdrawalPlan,
   type PrivacyBaseline,
+  namesFavorites,
 } from './favorites-privacy';
 import {
   EMPTY_PARSED,
@@ -779,6 +781,37 @@ test('an adopted private TRACK is not republished as a public tag, whichever ite
     assert.equal(plan.inBothHalves, 0, `${name}: it is in one half`);
     assert.equal(plan.carriedInOtherHalf, 1, `${name}: the count on screen names it`);
   }
+});
+
+test('an encrypted half is not empty while it names an item, in any form', () => {
+  // `projectNodes` calls only the two-element tag an orphan, so a half that held
+  // nothing but items with a URL hint read as empty through `groups` and
+  // `orphanItemGuids`: a device set to public got no stop on an untagged list,
+  // and one with no stored mode adopted public without asking.
+  const item = itemId('t1');
+  for (const tag of [
+    ['i', item, 'https://example.invalid/t1'],
+    ['i', item, '', showId(FOREIGN)],
+    ['i', showId(FOREIGN), item],
+    ['i', item],
+  ]) {
+    const name = JSON.stringify(tag.slice(2));
+    const hasPrivate = namesFavorites(parseSingleList([tag]));
+    assert.equal(hasPrivate, true, `${name}: the half reads as empty`);
+    assert.equal(
+      publishGate({ stored: 'public', privateHalfUsable: true, hasPublic: false, hasPrivate, intent: 'auto' }).publish,
+      false,
+      `${name}: a device set to public published over an encrypted list`
+    );
+    assert.equal(seedModeFromWire(true, hasPrivate), null, `${name}: the mode was adopted without a question`);
+  }
+  assert.equal(namesFavorites(EMPTY_PARSED), false);
+  assert.equal(namesFavorites(parseSingleList([['alt', LIST_ALT], ['medium', 'music']])), false);
+
+  // Both decisions in the sync must ask this, not a projection of the list.
+  const source = readFileSync('lib/nostr/favorites-sync-client.ts', 'utf8');
+  assert.equal(source.match(/const hasPrivate = namesFavorites\(privateHalf\.list\);/g)?.length, 2);
+  assert.equal(source.match(/const hasPublic = namesFavorites\(read\);/g)?.length, 2);
 });
 
 test('claimedByBaseline keeps our items and drops the rest of the group', () => {

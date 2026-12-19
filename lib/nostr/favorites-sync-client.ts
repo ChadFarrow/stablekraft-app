@@ -49,6 +49,7 @@ import {
   EMPTY_BASELINE,
   parseBaseline,
   countNamedFavorites,
+  namesFavorites,
   publishGate,
   publishPlan,
   reconcileInput,
@@ -695,8 +696,8 @@ function resolveMode(pubkey: string, read: SingleList, privateHalf: PrivateHalf)
   // and the second one would seed `'public'` over a private account.
   if (!isUsable(privateHalf)) return 'off';
 
-  const hasPublic = read.groups.length > 0 || read.orphanItemGuids.length > 0;
-  const hasPrivate = privateHalf.list.groups.length > 0 || privateHalf.list.orphanItemGuids.length > 0;
+  const hasPublic = namesFavorites(read);
+  const hasPrivate = namesFavorites(privateHalf.list);
 
   // THE STATED MODE FIRST. `seedModeFromWire` reads emptiness, which answers
   // for every list that has entries and cannot answer for one that has none —
@@ -1067,9 +1068,8 @@ export async function syncSharedFavoritesNow(opts: {
     // this app was left on Private for an account made entirely public from
     // Boost Me Bitch, and the next load would have moved 287 entries into
     // `content` with nothing on screen and no user action.
-    const hasPublic = read.groups.length > 0 || read.orphanItemGuids.length > 0;
-    const hasPrivate =
-      privateHalf.list.groups.length > 0 || privateHalf.list.orphanItemGuids.length > 0;
+    const hasPublic = namesFavorites(read);
+    const hasPrivate = namesFavorites(privateHalf.list);
     const stored = getFavoritesPrivacy(opts.pubkey);
     const gate = publishGate({
       stored,

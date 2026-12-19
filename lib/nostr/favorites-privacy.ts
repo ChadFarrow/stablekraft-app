@@ -459,6 +459,15 @@ export function countNamedFavorites(list: ParsedSingleList): number {
 }
 
 /**
+ * Does this half hold any favorite? What the mode decisions ask. Read from the
+ * nodes and never from `groups` and `orphanItemGuids`: those hold what the sync
+ * can RESOLVE, and an encrypted entry it cannot resolve is still encrypted.
+ */
+export function namesFavorites(list: ParsedSingleList): boolean {
+  return countNamedFavorites(list) > 0;
+}
+
+/**
  * Drop from `local` whatever this device is only CARRYING on the other half.
  *
  * Defect 4 again, from the side `claimedByBaseline` cannot reach. That filter
