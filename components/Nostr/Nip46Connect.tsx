@@ -11,6 +11,8 @@ interface Nip46ConnectProps {
   onError: (error: string) => void;
   onCancel: () => void;
   signerApp?: 'amber' | 'primal';
+  /** A signer answered without the secret of this link, so it is not signed in. */
+  unprovenAnswer?: boolean;
 }
 
 export default function Nip46Connect({
@@ -20,6 +22,7 @@ export default function Nip46Connect({
   onError,
   onCancel,
   signerApp = 'amber',
+  unprovenAnswer = false,
 }: Nip46ConnectProps) {
   const [isConnecting, setIsConnecting] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'waiting' | 'connecting' | 'connected' | 'error'>('waiting');
@@ -281,6 +284,14 @@ export default function Nip46Connect({
               : `Opens ${appName} to sign in — you'll come back here after`}
           </p>
         </div>
+      )}
+
+      {unprovenAnswer && connectionStatus !== 'connected' && (
+        <p role="status" className="p-3 bg-yellow-900/30 border border-yellow-700/50 rounded-lg text-sm text-yellow-200">
+          A signer answered, but not with the code of this link, so you are not signed in. Try the link again in {appName}.
+          If this comes back, update {appName}, or copy a bunker:// link from your signer and use &quot;Bunker URI&quot; on the
+          sign-in screen.
+        </p>
       )}
 
       {/* Connection Status */}

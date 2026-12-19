@@ -40,13 +40,16 @@ export class StandInSigner {
 
   constructor(private readonly userSk: Uint8Array) {}
 
-  /** Approve a pairing link: listen on its relays, then send the connect answer there. */
-  async pair(uri: string): Promise<string[]> {
+  /**
+   * Approve a pairing link: listen on its relays, then send the connect answer there.
+   * `answer` replaces the secret in that answer, and `relays` picks some of the link's relays.
+   */
+  async pair(uri: string, { answer, relays }: { answer?: string; relays?: string[] } = {}): Promise<string[]> {
     const url = new URL(uri.replace('nostrconnect://', 'http://'));
     const client = url.hostname;
     const secret = url.searchParams.get('secret') || '';
-    await this.listenOn(url.searchParams.getAll('relay'));
-    this.send(client, { id: Math.random().toString(36).slice(2), result: secret });
+    await this.listenOn(relays ?? url.searchParams.getAll('relay'));
+    this.send(client, { id: Math.random().toString(36).slice(2), result: answer ?? secret });
     return this.relays;
   }
 

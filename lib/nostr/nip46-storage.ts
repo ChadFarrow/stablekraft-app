@@ -23,6 +23,12 @@ export interface NIP46Connection {
   relayUrl?: string; // For bunker:// connections, store the actual relay URL separately
   relays?: string[]; // Every relay the signer listens on, the primary first. Absent on a pairing from before 2026-12-19: the primary alone
   signerAppPubkey?: string; // Signer service's actual pubkey (distinct from user's pubkey)
+  /**
+   * The signer returned the secret of the pairing link, or is the key that a bunker://
+   * link names, and then said which account it holds. Absent on a connection saved before
+   * 2026-12-19. The wallet backup needs it (mayHoldWalletBackup in nip46-pairing.ts).
+   */
+  proven?: boolean;
 }
 
 const STORAGE_KEY = 'nostr_nip46_connection';
@@ -38,6 +44,7 @@ export interface StoredConnection {
   relayUrl?: string; // For bunker:// connections, store the actual relay URL separately
   relays?: string[]; // Every relay the signer listens on
   signerAppPubkey?: string; // Signer service's actual pubkey (for encrypting/tagging sign_event requests)
+  proven?: boolean;
 }
 
 /**
@@ -50,22 +57,6 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
   }
 
   try {
-    // The signer-app pubkey can be stashed under three different property names
-    // depending on the call site:
-    //   - `signerAppPubkey` — canonical (set explicitly by the client save path)
-    //   - `signerPubkey` — how handleRelayEvent stores it from the connect-response
-    //   - `actualSignerAppPubkey` — parallel field also set by connectDirect on restore
-    // Fall through all three so a "re-save" from LoginModal (which hands us the
-    // live connection object without the canonical field) can't wipe the value
-    // written by the earlier in-client save. Without this fallback, a post-login
-    // reload loses the signer pubkey and subsequent sign_event requests are
-    // encrypted to the user's pubkey instead of the signer's — every boost
-    // times out at 120s because the signer can't decrypt.
-    const signerAppPubkey =
-      connection.signerAppPubkey ||
-      (connection as any).signerPubkey ||
-      (connection as any).actualSignerAppPubkey;
-
     const stored: StoredConnection = {
       signerUrl: connection.signerUrl,
       token: connection.token,
@@ -74,7 +65,8 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
       expiresAt: Date.now() + TOKEN_EXPIRY_MS,
       relayUrl: connection.relayUrl, // Store relay URL separately for bunker:// connections
       relays: connection.relays,
-      signerAppPubkey, // Signer service's pubkey (for sign_event targeting)
+      signerAppPubkey: connection.signerAppPubkey, // Signer service's pubkey (for sign_event targeting)
+      proven: connection.proven,
     };
 
     // Store the most recent connection (for backward compatibility)
@@ -154,6 +146,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
               relayUrl: mostRecent.relayUrl, // Restore relay URL for bunker:// connections
               relays: mostRecent.relays,
               signerAppPubkey: mostRecent.signerAppPubkey, // Restore signer's actual pubkey
+              proven: mostRecent.proven,
             };
           }
         }
@@ -193,6 +186,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
       relayUrl: parsed.relayUrl, // Restore relay URL for bunker:// connections
       relays: parsed.relays,
       signerAppPubkey: parsed.signerAppPubkey, // Restore signer's actual pubkey
+      proven: parsed.proven,
     };
   } catch (error) {
     console.error('❌ Failed to load NIP-46 connection:', error);
@@ -280,24 +274,6 @@ export function hasValidConnection(): boolean {
 }
 
 /**
- * Update connection pubkey (user's Nostr account pubkey from Amber)
- * This is called when we receive the user's pubkey from Amber
- */
-export function updateNIP46Pubkey(pubkey: string): void {
-  const connection = loadNIP46Connection();
-  if (connection) {
-    const oldPubkey = connection.pubkey;
-    connection.pubkey = pubkey; // User's Nostr account pubkey
-    saveNIP46Connection(connection);
-    
-    if (oldPubkey && oldPubkey !== pubkey) {
-      console.log(`🔄 NIP-46: Updated connection pubkey from ${oldPubkey.slice(0, 16)}... to ${pubkey.slice(0, 16)}...`);
-      console.log(`📋 NIP-46: This is the user's Nostr account pubkey. Multiple connections with same pubkey = same account.`);
-    }
-  }
-}
-
-/**
  * Load connection by user pubkey (Nostr account)
  * Returns the most recent connection for the given user account
  */
@@ -355,17 +331,6 @@ export async function migratePlainAppKeys(): Promise<void> {
 }
 
 /**
- * All stored app keypairs, newest first: the current key and one older one (for a
- * signer that cached an older app pubkey).
- */
-export function getAppKeyPairHistory(): AppKeyPair[] {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-  return getAppKeyStore().getHistory();
-}
-
-/**
  * Get or generate a persistent app key pair for NIP-46
  * This ensures the same key pair is used across sessions, preventing pubkey mismatches.
  * Throws NIP46_KEYS_NOT_LOADED when the encrypted keys are not loaded yet: await
@@ -376,12 +341,6 @@ export function getOrCreateAppKeyPair(): AppKeyPair {
     throw new Error('Cannot access localStorage on server');
   }
   return getAppKeyStore().getOrCreate();
-}
-
-/** Make a stored keypair the current one again (the signer answered to it). */
-export function setCurrentAppKeyPair(keyPair: AppKeyPair): void {
-  if (typeof window === 'undefined') return;
-  getAppKeyStore().setCurrent(keyPair);
 }
 
 /**
