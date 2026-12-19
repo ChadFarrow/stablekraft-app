@@ -164,6 +164,19 @@ export class SignerRelays {
     );
   }
 
+  /**
+   * Start all of them and wait for the FIRST one. The pairing link is on screen only
+   * after this, and a slow second relay must not hold it back (it did cost 6 s once).
+   * The others go on opening; `listen` before a request waits for them.
+   */
+  async listenOnAny(): Promise<void> {
+    const all = this.listen();
+    await new Promise<void>((resolve) => {
+      for (const opening of this.opening.values()) opening.then(() => this.alive && resolve());
+      all.then(resolve);
+    });
+  }
+
   private async open(url: string): Promise<void> {
     this.closers.delete(url);
     try {

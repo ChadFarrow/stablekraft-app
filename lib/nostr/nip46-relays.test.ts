@@ -157,6 +157,31 @@ test('two requests at once share one socket, and a replaced connection leaves no
   assert.equal(relays.alive, false);
 });
 
+test('the pairing link waits for the first relay, not for a second one that hangs', async () => {
+  const s = fakeSockets();
+  const connect = s.reconnect.bind(s);
+  let release = () => {};
+  const hang = new Promise<void>((r) => { release = r; });
+  s.reconnect = async (url: string) => { if (url === 'b') await hang; return connect(url); };
+  const subscribed: string[] = [];
+  const relays = new SignerRelays(s, ['a', 'b'], (url) => { subscribed.push(url); return () => {}; });
+  await relays.listenOnAny();
+  assert.deepEqual(subscribed, ['a']);
+  // A request waits for the second one: it may be the only relay that takes it.
+  const ready = relays.listen();
+  release();
+  await ready;
+  assert.deepEqual(subscribed, ['a', 'b']);
+});
+
+test('with no relay up, the wait ends and the connection is not alive', async () => {
+  const s = fakeSockets();
+  s.down.add('a').add('b');
+  const relays = new SignerRelays(s, ['a', 'b'], () => () => {});
+  await relays.listenOnAny();
+  assert.equal(relays.alive, false);
+});
+
 test('publishTo answers per relay, in the order asked, and an unknown relay is a refusal', async () => {
   const manager = new RelayManager();
   const inner = manager as unknown as { relays: Map<string, unknown> };

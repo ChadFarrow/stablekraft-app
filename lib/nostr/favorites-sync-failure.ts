@@ -6,7 +6,7 @@
  * request was too large for the signer's relay. The reason decides what helps.
  */
 
-import type { Event, EventTemplate } from 'nostr-tools';
+import { verifyEvent, type Event, type EventTemplate } from 'nostr-tools';
 import { SignerRequestError } from './nip46-relays';
 
 export type SyncFailure =
@@ -43,7 +43,8 @@ export function signedAsAsked(signed: Event | null | undefined, asked: EventTemp
   for (const tag of signed.tags ?? []) {
     if (next < asked.tags.length && JSON.stringify(tag) === JSON.stringify(asked.tags[next])) next++;
   }
-  return next === asked.tags.length;
+  // Last, because it is the slow one: a signature that belongs to another request.
+  return next === asked.tags.length && verifyEvent(signed);
 }
 
 export type SyncFailureNotice = {

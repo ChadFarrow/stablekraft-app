@@ -191,7 +191,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     const relayUrl = relays[0];
 
     // Generate connection token
-    const token = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
     // Store connection info temporarily in sessionStorage, for Nip46Connect's debug
     // panel. NO private key: it is encrypted at rest (lib/nostr/nip46-app-keys.ts), and
@@ -271,6 +271,21 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
       cleanupAmberConnection();
     }
   }, [loginMethod, amberConnectionInitialized, cleanupAmberConnection]);
+
+  // A dialog that is closed without a sign-in must not leave its pairing open: a client
+  // that still listens could finish it later. The client that signed in belongs to the
+  // unified signer by now, and stays.
+  useEffect(() => {
+    return () => {
+      const client = nip46ClientRef.current;
+      if (!client) return;
+      import('@/lib/nostr/signer')
+        .then(({ getUnifiedSigner }) => {
+          if (getUnifiedSigner().getNIP46Client() !== client) return client.disconnect();
+        })
+        .catch((err) => console.warn('Failed to close an unfinished pairing:', err));
+    };
+  }, []);
 
   // iOS visibility change reconnection
   // iOS Safari kills WebSocket connections after ~30 seconds when backgrounded

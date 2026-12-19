@@ -1338,15 +1338,18 @@ async function newestList(pk: string): Promise<Event | null> {
   return found.flat().sort((a, b) => b.created_at - a.created_at)[0] ?? null;
 }
 
-async function amberSignIn(p: Page, signer: StandInSigner, pk: string): Promise<string[]> {
+async function amberLink(p: Page): Promise<string> {
   await p.waitFor(`!!__sk.find('^Amber')`, 15000, 'the Amber card');
   await p.evaluate(`__sk.click('^Amber')`);
-  const uri = await p.waitFor<string>(
+  return p.waitFor<string>(
     `[...document.querySelectorAll('input[readonly]')].map((i) => i.value).find((v) => v.startsWith('nostrconnect://')) || ''`,
     30000,
     'the pairing link for Amber',
   );
-  const relays = await signer.pair(uri);
+}
+
+async function amberSignIn(p: Page, signer: StandInSigner, pk: string): Promise<string[]> {
+  const relays = await signer.pair(await amberLink(p));
   await p.waitFor(`localStorage.getItem('nostr_login_type') === 'nip46' && !document.querySelector('input[readonly]')`, 60000, 'the sign-in to finish');
   const me = await until(
     () =>
@@ -1487,6 +1490,18 @@ async function largeList(album: Album) {
   await openFavorites();
   await noticeSays('too large for the connection to your signer', 'the notice for a small relay');
   await shot('favorites-too-large');
+  // A dialog closed without a sign-in must not finish its pairing later.
+  await pressNotice();
+  const abandoned = await amberLink(p);
+  await p.evaluate(`document.querySelector('[role="dialog"] [aria-label="Close"]').click()`);
+  await p.waitFor(`!document.querySelector('input[readonly]')`, 10000, 'the sign-in dialog to close');
+  await sleep(1000);
+  await signer.pair(abandoned);
+  await sleep(3000);
+  check(
+    await p.evaluate<boolean>(`!JSON.parse(localStorage.getItem('nostr_nip46_connection') || 'null')`),
+    'a pairing that the user closed is not finished by a late answer of the signer',
+  );
   await pressNotice();
   await amberSignIn(p, signer, pk);
   const repaired = await listWith(feedTag(album.guid), 60000);

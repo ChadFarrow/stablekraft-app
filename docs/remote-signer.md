@@ -18,6 +18,11 @@ Read before you edit `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays
   by a publish took the request and nobody heard the answer, which looks like a signer that is silent for 120
   seconds. `RelayManager.subscribe` skips a relay that is not connected yet, without a word; that is how the
   "backup relays" of this client never had a subscription.
+- **The pairing link waits for the FIRST relay, a request waits for both** (`listenOnAny`, `listen`). Waiting for a
+  backup before the link was on screen cost 6 s once (df2a3345). A request cannot skip the wait: the late relay
+  may be the only one that takes it.
+- **A sign-in dialog that is closed closes its pairing.** The client used to go on listening until the page was
+  reloaded, and a late answer of the signer finished the pairing.
 - **Every answer now arrives once per relay.** The client drops the second copy by event id, and drops an answer to
   a request that is already settled BEFORE the fallbacks for signers that change the id. Those fallbacks give an
   unknown answer to any pending `sign_event`, and a heart tap has two in flight: the kind 30001 item and the list.

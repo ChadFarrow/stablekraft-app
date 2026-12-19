@@ -1138,7 +1138,7 @@ export class NIP46Client {
     const signerRelays = new SignerRelays(client, this.connection.relays?.length ? this.connection.relays : [relayUrl], subscribeTo);
     this.signerRelays = signerRelays;
     this.relaySubscription = () => signerRelays.close();
-    await signerRelays.listen();
+    await signerRelays.listenOnAny();
     if (!signerRelays.alive) {
       console.error('❌ NIP-46: Failed to connect to any relay of the signer:', signerRelays.urls);
       throw new Error(`Failed to connect to relay ${signerRelays.urls.join(', ')}. It may be offline or unreachable. Try regenerating your bunker:// URI in your signer app (Aegis/Amber) with a different relay like wss://nos.lol or wss://relay.damus.io`);
@@ -2925,7 +2925,7 @@ export class NIP46Client {
               connected: this.connection?.connected,
               hasPubkey: !!this.connection?.pubkey,
               pubkeyPreview: this.connection?.pubkey?.slice(0, 16) + '...',
-              signerUrl: this.connection?.signerUrl,
+              relays: this.signerRelays?.urls, // not signerUrl: a bunker:// URI carries its secret
             },
           });
           
