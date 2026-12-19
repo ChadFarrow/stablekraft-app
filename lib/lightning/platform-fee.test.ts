@@ -179,9 +179,15 @@ test('a wallet that reports a timeout itself is unknown, not failed', async () =
 test('in the Boost button nothing waits for the fee, the boost log or the note before the result shows', () => {
   const button = readFileSync(join(__dirname, '..', '..', 'components/Lightning/BoostButton.tsx'), 'utf8');
   assert.doesNotMatch(button, /await\s+(sendPlatformFeeMetaboost|payPlatformFee)\(/, 'an awaited fee holds up what follows it');
-  const done = button.indexOf('payingRef.current = false;\n      setIsSending(false);');
+  // Only the body of sendBoost: the same calls, or the same two lines, in another function prove nothing here.
+  const start = button.indexOf('\n  const sendBoost = async () => {\n');
+  assert.ok(start > 0, 'BoostButton has sendBoost');
+  const end = button.indexOf('\n  };\n', start);
+  assert.ok(end > start, 'sendBoost ends at its own closing brace');
+  const sendBoost = button.slice(start, end);
+  const done = sendBoost.indexOf('payingRef.current = false;\n      setIsSending(false);');
   assert.ok(done > 0, 'the wallet result ends "Sending..."');
   for (const step of ['logBoost(', 'sendPlatformFeeMetaboost(', 'ensureSignerAvailable(']) {
-    assert.ok(button.indexOf(step) > done, `${step} starts only after Done shows`);
+    assert.ok(sendBoost.indexOf(step) > done, `${step} starts only after Done shows`);
   }
 });
