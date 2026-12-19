@@ -194,7 +194,7 @@ const AudioContext = createContext<AudioContextType | undefined>(undefined);
  * roughly 800 comparator calls per second on a 200-card grid — on a phone,
  * while audio was decoding.
  *
- * Only the five components that actually display a position subscribe here.
+ * Only the four components that actually display a position subscribe here.
  * Anything needing the exact value outside a render can read `currentTimeRef`.
  */
 interface AudioTimeContextType {
