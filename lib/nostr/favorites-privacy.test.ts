@@ -745,6 +745,42 @@ test('an adopted foreign private entry is NOT republished as a public tag', () =
   );
 });
 
+test('an adopted private TRACK is not republished as a public tag, whichever item form names it', () => {
+  // The test above uses a feed entry, and the guard read only `group` nodes: an
+  // item entry that names its own feed passed it. Found by the review gate of
+  // #356 (2026-12-19), by reading, before any app wrote item-first. The list has
+  // no `visibility` tag and entries in both halves, so no gate stops the publish.
+  const feed = showId(FOREIGN);
+  const item = itemId('t1');
+  const forms: Record<string, string[]> = {
+    'item-first': ['i', item, '', feed],
+    'feed-first': ['i', feed, item],
+    'item with a URL hint only': ['i', item, 'https://example.invalid/t1'],
+    'legacy, two elements': ['i', item],
+  };
+  for (const [name, tag] of Object.entries(forms)) {
+    const plan = publishPlan({
+      mode: 'public',
+      publicRead: halfWith(MUSIC_A),
+      privateRead: parseSingleList([['medium', 'music'], tag]),
+      local: groupForSingleList([track('t1', FOREIGN, 'music')]),
+      baseline: EMPTY_BASELINE,
+    });
+    assert.equal(
+      plan.tags.some((t) => t.includes(item)),
+      false,
+      `${name}: an encrypted track reached the public tags`
+    );
+    assert.ok(
+      plan.privateTags!.some((t) => JSON.stringify(t) === JSON.stringify(tag)),
+      `${name}: it stays where its writer put it, byte for byte`
+    );
+    assert.deepEqual(plan.baseline.public.items, [], `${name}: and we do not claim it`);
+    assert.equal(plan.inBothHalves, 0, `${name}: it is in one half`);
+    assert.equal(plan.carriedInOtherHalf, 1, `${name}: the count on screen names it`);
+  }
+});
+
 test('claimedByBaseline keeps our items and drops the rest of the group', () => {
   const groups = parseSingleList([
     ['alt', LIST_ALT],

@@ -6,6 +6,11 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 
 Note: "Same exit as a silent relay" names `docs/server-relay-sockets.md`. `strandedInPublicHalf` is gone: `carriedInOtherHalf` of `publishPlan` (`lib/nostr/favorites-privacy.ts`) replaced it.
 
+- **What the private half names stays out of the public tags, in every form of the entry** (`withoutCarried`, through
+  `namedFavoritesIn`). Until 2026-12-19 an item that names its own feed, feed-first or item-first, was not counted, so a
+  track that this account had adopted from an encrypted list could go out as a public `i` tag on a list with no
+  `visibility` tag. A new wire form of an item must be added there too. Pin: "an adopted private TRACK is not
+  republished" in `favorites-privacy.test.ts`.
 - **Favorites have a public/private/off choice, and the private half is a SECOND list in `content`.**
   Public entries are `i` tags; private ones are a NIP-44 encrypt-to-self of a tag array. Three rules
   only work together, and each shipped as a production bug in the sibling app: the digest compares
