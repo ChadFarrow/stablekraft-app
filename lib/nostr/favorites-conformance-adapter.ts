@@ -3,7 +3,7 @@
  *
  *   npm run check:conformance
  *
- * `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's 24 vectors as
+ * `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's vectors as
  * code, driven through the contract in `conformance/adapter.d.ts`. This file
  * is the shim: it maps that contract onto the real `favorites-single-list.ts`
  * and `favorites-privacy.ts`, so a failure is this app's merge disagreeing
@@ -41,6 +41,7 @@ import {
   type SingleListGroup,
 } from './favorites-single-list';
 import {
+  namesFavorites,
   publishGate,
   publishPlan,
   seedModeFromWire,
@@ -57,6 +58,25 @@ import {
   parseShowGuid,
   showId,
 } from './pc20-identifiers';
+import { newestCopy, nextCreatedAt as realNextCreatedAt, resendPlan } from './replaceable-copy';
+
+// --- which copy, and when (vectors 33 and 35) ---------------------------------------
+
+/** The real tie rule `readReplaceableEvent` applies to every copy it is sent. */
+export const newest = <T extends { id?: string; created_at: number }>(events: T[]): T | null =>
+  newestCopy(events ?? []);
+
+/** The real `created_at` rule both publish paths in `favorites-sync-client.ts` use. */
+export const nextCreatedAt = (read: { created_at?: number } | null, now: number): number =>
+  realNextCreatedAt(read?.created_at ?? null, now);
+
+/**
+ * The real old-copy rule (vector 35): what `favorites-sync-client.ts` sends back
+ * after a read, and to which relays. The event is the read object itself.
+ */
+export const resend = <T extends { id: string; created_at: number }>(
+  copies: { relay: string; event: T }[]
+): { event: T | null; relays: string[] } => resendPlan(copies ?? []);
 
 // --- the signer stand-in ----------------------------------------------------
 
@@ -176,7 +196,7 @@ export function parseTags(tags: string[][]) {
         id: item,
         kind: ITEM_KIND,
         medium: node.item.medium ?? null,
-        // Off position 1 of its OWN tag.
+        // Off its OWN tag, in either form — feed-first or item-first.
         feed: node.item.feedGuid,
         key: itemClaim(item, node.item.feedGuid),
         index: indexOf(node.item.tag),
@@ -277,9 +297,6 @@ const fromBaseline = (b: PrivacyBaseline) => ({
   private: [...b.private.feeds.map(showId), ...b.private.items],
 });
 
-const hasEntries = (list: ParsedSingleList) =>
-  list.groups.length > 0 || list.orphanItemGuids.length > 0;
-
 // --- one cycle --------------------------------------------------------------
 
 export function plan(input: {
@@ -322,8 +339,8 @@ export function plan(input: {
       privateRead = parseSingleList(decoded);
     }
   }
-  const hasPublic = hasEntries(publicRead);
-  const hasPrivate = hasEntries(privateRead);
+  const hasPublic = namesFavorites(publicRead);
+  const hasPrivate = namesFavorites(privateRead);
 
   // `resolveMode`: a stored setting wins; otherwise seed from the tag, then
   // from emptiness, and 'off' — publish nothing — when neither can say or the

@@ -52,7 +52,11 @@
  *
  * Ports: app 3011, relays 7791 and 7793, their TLS proxies 7792 and 7794
  * (E2E_APP_PORT, E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07,
- * nip46, pairing or large runs one part. On a failure the app, relay and nak logs are
+ * nip46, item-first, pairing or large runs one part. item-first is PC20-Nostr #59:
+ * an item-first tag another app wrote is read with its own feed, matched by the
+ * pair, and carried byte for byte with no feed-first twin; then the old-copy
+ * phase (vector 35: the second relay, behind and then on a tie, gets the newest
+ * event back unchanged). On a failure the app, relay and nak logs are
  * kept in $TMPDIR/sk-e2e-signers-logs and the path is printed.
  */
 
@@ -95,7 +99,7 @@ const DIST_DIR = '.next-e2e-signers';
 const TOOLS = process.env.E2E_TOOLS_DIR || path.join(os.homedir(), '.cache', 'stablekraft-e2e');
 const HEADED = process.env.E2E_HEADED === '1';
 const ONLY = process.env.E2E_ONLY || '';
-const PARTS = ['nip07', 'nip46', 'pairing', 'large'];
+const PARTS = ['nip07', 'nip46', 'item-first', 'pairing', 'large'];
 if (ONLY && !PARTS.includes(ONLY)) throw new Error(`E2E_ONLY must be one of ${PARTS.join(', ')}, not ${ONLY}`);
 const runs = (part: string) => !ONLY || ONLY === part;
 
@@ -608,6 +612,16 @@ const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, 
 const has = (list: string[][] | null, tag: string[]) => !!list?.some((t) => same(t, tag));
 const feedTag = (guid: string) => ['i', `podcast:guid:${guid}`];
 const itemTag = (feedGuid: string, itemGuid: string) => ['i', `podcast:guid:${feedGuid}`, `podcast:item:guid:${itemGuid}`];
+/** The ITEM-FIRST form (PC20-Nostr #59): item, NIP-73 URL hint or '', feed. This app reads it and never writes it. */
+const itemFirstTag = (itemGuid: string, feedGuid: string, hint = '') => [
+  'i',
+  `podcast:item:guid:${itemGuid}`,
+  hint,
+  `podcast:guid:${feedGuid}`,
+];
+/** Every `i` tag that names this item, in any form. */
+const tagsNaming = (list: string[][] | null, itemGuid: string) =>
+  (list ?? []).filter((t) => t.includes(`podcast:item:guid:${itemGuid}`));
 const entriesFor = (list: string[][] | null, itemGuid: string) =>
   (list ?? []).filter((t) => t[t.length - 1] === `podcast:item:guid:${itemGuid}`);
 
@@ -1323,17 +1337,182 @@ async function reset(ctx: Ctx) {
   await seedList(ctx, Math.max(Math.floor(Date.now() / 1000), (current?.event.created_at ?? 0) + 1));
 }
 
-async function seedList(ctx: Ctx, createdAt: number) {
+async function seedList(ctx: Ctx, createdAt: number, musicRun: string[][] = []) {
   const event = finalizeEvent(
     {
       kind: SINGLE_LIST_KIND,
       created_at: createdAt,
       content: '',
-      tags: [['alt', LIST_ALT], ['medium', 'podcast'], ...ctx.foreign, ['k', 'podcast:guid']],
+      tags: [
+        ['alt', LIST_ALT],
+        ['medium', 'podcast'],
+        ...ctx.foreign,
+        ...(musicRun.length ? [['medium', 'music'], ...musicRun] : []),
+        ['k', 'podcast:guid'],
+        ...(musicRun.length ? [['k', 'podcast:item:guid']] : []),
+      ],
     },
     ctx.sk,
   );
   await relayPublish(event);
+  return event;
+}
+
+/**
+ * Another app's list holds item-first tags (PC20-Nostr #59). This app must read
+ * each one as an item OF THE FEED IT NAMES, match a local track by that pair and
+ * never by the item guid alone, and carry every tag byte for byte — never
+ * rewritten feed-first, never given a feed-first twin. What it adds itself it
+ * still writes feed-first. Before this, the tag was an orphan: matched by item
+ * guid alone, and republished beside a feed-first copy of the same pair.
+ */
+async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
+  const [A, B] = ctx.albums;
+  const held = A.tracks[1]; // a local track of A, named under A
+  const wrong = B.tracks[1]; // a local track of B, named under A: the pair matches no row here
+  const fresh = A.tracks[2]; // favorited on this page, so this app writes it
+  const unknown = crypto.randomUUID(); // no row anywhere: carried, never resolved
+  const HINT = `https://example.invalid/ep/${wrong.guid}?t=1`;
+  const theirs = [itemFirstTag(held.guid, A.guid), itemFirstTag(wrong.guid, A.guid, HINT), itemFirstTag(unknown, A.guid)];
+
+  section('Item-first (PC20-Nostr #59): another app wrote three item-first tags');
+  const user = await ctx.prisma.user.findUnique({ where: { nostrPubkey: ctx.pk } });
+  if (user) {
+    await ctx.prisma.favoriteAlbum.deleteMany({ where: { userId: user.id } });
+    await ctx.prisma.favoriteTrack.deleteMany({ where: { userId: user.id } });
+  }
+  const current = await readList(ctx);
+  const seeded = await seedList(
+    ctx,
+    Math.max(Math.floor(Date.now() / 1000), (current?.event.created_at ?? 0) + 1),
+    theirs,
+  );
+  note(`seeded: ${theirs.map((t) => JSON.stringify(t).slice(0, 60) + '…').join(' ')}`);
+
+  // A fresh context: no stored mode, no published record from the runs above.
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const p = await openPage(browser, browserContextId);
+  ctx.diag = async () => `page console (favorites lines, last 25):\n${p.consoleLines.slice(-25).join('\n')}`;
+  await signIn(p, 'bunker', ctx, bunkerUri);
+
+  // The reconcile runs on load and writes rows from the pairs it can match.
+  await until(
+    () => rows(ctx).then((r) => (r.tracks.some(isTrack(held)) ? true : null)),
+    90000,
+    'the reconcile to favorite the item-first track',
+  );
+  await sleep(5000); // let the whole reconcile land before reading what it did NOT add
+  await checkRows(ctx, { albums: [], tracks: [held] }, 'after the reconcile (the item-first track matched by its pair, the wrong-feed one not)');
+  const r1 = await rows(ctx);
+  check(!r1.tracks.some(isTrack(wrong)), `"${wrong.title}" of ${B.title}, named under ${A.title}, was NOT favorited by its item guid alone`);
+
+  const carried = (v: ListView, when: string) => {
+    for (const t of theirs) check(has(v.pub, t), `${when}: ${t[1].slice(0, 30)}… is carried byte for byte (hint ${t[2] ? 'kept' : "''"})`);
+    for (const g of [held.guid, wrong.guid, unknown]) {
+      const n = tagsNaming(v.pub, g);
+      check(n.length === 1, `${when}: one tag names ${g.slice(0, 8)}…, no feed-first twin (${n.length})`);
+    }
+    check(!has(v.pub, feedTag(A.guid)), `${when}: no feed entry for ${A.title} was invented`);
+    check(v.event.tags.some((t) => t[0] === 'k' && t[1] === 'podcast:item:guid'), `${when}: the list still declares k podcast:item:guid`);
+  };
+
+  // The page's own push. The seeded list is not banded (the podcast run holds a
+  // feed above an artist), so this writer republishes it once.
+  const pushed = await waitList(ctx, (v) => v.event.created_at > seeded.created_at, 'the push after the reconcile', 60000);
+  check(pushed.event.created_at > seeded.created_at, `the push is dated after the copy it read (${pushed.event.created_at} > ${seeded.created_at})`);
+  carried(pushed, 'after the push');
+  checkForeign(ctx, pushed, 'public');
+
+  section('Item-first: favorite a new track of the same album here');
+  await openAlbum(p, A);
+  await waitHeart(p, A, held.title, true, 30000);
+  ok(`the page shows "${held.title}" as favorited`);
+  await tapHeart(p, A, fresh.title);
+  await waitHeart(p, A, fresh.title, true);
+  const v = await afterTap(ctx, p, A, (x) => has(x.pub, itemTag(A.guid, fresh.guid)), `"${fresh.title}" feed-first`);
+  check(has(v.pub, itemTag(A.guid, fresh.guid)), `"${fresh.title}" is written feed-first, the form this app originates`);
+  check(tagsNaming(v.pub, fresh.guid).length === 1, `"${fresh.title}" is named once`);
+  carried(v, 'after the heart tap');
+  await checkRows(ctx, { albums: [], tracks: [held, fresh] }, 'after the heart tap');
+
+  section('Item-first: a reload republishes nothing');
+  const before = v.event.id;
+  await openAlbum(p, A);
+  await sleep(15000);
+  const after = await readList(ctx);
+  check(after?.event.id === before, `the list is the same event after a reload and 15s (${after?.event.id.slice(0, 12)}…)`);
+  return p;
+}
+
+/**
+ * The old-copy rule (PC20-Nostr vector 35). One relay holds an OLDER copy of the
+ * list, then one a copy with the same `created_at` and a HIGHER `id`, while the main
+ * relay holds the newest. A page load reads both, and must send the newest event
+ * to the one that is behind EXACTLY AS READ: the same `id`, `sig`,
+ * `created_at`, tags and `content`, with no signer call and no new publish.
+ */
+async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
+  const [A] = ctx.albums;
+  section('Old copy (PC20-Nostr vector 35): a relay that is behind gets the newest event back, unchanged');
+  const current = (await readList(ctx)) ?? fatal('no list on the main relay');
+  const at = Math.max(Math.floor(Date.now() / 1000), current.event.created_at + 1);
+  // The same list, newer: the page reads it, finds nothing to change, and so
+  // publishes nothing — anything that lands on the other relays is the resend.
+  const newest = finalizeEvent(
+    { kind: SINGLE_LIST_KIND, created_at: at, content: current.event.content, tags: current.event.tags },
+    ctx.sk,
+  );
+  await relayPublish(newest, RELAY_WS);
+  const held = async (url: string) =>
+    (await relayRequest({ kinds: [SINGLE_LIST_KIND], authors: [ctx.pk] }, url))[0] ?? null;
+  const staleBefore = await held(BIG_WS);
+  check(!!staleBefore && staleBefore.created_at < newest.created_at, `the second relay holds an older copy (${staleBefore?.created_at} < ${newest.created_at})`);
+  const signs = () => (tail(nakLog, 5000).match(/sign_event/g) ?? []).length;
+  const signsBefore = signs();
+
+  // Load the page, and expect `want` on the second relay exactly as it was signed.
+  const loadAndExpect = async (want: Event, name: string) => {
+    const loadedAt = (Date.now() - STARTED) / 1000;
+    await openAlbum(p, A);
+    await until(() => held(BIG_WS).then((e) => (e?.id === want.id ? true : null)), 60000, `the relay that was ${name} to hold the newest event`);
+    const e = (await held(BIG_WS))!;
+    check(
+      e.sig === want.sig && e.created_at === want.created_at &&
+        JSON.stringify(e.tags) === JSON.stringify(want.tags) && e.content === want.content,
+      `the relay that was ${name} now holds the newest event byte for byte (same id, sig, created_at, tags, content)`,
+    );
+    await sleep(5000);
+    const main = await readList(ctx);
+    check(main?.event.id === want.id, `no new publish: the main relay still holds ${want.id.slice(0, 8)}… (${main?.event.id.slice(0, 8)}…)`);
+    check(signs() === signsBefore, `the signer was not asked: nak sign_event count ${signsBefore} -> ${signs()}`);
+    const sent = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= loadedAt);
+    check(sent.length >= 1, `the page logged the resend (${sent.length} line(s))`);
+  };
+  await loadAndExpect(newest, 'behind');
+
+  section('Old copy: the second relay on a tie, with a higher id');
+  const sameSecond = (extra: string[][]) =>
+    finalizeEvent(
+      { kind: SINGLE_LIST_KIND, created_at: at + 1, content: current.event.content, tags: [...current.event.tags, ...extra] },
+      ctx.sk,
+    );
+  const winner = sameSecond([]);
+  let tie: Event;
+  do {
+    tie = sameSecond([['i', `podcast:guid:${crypto.randomUUID()}`]]);
+  } while (tie.id <= winner.id);
+  await relayPublish(winner, RELAY_WS);
+  await relayPublish(tie, BIG_WS);
+  check((await held(BIG_WS))?.id === tie.id, `the second relay holds the same created_at with a higher id (${tie.id.slice(0, 8)}… > ${winner.id.slice(0, 8)}…)`);
+  await loadAndExpect(winner, 'on a tie');
+
+  section('Old copy: every relay current, so a reload sends nothing');
+  const reloadAt = (Date.now() - STARTED) / 1000;
+  await openAlbum(p, A);
+  await sleep(10000);
+  const again = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= reloadAt);
+  check(again.length === 0, `no resend once every relay holds the newest event (${again.length} line(s))`);
+  check((await readList(ctx))?.event.id === winner.id, 'and still no new publish');
 }
 
 // ---------------------------------------------------------------------------
@@ -1899,6 +2078,23 @@ async function main() {
   const { prompts } = await setUpNos2x(browser, nos2xDir, nip19.nsecEncode(sk));
   ok(`Chrome ${(await browser.send('Browser.getVersion')).product}, nos2x loaded with the throwaway key through its options page`);
 
+  // A nak bunker on the throwaway key, started once and shared by the NIP-46
+  // run and the item-first phase.
+  let bunker: string | null = null;
+  const nakLog = path.join(RUN, 'nak.log');
+  const startBunker = async () => {
+    if (bunker) return bunker;
+    const secret = crypto.randomBytes(16).toString('hex');
+    start('nak bunker', nak, ['bunker', '-s', secret, RELAY_WS], {
+      env: { NOSTR_SECRET_KEY: skHex },
+      log: nakLog,
+    });
+    const announced = await until(() => tail(nakLog, 50).match(/bunker:\/\/([0-9a-f]{64})/)?.[1], 20000, 'nak to print its bunker URI');
+    check(announced === pk, 'nak bunker serves the throwaway key');
+    bunker = `bunker://${pk}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${secret}`;
+    return bunker;
+  };
+
   // ---------------------------------------------------------------- NIP-07
   if (runs('nip07')) {
     const p7 = await openPage(browser);
@@ -1923,15 +2119,7 @@ async function main() {
   if (runs('nip46')) {
     section('NIP-46 (nak bunker): start from the same line');
     await reset(ctx);
-    const secret = crypto.randomBytes(16).toString('hex');
-    const nakLog = path.join(RUN, 'nak.log');
-    start('nak bunker', nak, ['bunker', '-s', secret, RELAY_WS], {
-      env: { NOSTR_SECRET_KEY: skHex },
-      log: nakLog,
-    });
-    const announced = await until(() => tail(nakLog, 50).match(/bunker:\/\/([0-9a-f]{64})/)?.[1], 20000, 'nak to print its bunker URI');
-    check(announced === pk, 'nak bunker serves the throwaway key');
-    const bunkerUri = `bunker://${pk}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${secret}`;
+    const bunkerUri = await startBunker();
     // A fresh browser context: no nos2x, no window.nostr, no stored session or published record.
     const { browserContextId } = await browser.send('Target.createBrowserContext');
     const p46 = await openPage(browser, browserContextId);
@@ -1947,6 +2135,13 @@ async function main() {
       check(nakText.includes(method), `nak handled ${method}`);
     }
     await p46.close();
+  }
+
+  // ---------------------------------------------------------------- item-first
+  if (runs('item-first')) {
+    const p = await itemFirstPhase(ctx, browser, await startBunker());
+    await resendPhase(ctx, p, nakLog);
+    await p.close();
   }
 
   section('Isolation');

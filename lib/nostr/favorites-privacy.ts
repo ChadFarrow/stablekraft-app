@@ -61,6 +61,7 @@ import {
   tagsFromNodes,
   withVisibility,
 } from './favorites-single-list';
+import { parseItemGuid } from './pc20-identifiers';
 
 /**
  * Where this device puts new favorites.
@@ -422,23 +423,29 @@ function mergeMovedNodes(here: ListNode[], moving: ListNode[]): ListNode[] {
  * can legitimately be a placement group in one half and a favorite in the
  * other, and counting that as "in both halves" would report a defect that is
  * not there.
+ *
+ * EVERY FORM OF AN ITEM COUNTS: the pair, feed-first or item-first (an `item`
+ * node), an item under a group, and a `loose` tag that names one (a legacy
+ * orphan, or a URL hint with no feed). `withoutCarried` decides from this what
+ * must not reach the public tags, so a form that is missed here is an encrypted
+ * favorite published in the clear. Until 2026-12-19 only groups and orphans
+ * counted, and every item that named its own feed was missed.
  */
 function namedFavoritesIn(nodes: ListNode[]): { feeds: Set<string>; items: Set<string> } {
   const feeds = new Set<string>();
   const items = new Set<string>();
   for (const node of nodes) {
-    if (node.t !== 'group') continue;
-    if (node.group.itemGuids.length === 0) feeds.add(node.group.feedGuid);
-    for (const guid of node.group.itemGuids) items.add(guid);
+    if (node.t === 'item') {
+      items.add(node.item.itemGuid);
+    } else if (node.t === 'group') {
+      if (node.group.itemGuids.length === 0) feeds.add(node.group.feedGuid);
+      for (const guid of node.group.itemGuids) items.add(guid);
+    } else {
+      const guid = node.loose.tag[0] === 'i' ? parseItemGuid(node.loose.tag[1] ?? '') : null;
+      if (guid) items.add(guid);
+    }
   }
   return { feeds, items };
-}
-
-/** The same, for a parse — which also knows about items above the first group. */
-function namedFavorites(list: ParsedSingleList): { feeds: Set<string>; items: Set<string> } {
-  const named = namedFavoritesIn(list.nodes);
-  for (const guid of list.orphanItemGuids) named.items.add(guid);
-  return named;
 }
 
 /**
@@ -447,8 +454,17 @@ function namedFavorites(list: ParsedSingleList): { feeds: Set<string>; items: Se
  * are comparable: itemless groups plus items, placements excluded.
  */
 export function countNamedFavorites(list: ParsedSingleList): number {
-  const named = namedFavorites(list);
+  const named = namedFavoritesIn(list.nodes);
   return named.feeds.size + named.items.size;
+}
+
+/**
+ * Does this half hold any favorite? What the mode decisions ask. Read from the
+ * nodes and never from `groups` and `orphanItemGuids`: those hold what the sync
+ * can RESOLVE, and an encrypted entry it cannot resolve is still encrypted.
+ */
+export function namesFavorites(list: ParsedSingleList): boolean {
+  return countNamedFavorites(list) > 0;
 }
 
 /**
@@ -491,9 +507,9 @@ function withoutCarried(
   carried: ParsedSingleList,
   activeRead: ParsedSingleList
 ): SingleListGroup[] {
-  const theirs = namedFavorites(carried);
+  const theirs = namedFavoritesIn(carried.nodes);
   if (theirs.feeds.size === 0 && theirs.items.size === 0) return local;
-  const ours = namedFavorites(activeRead);
+  const ours = namedFavoritesIn(activeRead.nodes);
 
   const out: SingleListGroup[] = [];
   for (const group of local) {

@@ -224,6 +224,26 @@ test('the newest revision wins across relays, not the first to answer', async ()
   assert.deepEqual(idsOf(r.event), [A, B]);
 });
 
+test('each relay that returned a copy is a row, with ITS newest copy (vector 35 input)', async () => {
+  // The old-copy rule needs to know WHICH relay is behind, so the read keeps
+  // one row per relay that returned a copy. A relay that answered with nothing,
+  // a silent one, and a foreign event are not rows.
+  const old = makeEvent(mySk, 1000, [A]);
+  const newest = makeEvent(mySk, 2000, [A, B]);
+  const stale = await startRelay({ mode: 'serve', events: [old, makeEvent(theirSk, 9000, [A])] });
+  const fresh = await startRelay({ mode: 'serve', events: [makeEvent(mySk, 1500, [B]), newest] });
+  const empty = await startRelay({ mode: 'eose' });
+  const silent = await startRelay({ mode: 'silent' });
+  const r = await read([stale, fresh, empty, silent], 3000);
+
+  assert.equal(r.event!.id, newest.id);
+  assert.equal(r.copies.length, 2, 'a relay with no copy, or a foreign one only, became a row');
+  const rowOf = (url: string) => r.copies.find((c) => c.relay === url);
+  assert.equal(rowOf(stale)?.event.id, old.id, "the stale relay's row is not its own copy");
+  assert.equal(rowOf(fresh)?.event.id, newest.id, "the current relay's row is not its newest copy");
+  assert.equal(rowOf(fresh)!.event, r.event, 'the row holds the very event the read chose');
+});
+
 test('one live relay is enough — a silent one alongside it does not lose the event', async () => {
   const silent = await startRelay({ mode: 'silent' });
   const live = await startRelay({ mode: 'serve', events: [makeEvent(mySk, 1000, [A])] });

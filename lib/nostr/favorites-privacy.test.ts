@@ -11,6 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   EMPTY_BASELINE,
@@ -24,6 +25,7 @@ import {
   wireContradictsMode,
   withdrawalPlan,
   type PrivacyBaseline,
+  namesFavorites,
 } from './favorites-privacy';
 import {
   EMPTY_PARSED,
@@ -743,6 +745,73 @@ test('an adopted foreign private entry is NOT republished as a public tag', () =
     [],
     'and we do not claim an entry we did not publish'
   );
+});
+
+test('an adopted private TRACK is not republished as a public tag, whichever item form names it', () => {
+  // The test above uses a feed entry, and the guard read only `group` nodes: an
+  // item entry that names its own feed passed it. Found by the review gate of
+  // #356 (2026-12-19), by reading, before any app wrote item-first. The list has
+  // no `visibility` tag and entries in both halves, so no gate stops the publish.
+  const feed = showId(FOREIGN);
+  const item = itemId('t1');
+  const forms: Record<string, string[]> = {
+    'item-first': ['i', item, '', feed],
+    'feed-first': ['i', feed, item],
+    'item with a URL hint only': ['i', item, 'https://example.invalid/t1'],
+    'legacy, two elements': ['i', item],
+  };
+  for (const [name, tag] of Object.entries(forms)) {
+    const plan = publishPlan({
+      mode: 'public',
+      publicRead: halfWith(MUSIC_A),
+      privateRead: parseSingleList([['medium', 'music'], tag]),
+      local: groupForSingleList([track('t1', FOREIGN, 'music')]),
+      baseline: EMPTY_BASELINE,
+    });
+    assert.equal(
+      plan.tags.some((t) => t.includes(item)),
+      false,
+      `${name}: an encrypted track reached the public tags`
+    );
+    assert.ok(
+      plan.privateTags!.some((t) => JSON.stringify(t) === JSON.stringify(tag)),
+      `${name}: it stays where its writer put it, byte for byte`
+    );
+    assert.deepEqual(plan.baseline.public.items, [], `${name}: and we do not claim it`);
+    assert.equal(plan.inBothHalves, 0, `${name}: it is in one half`);
+    assert.equal(plan.carriedInOtherHalf, 1, `${name}: the count on screen names it`);
+  }
+});
+
+test('an encrypted half is not empty while it names an item, in any form', () => {
+  // `projectNodes` calls only the two-element tag an orphan, so a half that held
+  // nothing but items with a URL hint read as empty through `groups` and
+  // `orphanItemGuids`: a device set to public got no stop on an untagged list,
+  // and one with no stored mode adopted public without asking.
+  const item = itemId('t1');
+  for (const tag of [
+    ['i', item, 'https://example.invalid/t1'],
+    ['i', item, '', showId(FOREIGN)],
+    ['i', showId(FOREIGN), item],
+    ['i', item],
+  ]) {
+    const name = JSON.stringify(tag.slice(2));
+    const hasPrivate = namesFavorites(parseSingleList([tag]));
+    assert.equal(hasPrivate, true, `${name}: the half reads as empty`);
+    assert.equal(
+      publishGate({ stored: 'public', privateHalfUsable: true, hasPublic: false, hasPrivate, intent: 'auto' }).publish,
+      false,
+      `${name}: a device set to public published over an encrypted list`
+    );
+    assert.equal(seedModeFromWire(true, hasPrivate), null, `${name}: the mode was adopted without a question`);
+  }
+  assert.equal(namesFavorites(EMPTY_PARSED), false);
+  assert.equal(namesFavorites(parseSingleList([['alt', LIST_ALT], ['medium', 'music']])), false);
+
+  // Both decisions in the sync must ask this, not a projection of the list.
+  const source = readFileSync('lib/nostr/favorites-sync-client.ts', 'utf8');
+  assert.equal(source.match(/const hasPrivate = namesFavorites\(privateHalf\.list\);/g)?.length, 2);
+  assert.equal(source.match(/const hasPublic = namesFavorites\(read\);/g)?.length, 2);
 });
 
 test('claimedByBaseline keeps our items and drops the rest of the group', () => {

@@ -41,6 +41,7 @@ import {
   type SingleListGroup,
 } from './favorites-single-list';
 import { RelayManager, resolvePublishRelays } from './relay';
+import { resendTargets, resentKey } from './replaceable-copy';
 import { FAVORITE_STATUSES_INVALIDATED_EVENT } from '../favorite-status-cache';
 import { npubToPublicKey } from './keys';
 import { isUsable, readPrivateHalf, type PrivateHalf } from './favorites-private-half';
@@ -48,6 +49,7 @@ import {
   EMPTY_BASELINE,
   parseBaseline,
   countNamedFavorites,
+  namesFavorites,
   publishGate,
   publishPlan,
   reconcileInput,
@@ -420,6 +422,56 @@ async function publishToRelays(event: any, relayUrls: string[]): Promise<SyncFai
   }
 }
 
+/** `relay event-id` pairs already sent back in this page's life. */
+const resentToRelay = new Set<string>();
+
+/**
+ * THE OLD-COPY RULE (PC20-Nostr `pc20-favorites.md`, "Which copy is the list";
+ * vector 35). A relay that was down when the list was published keeps its old
+ * copy, and an app that reads only that relay reads an old list. So when a read
+ * finds a relay holding an older copy, send that relay the newest event we read
+ * — THE SAME SIGNED EVENT: no new `created_at`, no new signature, no signer
+ * prompt. A relay replaces a copy only with a newer one, so it cannot lose an
+ * entry, and it is not a publish under rule 5 because nothing is signed.
+ *
+ * Only relays that RETURNED an older copy are sent it, and only relays from the
+ * read set, which is the publish set (`resolveRelays`) — so under
+ * `dev:isolated` it can reach a loopback relay only. Only a device that writes
+ * the list sends it: a stored mode of `'off'` (the user said stop, the withdraw
+ * included) or no answer yet sends nothing. Each (relay, event) pair is sent at
+ * most once per page, so a relay that refuses it is not asked on every read.
+ * Fire and forget: the read sits on the path to the signing prompt, and a late
+ * arrival is harmless.
+ */
+function resendToOlderCopies(pubkey: string, read: SingleList): void {
+  const plan = read.resend;
+  if (!plan || plan.relays.length === 0 || typeof window === 'undefined') return;
+  const mode = getFavoritesPrivacy(pubkey);
+  const relays = resendTargets({
+    plan,
+    pubkey,
+    writes: mode === 'public' || mode === 'private',
+    sent: resentToRelay,
+  });
+  if (relays.length === 0) return;
+  for (const r of relays) resentToRelay.add(resentKey(r, plan.event.id));
+  void publishToRelays(plan.event, relays)
+    .then((refused) =>
+      // `warn`, not `log`: production strips `log`.
+      console.warn(
+        `🔁 Favorites: sent the newest list (${plan.event.id.slice(0, 8)}…) unchanged to ${relays.length} relay(s) holding an older copy — ${!refused ? 'stored' : 'not stored'}`
+      )
+    )
+    .catch(() => {});
+}
+
+/** `fetchSingleList`, then the old-copy rule on what it found. */
+async function readSingleList(pubkey: string, relayUrls: string[]): Promise<SingleList> {
+  const read = await fetchSingleList(pubkey, relayUrls);
+  resendToOlderCopies(pubkey, read);
+  return read;
+}
+
 const SINGLE_LIST_DIGEST_PREFIX = 'sk_single_list_digest';
 const SINGLE_LIST_PUBLISHED_PREFIX = 'sk_single_list_published';
 
@@ -644,8 +696,8 @@ function resolveMode(pubkey: string, read: SingleList, privateHalf: PrivateHalf)
   // and the second one would seed `'public'` over a private account.
   if (!isUsable(privateHalf)) return 'off';
 
-  const hasPublic = read.groups.length > 0 || read.orphanItemGuids.length > 0;
-  const hasPrivate = privateHalf.list.groups.length > 0 || privateHalf.list.orphanItemGuids.length > 0;
+  const hasPublic = namesFavorites(read);
+  const hasPrivate = namesFavorites(privateHalf.list);
 
   // THE STATED MODE FIRST. `seedModeFromWire` reads emptiness, which answers
   // for every list that has entries and cannot answer for one that has none —
@@ -988,7 +1040,7 @@ export async function syncSharedFavoritesNow(opts: {
           failure = 'app';
           throw error;
         }),
-        timer.time('read', fetchSingleList(opts.pubkey, relayUrls)),
+        timer.time('read', readSingleList(opts.pubkey, relayUrls)),
       ]);
     } catch (error) {
       console.warn('⚠️ Favorites: could not load what to publish —', error);
@@ -1016,9 +1068,8 @@ export async function syncSharedFavoritesNow(opts: {
     // this app was left on Private for an account made entirely public from
     // Boost Me Bitch, and the next load would have moved 287 entries into
     // `content` with nothing on screen and no user action.
-    const hasPublic = read.groups.length > 0 || read.orphanItemGuids.length > 0;
-    const hasPrivate =
-      privateHalf.list.groups.length > 0 || privateHalf.list.orphanItemGuids.length > 0;
+    const hasPublic = namesFavorites(read);
+    const hasPrivate = namesFavorites(privateHalf.list);
     const stored = getFavoritesPrivacy(opts.pubkey);
     const gate = publishGate({
       stored,
@@ -1116,7 +1167,7 @@ export async function withdrawFromSharedFavorites(opts: {
   setFavoritesPrivacy(opts.pubkey, 'off');
 
   const relayUrls = resolveRelays(opts.relays);
-  const read = await fetchSingleList(opts.pubkey, relayUrls);
+  const read = await readSingleList(opts.pubkey, relayUrls);
   if (!read.trustworthy) {
     console.warn('⚠️ Favorites: relay read was degraded — not withdrawing');
     setSyncHealth('write', 'relays');
@@ -1266,7 +1317,7 @@ async function runPull(opts: {
   relays?: string[];
 }): Promise<PullResult> {
   const relayUrls = resolveRelays(opts.relays);
-  const shared = await fetchSingleList(opts.pubkey, relayUrls);
+  const shared = await readSingleList(opts.pubkey, relayUrls);
   if (!shared.trustworthy) {
     console.warn('⚠️ Favorites: relay read was degraded — not reconciling');
     setSyncHealth('read', 'relays');
