@@ -5,7 +5,7 @@ Read before you edit `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays
 - **A request to sign a list is larger than the list, and the relay measures the request.** NIP-46 puts the event to
   be signed in another event. NIP-44 pads a plaintext above 40,960 bytes to 49,152 and base64 adds a third, so from
   about 38 KB of list the kind 24133 event is 66 KB. strfry refuses an event above 65,536 bytes by default, and
-  `wss://nos.lol` does: of 19,000 events read there on 2026-12-19 none was larger. The list itself (40.5 KB, 464
+  `wss://nos.lol` does: of 15,000 events read there on 2026-12-19 none was larger. The list itself (40.5 KB, 464
   entries) fits every relay, so a relay probe, a read and a small signature all look healthy. The signer's ANSWER
   is 273 bytes larger again, so there is a narrow band where the request passes and the answer is refused.
 - **So the pairing link names TWO relays, and one of them must take large events** (`pairingRelays`: nos.lol, then
