@@ -19,6 +19,14 @@
  * persistence. Restarting the process empties it, which is usually what you
  * want between cases.
  *
+ * A REAL RELAY SAYS NO, and two of its refusals can be switched on here:
+ *   MAX_EVENT_BYTES=65536   refuse a larger event, in strfry's words ("invalid:
+ *                           event too large: N"). 65536 is strfry's default and
+ *                           what wss://nos.lol enforces. It applies to every
+ *                           kind, so to a NIP-46 request (kind 24133) as well.
+ *   REFUSE_KINDS=10333      refuse these kinds ("blocked: kind not allowed").
+ * Each refusal is printed, so a test can prove what the relay turned down.
+ *
  * Usage:
  *   npm run relay                 # ws://127.0.0.1:7777
  *   PORT=8888 npm run relay
@@ -27,6 +35,8 @@
 import { WebSocketServer } from 'ws';
 
 const PORT = Number(process.env.PORT || 7777);
+const MAX_EVENT_BYTES = Number(process.env.MAX_EVENT_BYTES || 0);
+const REFUSE_KINDS = new Set((process.env.REFUSE_KINDS || '').split(',').filter(Boolean).map(Number));
 
 /**
  * Every event this relay holds, newest first is NOT guaranteed — filters sort
@@ -41,6 +51,18 @@ const isReplaceable = (kind) => kind === 0 || kind === 3 || (kind >= 10000 && ki
 /** Addressable: one per (kind, pubkey, d-tag). Includes the 30078/34139 events. */
 const isAddressable = (kind) => kind >= 30000 && kind < 40000;
 
+/** Ephemeral (NIP-01): passed on to live subscriptions, never stored. NIP-46's
+ *  kind 24133 is one, so a reader that subscribes too late misses the answer. */
+const isEphemeral = (kind) => kind >= 20000 && kind < 30000;
+
+/** Why this relay turns the event down, or '' when it does not. */
+function refusal(event) {
+  const bytes = Buffer.byteLength(JSON.stringify(event));
+  if (MAX_EVENT_BYTES && bytes > MAX_EVENT_BYTES) return `invalid: event too large: ${bytes}`;
+  if (REFUSE_KINDS.has(event.kind)) return 'blocked: kind not allowed';
+  return '';
+}
+
 const dTagOf = (event) => event.tags.find((t) => t[0] === 'd')?.[1] ?? '';
 
 /**
@@ -51,6 +73,7 @@ const dTagOf = (event) => event.tags.find((t) => t[0] === 'd')?.[1] ?? '';
  * forgets to advance the timestamp fails here instead of silently passing.
  */
 function store(event) {
+  if (isEphemeral(event.kind)) return { ok: true, message: '' };
   const replaces = isReplaceable(event.kind)
     ? (e) => e.kind === event.kind && e.pubkey === event.pubkey
     : isAddressable(event.kind)
@@ -136,7 +159,9 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify(['OK', event?.id ?? '', false, 'invalid: malformed event']));
         return;
       }
-      const { ok, message } = store(event);
+      const no = refusal(event);
+      if (no) console.log(`refused kind ${event.kind}: ${no}`);
+      const { ok, message } = no ? { ok: false, message: no } : store(event);
       ws.send(JSON.stringify(['OK', event.id, ok, message]));
       if (!ok) return;
       // Fan out to everyone still subscribed, this socket included.

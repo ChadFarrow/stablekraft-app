@@ -1,15 +1,23 @@
 'use client';
 
 import { useCallback, useState, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
 import { useNostr } from '@/contexts/NostrContext';
 import {
+  getSharedSyncFailure,
   getSharedSyncStatus,
   pullSharedFavorites,
   subscribeSharedSyncStatus,
 } from '@/lib/nostr/favorites-sync-client';
+import { syncFailureNotice } from '@/lib/nostr/favorites-sync-failure';
+
+const LoginModal = dynamic(() => import('@/components/Nostr/LoginModal'), { ssr: false });
 
 /**
- * "We couldn't reach the relays" made visible.
+ * "The cross-app sync has stopped" made visible, with the reason and an action
+ * that helps for that reason (`syncFailureNotice`). It said "Couldn't reach the
+ * relays" for every failure until 2026-12-19, while the relays were fine and the
+ * list was too large for the signer's relay — and its Retry could never work.
  *
  * The cross-app sync handles a degraded read correctly and silently: it
  * reconciles nothing, publishes nothing, and leaves this device's favorites
@@ -44,7 +52,10 @@ export default function SharedFavoritesNotice() {
     // Server render has no status; the notice is client-only by nature.
     () => 'idle' as const
   );
+  const failure = useSyncExternalStore(subscribeSharedSyncStatus, getSharedSyncFailure, () => null);
   const [retrying, setRetrying] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const notice = syncFailureNotice(failure);
 
   const retry = useCallback(async () => {
     if (!user?.id || !user?.nostrPubkey) return;
@@ -56,6 +67,12 @@ export default function SharedFavoritesNotice() {
     if (user.loginType === 'nip05') return;
     setRetrying(true);
     try {
+      // A remote signer whose own subscription died looks alive from here. The pull
+      // runs whatever the answer: it sets the status, also when the signer is away.
+      if (notice.action === 'reconnect') {
+        const { reconnectSignerManually } = await import('@/lib/nostr/signer-reconnect');
+        await reconnectSignerManually().catch(() => null);
+      }
       // Single-flight inside the client, so a double-tap joins the run already
       // going rather than starting a second read-merge-publish cycle. Adding a
       // retry is what makes concurrent pulls reachable in the first place.
@@ -69,7 +86,7 @@ export default function SharedFavoritesNotice() {
     } finally {
       setRetrying(false);
     }
-  }, [user?.id, user?.nostrPubkey, user?.relays, user?.loginType]);
+  }, [user?.id, user?.nostrPubkey, user?.relays, user?.loginType, notice.action]);
 
   if (!isAuthenticated || !user?.nostrPubkey) return null;
 
@@ -80,26 +97,23 @@ export default function SharedFavoritesNotice() {
   // `retrying` keeps the mount-time pull silent, which is the point of not
   // rendering 'syncing' in general.
   const isRetrying = retrying && (status === 'syncing' || status === 'degraded');
-  if (status !== 'degraded' && !isRetrying) return null;
+  if (status !== 'degraded' && !isRetrying && !signingIn) return null;
 
   return (
     <div
       role="status"
-      className="flex items-center justify-between gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-200"
+      className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-200"
     >
-      <span>
-        {retrying
-          ? 'Reaching the relays…'
-          : "Couldn't reach the relays — your favorites are up to date on this device, but cross-app sync is paused."}
-      </span>
+      <span className="min-w-0">{retrying ? 'Trying again…' : notice.text}</span>
       <button
         type="button"
-        onClick={retry}
+        onClick={notice.action === 'sign-in' ? () => setSigningIn(true) : retry}
         disabled={retrying}
-        className="flex-shrink-0 underline underline-offset-2 hover:text-yellow-100 disabled:opacity-40"
+        className="min-h-[32px] flex-shrink-0 underline underline-offset-2 hover:text-yellow-100 disabled:opacity-40"
       >
-        {retrying ? 'Retrying…' : 'Retry'}
+        {retrying ? 'Retrying…' : notice.label}
       </button>
+      {signingIn && <LoginModal onClose={() => setSigningIn(false)} />}
     </div>
   );
 }
