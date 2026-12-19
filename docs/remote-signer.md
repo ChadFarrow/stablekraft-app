@@ -31,8 +31,9 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   cookie, with one line: "Please sign in again with your signer app." `savedSignIn` decides. A `bunker://` sign-in is
   asked first, for `PROVE_LIMIT_MS`, and stays when its signer answers for the same account. Extension, NIP-55 and
   NIP-05 sign-ins are not touched, and nothing but the sign-in is removed from the browser. The proof of a SIGN-IN is
-  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days. Out of reach of this app's
-  server, the sign-in is left for the next load, because its cookie could not be ended.
+  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days. When the
+  logout request gets no OK, the sign-in is left for the next load, because its cookie could not be ended. A signer
+  that answers after the limit saves nothing: a request to it waits 120 s, and the sign-in has ended by then.
 - **Every restore goes through `restoreSigner`** (`nip46-client.ts`). It refuses a connection without `proven` and
   closes the client when the restore fails; before, each of five callers had its own copy and left the sockets open.
 - **The wallet backup is for a sign-in in which a signer signed for the account** (`backupAccess`, `SIGNED_LOGINS`: a

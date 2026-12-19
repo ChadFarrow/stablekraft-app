@@ -204,18 +204,11 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     if (!navigator.onLine) return true;
     if (ask) {
       const { proveSavedSignIn } = await import('@/lib/nostr/signer-reconnect');
-      const proved = await Promise.race([
-        proveSavedSignIn(account).catch(() => false),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PROVE_LIMIT_MS)),
-      ]);
-      if (proved) return savedSignIn(account, loginType) === 'holds';
+      if (await proveSavedSignIn(account, PROVE_LIMIT_MS)) return savedSignIn(account, loginType) === 'holds';
     }
     const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
-    try {
-      await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' });
-    } catch {
-      return true;
-    }
+    const ended = await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => null);
+    if (!ended?.ok) return true;
     logout();
     clearNIP46ConnectionForUser(account);
     toast.info(SIGN_IN_AGAIN, { duration: 15_000 });

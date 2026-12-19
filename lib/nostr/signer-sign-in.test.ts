@@ -51,3 +51,31 @@ test('extension, NIP-55 and read-only sign-ins stay, whatever connection is save
   store.clear();
   assert.equal(savedSignIn(ACCOUNT, null), 'holds', 'no type and no connection');
 });
+
+test('a bunker:// signer that answers after the limit saves nothing and leaves no client open', async () => {
+  const { proveSavedSignIn } = await import('./signer-reconnect');
+  const { getUnifiedSigner } = await import('./signer');
+  (globalThis as any).window = globalThis;
+  const signer = getUnifiedSigner() as any;
+  let closed = 0;
+  const client = {
+    getConnection: () => ({ signerUrl: 'bunker://x', token: 't', pubkey: ACCOUNT, proven: true, connected: true }),
+    disconnect: async () => void closed++,
+  };
+  let answersAfter = 60;
+  signer.ensureInitialized = () => new Promise((done) => setTimeout(done, answersAfter));
+  signer.getNIP46Client = () => client;
+  try {
+    assert.equal(await proveSavedSignIn(ACCOUNT, 10), false);
+    await new Promise((done) => setTimeout(done, 100));
+    assert.equal(closed, 1);
+    assert.equal(store.has(CONNECTION_KEY), false, 'the ended sign-in is not written back');
+
+    answersAfter = 0;
+    assert.equal(await proveSavedSignIn(OTHER, 1000), false, 'the signer holds another account');
+    assert.equal(await proveSavedSignIn(ACCOUNT, 1000), true);
+    assert.equal(savedSignIn(ACCOUNT, 'nsecbunker'), 'holds');
+  } finally {
+    delete (globalThis as any).window;
+  }
+});

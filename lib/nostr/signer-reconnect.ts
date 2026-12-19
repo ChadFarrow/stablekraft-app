@@ -180,15 +180,35 @@ async function restoreNIP46Connection(
   }
 }
 
-/** A saved `bunker://` sign-in without `proven`: does its signer answer now, for this account? */
-export async function proveSavedSignIn(account: string): Promise<boolean> {
+/**
+ * A saved `bunker://` sign-in without `proven`: does its signer answer within `limitMs`, for
+ * this account? After that the sign-in has ended, so a late answer saves nothing and leaves
+ * no client open (a request to a signer waits 120 s).
+ */
+export async function proveSavedSignIn(account: string, limitMs: number): Promise<boolean> {
   const signer = getUnifiedSigner();
-  await signer.ensureInitialized(); // Restores the saved connection, which asks the signer
-  const connection = signer.getNIP46Client()?.getConnection();
-  if (!connection?.proven || connection.pubkey !== account) return false;
   const { saveNIP46Connection } = await import('./nip46-storage');
-  saveNIP46Connection(connection);
-  return true;
+  let late = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      late = true;
+      resolve(false);
+    }, limitMs);
+  });
+  const answer = (async () => {
+    await signer.ensureInitialized(); // Restores the saved connection, which asks the signer
+    const client = signer.getNIP46Client();
+    if (late) {
+      await client?.disconnect();
+      return false;
+    }
+    const connection = client?.getConnection();
+    if (!connection?.proven || connection.pubkey !== account) return false;
+    saveNIP46Connection(connection);
+    return true;
+  })();
+  return Promise.race([answer, limit]).catch(() => false).finally(() => clearTimeout(timer));
 }
 
 /**

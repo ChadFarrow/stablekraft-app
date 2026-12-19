@@ -813,6 +813,7 @@ async function openPage(browser: Browser, browserContextId?: string) {
     );
   };
   return {
+    send: s,
     targetId,
     sessionId,
     s,
@@ -1708,6 +1709,13 @@ async function pairingSecret(ctx: Ctx) {
       await p.evaluate(`localStorage.setItem('sk_data_saver', '1')`);
       const before = await settings();
       await makeOld(p);
+      const savedOne = `localStorage.getItem('nostr_user') && localStorage.getItem('nostr_nip46_connection') ? 'kept' : 'gone'`;
+      await p.send('Network.enable');
+      await p.send('Network.setBlockedURLs', { urls: ['*/api/nostr/auth/logout'] });
+      await p.goto(`${APP}/`);
+      await sleep(5000);
+      check((await p.evaluate<string>(savedOne)) === 'kept', 'with the server out of reach the old sign-in is left whole for the next load');
+      await p.send('Network.setBlockedURLs', { urls: [] });
       await signInEnds(p, 'a sign-in from before the proof was recorded');
       await screenshots(p, 'old-sign-in-ended');
       const after = await settings();

@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 import { bytesToHex } from 'nostr-tools/utils';
 import { PAIRING_LIMIT_MS, accountKey, mayHoldWalletBackup, readSignerEvent, type SignerLink } from './nip46-pairing';
@@ -175,6 +175,9 @@ test('a restore that fails leaves no client with open sockets', async () => {
   } finally {
     Object.assign(proto, { restore, authenticate, disconnect, getConnection });
   }
-  for (const file of ['lib/nostr/signer.ts', 'lib/nostr/signer-reconnect.ts', 'components/Nostr/hooks/useNip46Connection.ts'])
-    assert.doesNotMatch(readFileSync(file, 'utf8'), /client\.restore\(/, `${file} restores through restoreSigner`);
+  const others = ['lib', 'components', 'contexts', 'app']
+    .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: 'utf8' }).map((file) => `${dir}/${file}`))
+    .filter((file) => /(?<!\.test)\.tsx?$/.test(file) && file !== 'lib/nostr/nip46-client.ts');
+  assert.ok(others.length > 100);
+  for (const file of others) assert.doesNotMatch(readFileSync(file, 'utf8'), /lient\.restore\(/, `${file}: restore a saved signer through restoreSigner`);
 });
