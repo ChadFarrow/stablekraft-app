@@ -183,6 +183,23 @@ export class RelayManager {
   }
 
   /**
+   * Publish to exactly these relays, with one result per URL in the same order.
+   *
+   * `publish` sends to every connected relay and answers in its own order, which
+   * is right for an event that should spread. It cannot say WHICH relay refused,
+   * and for a NIP-46 request a relay the signer does not listen on is no success.
+   */
+  async publishTo(urls: string[], event: any): Promise<PromiseSettledResult<string>[]> {
+    return Promise.allSettled(
+      urls.map(async (url) => {
+        const relay = this.relays.get(url);
+        if (!relay || !this.isRelayConnected(relay)) throw new Error(`Relay connection closed: ${url}`);
+        return relay.publish(event);
+      }),
+    );
+  }
+
+  /**
    * Subscribe to events from connected read relays
    * @param filters - Array of filters
    * @param onEvent - Callback for each event

@@ -10,6 +10,7 @@ import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
+import { SignerRelays, SignerRequestError, refusedRequestError, replyOutgrowsRequest } from './nip46-relays';
 import { saveNIP46Connection, loadNIP46Connection, getOrCreateAppKeyPair, clearNIP46Connection, NIP46Connection, getAppKeyPairHistory, AppKeyPair, ensureAppKeysLoaded, setCurrentAppKeyPair } from './nip46-storage';
 import { npubToPublicKey, publicKeyToNpub, hexToBytes } from './keys';
 import { isIOS } from '@/lib/utils/device';
@@ -115,6 +116,9 @@ export class NIP46Client {
   private heartbeatInterval: NodeJS.Timeout | null = null;
   private relayClient: NostrClient | null = null;
   private relaySubscription: (() => void) | null = null;
+  private signerRelays: SignerRelays | null = null; // The sockets and subscriptions of the current connection
+  private seenEvents: Set<string> = new Set(); // Each relay delivers its own copy of one reply
+  private issuedRequests: Set<string> = new Set(); // Every request id of this client, answered or not
   private onConnectionCallback: ((pubkey: string) => void) | null = null;
   private onPubkeyMismatchCallback: ((oldPubkey: string, currentPubkey: string) => void) | null = null;
   private eventCounter: number = 0; // Track total events received
@@ -154,8 +158,9 @@ export class NIP46Client {
    * @param token - Connection token (nsecBunker token or secret)
    * @param connectImmediately - Whether to connect immediately (default: false, wait for signer to initiate)
    * @param signerPubkey - Optional signer pubkey (for bunker:// connections, extracted from URI)
+   * @param relays - Every relay the signer listens on, `signerUrl` first (default: `signerUrl` alone)
    */
-  async connect(signerUrl: string, token: string, connectImmediately: boolean = false, signerPubkey?: string, signerAppPubkey?: string): Promise<void> {
+  async connect(signerUrl: string, token: string, connectImmediately: boolean = false, signerPubkey?: string, signerAppPubkey?: string, relays?: string[]): Promise<void> {
     if (this.connection && this.connection.connected) {
       await this.disconnect();
     }
@@ -179,7 +184,7 @@ export class NIP46Client {
       return this.connectNostrConnect(signerUrl, token, signerPubkey, signerAppPubkey);
     } else {
       // Direct URL connection (existing logic)
-      return this.connectDirect(signerUrl, token, connectImmediately, signerPubkey, signerAppPubkey);
+      return this.connectDirect(signerUrl, token, connectImmediately, signerPubkey, signerAppPubkey, relays);
     }
   }
 
@@ -310,7 +315,7 @@ export class NIP46Client {
         connected: false,
         signerPubkey: bunkerInfo.pubkey, // Store signer app pubkey separately for targeting messages
         relayUrl: primaryRelayUrl, // Store primary relay URL for getRelayUrl()
-        bunkerRelays: allBunkerRelays, // Store ALL relays for subscribe/publish
+        relays: allBunkerRelays, // Store ALL relays for subscribe/publish
       } as any;
 
       // Warn about secretless bunker URIs (Aegis-style) — these require
@@ -323,35 +328,7 @@ export class NIP46Client {
       this.debugLog('🔌 NIP-46: Connecting via relay for mobile signer:', allBunkerRelays);
       this.debugLog('🔌 NIP-46: Signer app pubkey:', bunkerInfo.pubkey.slice(0, 16) + '...');
 
-      // Connect ALL bunker relays in parallel, succeed if ANY opens.
-      // startRelayConnection awaits only the primary relay; backup relays
-      // connect in the background (see Fix 2). For bunker URIs we override
-      // that: we connect all URI relays simultaneously and only require at
-      // least one to open.
-      this.debugLog('🔌 NIP-46: Connecting to all bunker relays in parallel:', allBunkerRelays);
-
-      // Initialize relay client for all bunker relays
-      if (this.relaySubscription) {
-        try { this.relaySubscription(); this.relaySubscription = null; } catch {} // cleanup
-      }
-      if (this.relayClient) {
-        try { await this.relayClient.disconnect(); } catch {} // cleanup
-      }
-      this.relayClient = new NostrClient(allBunkerRelays);
-
-      // Connect all relays in parallel
-      await this.relayClient.connectToRelays(allBunkerRelays);
-      const connectedRelays = this.relayClient?.getConnectedRelays?.() || [];
-      this.debugLog('🔌 NIP-46: Connected bunker relays:', connectedRelays);
-
-      if (connectedRelays.length === 0) {
-        throw new Error(`Failed to connect to any bunker relay. Tried: ${allBunkerRelays.join(', ')}`);
-      }
-      this.debugLog(`✅ NIP-46: ${connectedRelays.length}/${allBunkerRelays.length} bunker relays connected`);
-
-      // Set up subscription on ALL connected bunker relays
-      // (startRelayConnection handles subscription setup; we call it with the
-      // primary relay but the relay client already has all relays connected)
+      // Connects ALL bunker relays in parallel, subscribes on each, and succeeds if ANY opens.
       await this.startRelayConnection(primaryRelayUrl);
 
       // Log the app pubkey we're using so user can compare with signer
@@ -503,12 +480,13 @@ export class NIP46Client {
   /**
    * Connect using direct URL (existing logic)
    */
-  private async connectDirect(signerUrl: string, token: string, connectImmediately: boolean, signerPubkey?: string, signerAppPubkey?: string): Promise<void> {
+  private async connectDirect(signerUrl: string, token: string, connectImmediately: boolean, signerPubkey?: string, signerAppPubkey?: string, relays?: string[]): Promise<void> {
     this.connection = {
       signerUrl,
       token,
       pubkey: signerPubkey,
       connected: false,
+      relays,
     };
 
     // Restore the signer service's actual pubkey if available (from previous session)
@@ -571,25 +549,8 @@ export class NIP46Client {
       }
     }
 
-    // Initialize relay client
-    this.debugLog('🔌 NIP-46: Initializing relay client for:', relayUrl);
-    this.relayClient = new NostrClient([relayUrl]);
-    
-    this.debugLog('🔌 NIP-46: Connecting to relay...');
-    try {
-      await this.relayClient.connectToRelays([relayUrl]);
-      this.debugLog('✅ NIP-46: Successfully connected to relay');
-      
-      // Verify connection by checking if relay is actually connected
-      const connectedRelays = this.relayClient.getConnectedRelays?.() || [];
-      this.debugLog('🔍 NIP-46: Connected relays:', connectedRelays);
-      if (connectedRelays.length === 0) {
-        console.warn('⚠️ NIP-46: No relays connected after connectToRelays call');
-      }
-    } catch (err) {
-      console.error('❌ NIP-46: Failed to connect to relay:', err);
-      throw err;
-    }
+    const client = new NostrClient([relayUrl]);
+    this.relayClient = client;
 
     // Get the app's persistent key pair (encrypted at rest, loaded above). The old
     // fallback to a plain private key in sessionStorage is gone: nothing writes one now.
@@ -667,92 +628,23 @@ export class NIP46Client {
     // Log that we're waiting for connection
     this.debugLog('⏳ NIP-46: Waiting for connection event from signer...');
 
-    // Check if this is a bunker:// connection (has signerPubkey)
-    const isBunkerConnection = !!(this.connection as any).signerPubkey;
-
-    // For bunker connections, use ALL relays from the bunker URI.
-    // Amber embeds multiple relays and if the first is blocked (e.g. Firefox
-    // blocks relay.primal.net), subscribing to all gives us a fallback.
-    const allBunkerRelays: string[] = (this.connection as any).bunkerRelays || [];
-
-    // Get backup relays for non-bunker connections
-    const { getDefaultRelays } = await import('./relay');
-    const defaultRelays = getDefaultRelays();
-    const backupRelays = isBunkerConnection ? [] : defaultRelays.filter(url => url !== relayUrl).slice(0, 2);
-
-    let subscribeRelays: string[];
-    if (isBunkerConnection && allBunkerRelays.length > 0) {
-      // For bunker connections, subscribe to ALL relays from the URI
-      subscribeRelays = allBunkerRelays;
-      this.debugLog(`✅ NIP-46: Bunker connection - subscribing to ALL URI relays:`, {
-        relays: allBunkerRelays,
-        count: allBunkerRelays.length,
-      });
-    } else if (isBunkerConnection) {
-      // Fallback for bunker connections without stored relays
-      subscribeRelays = [relayUrl];
-      this.debugLog(`✅ NIP-46: Bunker connection - subscribing to primary relay only:`, relayUrl);
-    } else {
-      // For other connections (nostrconnect://), subscribe to primary relay AND backup relays
-      // This increases the chance of receiving events if relay connectivity is inconsistent
-      subscribeRelays = [relayUrl, ...backupRelays]; // Primary first, then backups
-
-      this.debugLog(`✅ NIP-46: Subscribing to MULTIPLE RELAYS for better connectivity:`, {
-        primary: relayUrl,
-        backups: backupRelays,
-        total: subscribeRelays.length,
-        note: 'Primary relay is from QR code. Backup relays help if primary fails or signer uses a different relay.',
-      });
-    }
-    
-    // Await ONLY the primary relay — this is the critical path for QR display speed.
-    // Backup relays are connected in the background so they don't block the UI.
-    this.debugLog(`🔌 NIP-46: Connecting to primary relay:`, relayUrl);
-    try {
-      await this.relayClient.connectToRelays([relayUrl]);
-      const connectedRelays = this.relayClient.getConnectedRelays();
-
-      // Verify the primary relay is actually connected
-      if (!connectedRelays.includes(relayUrl)) {
-        const helpMessage = `Try regenerating your bunker:// URI in your signer app with a different relay like wss://nos.lol or wss://relay.damus.io`;
-        const errorMsg = `Primary relay ${relayUrl} failed to connect. ${helpMessage}`;
-        console.error(`❌ NIP-46: ${errorMsg}`);
-        throw new Error(errorMsg);
-      }
-
-      this.debugLog(`✅ NIP-46: Primary relay ${relayUrl} is connected and ready`);
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      console.error(`❌ NIP-46: Failed to connect to primary relay ${relayUrl}:`, errorMsg);
-      const helpMessage = `The relay "${relayUrl}" may be offline or unreachable. Try regenerating your bunker:// URI in your signer app (Aegis/Amber) with a different relay like wss://nos.lol or wss://relay.damus.io`;
-      throw new Error(`Failed to connect to relay ${relayUrl}. ${helpMessage}`);
-    }
-
-    // Fire backup relay connections in background — don't block QR display
-    if (backupRelays.length > 0) {
-      this.relayClient.connectToRelays(backupRelays).then(() => {
-        const connectedBackups = backupRelays.filter(url =>
-          (this.relayClient?.getConnectedRelays() || []).includes(url)
-        );
-        if (connectedBackups.length > 0) {
-          this.debugLog(`✅ NIP-46: Background-connected ${connectedBackups.length} backup relay(s):`, connectedBackups);
-        }
-      }).catch((err) => {
-        console.warn('⚠️ NIP-46: Backup relay connection failed (non-fatal):', err);
-      });
-    }
-
     // Track subscription start time for debugging
     const subscriptionStartTime = Date.now();
     this.debugLog('📡 NIP-46: Creating subscription at', new Date(subscriptionStartTime).toISOString());
     
     
     this.subscriptionSetupTime = Date.now();
-    this.relaySubscription = this.relayClient.subscribe({
-      relays: subscribeRelays,
-      filters,
+    const subscribeTo = (relay: string) => client.subscribe({
+      relays: [relay],
+      // The broad filter (a signer that does not tag us) stays on the primary relay, where
+      // it always was. On a busy relay it would bring every other app's signer traffic.
+      filters: relay === relayUrl ? filters : filters.filter((filter) => filter['#p'] || filter.authors),
       onEvent: (event: Event) => {
         try {
+          if (this.seenEvents.has(event.id)) return;
+          this.seenEvents.add(event.id);
+          if (this.seenEvents.size > 1000) this.seenEvents.delete(this.seenEvents.values().next().value!);
+
           // LOG EVERY EVENT RECEIVED (for debugging Aegis connection)
           const eventPTags = event.tags.filter(t => t[0] === 'p').map(t => t[1]);
           this.debugLog('📨 NIP-46: RAW EVENT RECEIVED:', {
@@ -1237,13 +1129,22 @@ export class NIP46Client {
           errorName: error instanceof Error ? error.name : 'Unknown',
           errorMessage: error instanceof Error ? error.message : String(error),
           errorStack: error instanceof Error ? error.stack : 'N/A',
-          relayUrl,
+          relayUrl: relay,
           hasSubscription: !!this.relaySubscription,
         });
       },
     });
 
-    this.debugLog('✅ NIP-46: Subscription created successfully. Listening for connection on relay:', relayUrl);
+    const signerRelays = new SignerRelays(client, this.connection.relays?.length ? this.connection.relays : [relayUrl], subscribeTo);
+    this.signerRelays = signerRelays;
+    this.relaySubscription = () => signerRelays.close();
+    await signerRelays.listen();
+    if (!signerRelays.alive) {
+      console.error('❌ NIP-46: Failed to connect to any relay of the signer:', signerRelays.urls);
+      throw new Error(`Failed to connect to relay ${signerRelays.urls.join(', ')}. It may be offline or unreachable. Try regenerating your bunker:// URI in your signer app (Aegis/Amber) with a different relay like wss://nos.lol or wss://relay.damus.io`);
+    }
+
+    this.debugLog('✅ NIP-46: Listening for the signer on:', signerRelays.urls);
 
     // Start periodic cleanup for orphaned pending requests
     this.startPendingRequestCleanup();
@@ -1693,6 +1594,13 @@ export class NIP46Client {
           method: content.method,
           id: content.id,
         });
+        return;
+      }
+
+      // A second answer to a request that is settled. Without this, the fallbacks below
+      // (for a signer that mangles ids) would hand it to ANOTHER pending request of the
+      // same method — and a heart tap has two sign_event requests in flight.
+      if (content.id && this.issuedRequests.has(content.id) && !this.pendingRequests.has(content.id)) {
         return;
       }
 
@@ -2279,6 +2187,7 @@ export class NIP46Client {
                 connected: true,
                 connectedAt: Date.now(),
                 relayUrl: (this.connection as any).relayUrl, // Save relay URL for bunker:// connections
+                relays: this.connection.relays,
                 signerAppPubkey: (this.connection as any).signerPubkey || (this.connection as any).actualSignerAppPubkey, // Signer's actual pubkey
               });
               this.debugLog('💾 NIP-46: Saved connection to localStorage:', {
@@ -2378,6 +2287,7 @@ export class NIP46Client {
               connected: true,
               connectedAt: Date.now(),
               relayUrl: (this.connection as any).relayUrl, // Save relay URL for bunker:// connections
+              relays: this.connection.relays,
               signerAppPubkey: (this.connection as any).signerPubkey || (this.connection as any).actualSignerAppPubkey,
             });
             this.debugLog('💾 NIP-46: Saved connection to localStorage:', {
@@ -2460,6 +2370,7 @@ export class NIP46Client {
               connected: true,
               connectedAt: Date.now(),
               relayUrl: (this.connection as any).relayUrl, // Save relay URL for bunker:// connections
+              relays: this.connection.relays,
               signerAppPubkey: (this.connection as any).signerPubkey || (this.connection as any).actualSignerAppPubkey,
             });
             this.debugLog('💾 NIP-46: Saved connection to localStorage:', {
@@ -2549,8 +2460,7 @@ export class NIP46Client {
       if (!relayUrl || !relayUrl.startsWith('wss://')) return false;
 
       // Check actual WebSocket state (getConnectedRelays now filters by relay.connected)
-      const connectedRelays = this.relayClient?.getConnectedRelays?.() || [];
-      if (connectedRelays.includes(relayUrl)) {
+      if (this.signerRelays?.alive) {
         // WebSocket is alive — no reconnection needed
         return false;
       }
@@ -2710,30 +2620,16 @@ export class NIP46Client {
 
       // Check if bunker relay is connected (for bunker:// connections)
       if (isBunkerConnection && bunkerRelayUrl) {
-        const bunkerRelayConnected = connectedRelays.includes(bunkerRelayUrl);
-        // Check if the relay WebSocket is actually dead (not just idle)
+        // Only reconnect if every relay WebSocket is genuinely dead, not just because no events arrived.
         // NIP-46 communication is sporadic — minutes of silence between auth and signing is normal.
-        // Only reconnect if the relay WebSocket is genuinely dead, not just because no events arrived.
-        const relayManager = (this.relayClient as any)?.relayManager;
-        const isRelayWebSocketAlive = relayManager?.isConnected?.(bunkerRelayUrl) === true;
-
-        // Only consider stale if relay is disconnected OR WebSocket is dead
-        // Don't force reconnection just because of idle time — that disrupts the subscription
-        const needsReconnection = !bunkerRelayConnected || !isRelayWebSocketAlive;
+        const needsReconnection = !this.signerRelays?.alive;
 
         if (needsReconnection) {
-          const reason = !bunkerRelayConnected ? 'disconnected' : 'WebSocket dead';
-          console.warn(`⚠️ NIP-46: Bunker relay ${bunkerRelayUrl} is ${reason}. Reconnecting with full subscription...`);
+          console.warn(`⚠️ NIP-46: Bunker relay ${bunkerRelayUrl} is disconnected. Reconnecting with full subscription...`);
           try {
             // Use startRelayConnection which handles BOTH relay connection AND subscription setup
             await this.startRelayConnection(bunkerRelayUrl);
 
-            // Verify connection
-            const updatedRelays = this.relayClient?.getConnectedRelays?.() || [];
-            if (!updatedRelays.includes(bunkerRelayUrl)) {
-              console.error(`❌ NIP-46: Failed to reconnect to bunker relay ${bunkerRelayUrl}`);
-              throw new Error(`Bunker relay disconnected and reconnection failed. Please try reconnecting with your signer.`);
-            }
             this.debugLog(`✅ NIP-46: Reconnected to bunker relay ${bunkerRelayUrl} with fresh subscription`);
 
             // Update lastEventTime to prevent immediate stale detection
@@ -2896,9 +2792,10 @@ export class NIP46Client {
           throw new Error(`Invalid relay URL: ${relayUrl}. Expected wss:// URL.`);
         }
         
-        const isRelayConnected = relayManager.isConnected(relayUrl);
-
-        if (!isRelayConnected) {
+        if (this.signerRelays?.alive) {
+          // One relay is enough to go on, but a request may need the other: bring it back first.
+          await this.signerRelays.listen();
+        } else {
           this.debugLog('⚠️ NIP-46: Relay WebSocket is dead, reconnecting:', {
             relayUrl: relayUrl,
           });
@@ -2971,6 +2868,7 @@ export class NIP46Client {
         startTime,
       };
       this.pendingRequests.set(id, pendingRequest);
+      this.issuedRequests.add(id);
 
       this.debugLog('⏳ NIP-46: Waiting for response to request:', {
         requestId: id,
@@ -3058,7 +2956,11 @@ export class NIP46Client {
           }
           
           this.pendingRequests.delete(id);
-          reject(new Error(
+          // Over one relay, an answer that is too large for it looks like silence from here.
+          const requestBytes = new TextEncoder().encode(JSON.stringify(request)).length;
+          const answerRefused = this.signerRelays?.urls.length === 1 && replyOutgrowsRequest(requestBytes);
+          reject(new SignerRequestError(
+            answerRefused ? 'too-large' : 'no-answer',
             `Request timeout: ${method} - No response received from signer after 120 seconds.${troubleshootingTips}\n\n` +
             `Request ID: ${id}\n` +
             `Events received: ${this.eventCounter} total, last event ${timeSinceLastEvent >= 0 ? timeSinceLastEvent + 's ago' : 'never'}\n` +
@@ -3249,16 +3151,16 @@ export class NIP46Client {
           
           // Check if this is a bunker:// connection (has signerPubkey)
           const isBunkerConnection = !!(this.connection as any).signerPubkey;
-          // For bunker connections, publish to ALL relays from the URI
-          const bunkerRelays: string[] = (this.connection as any).bunkerRelays || [];
+          // The signer listens on these relays and on no others
+          const signerRelays: string[] = this.connection.relays || [];
 
           let publishRelays: string[];
-          if (isBunkerConnection && bunkerRelays.length > 0) {
-            // Bunker connections: publish to ALL URI relays for redundancy
+          if (signerRelays.length > 0) {
+            // Publish to ALL of them for redundancy
             // If the first relay is blocked (e.g. Firefox blocks relay.primal.net),
             // the signer will still get the request via another relay.
-            publishRelays = bunkerRelays;
-            this.debugLog('📤 NIP-46: Bunker connection - publishing to ALL URI relays:', bunkerRelays);
+            publishRelays = signerRelays;
+            this.debugLog('📤 NIP-46: Publishing to ALL relays of the signer:', signerRelays);
           } else if (method === 'connect' || isBunkerConnection) {
             // Connect requests or bunker fallback: primary relay only
             publishRelays = [primaryRelay];
@@ -3320,7 +3222,9 @@ export class NIP46Client {
             console.warn('⚠️ NIP-46: All relays are rate-limited, attempting anyway...');
             // For connect requests, only use primary relay even if rate-limited
             // For other requests, use primary + backups
-            if (method === 'connect') {
+            if (signerRelays.length > 0) {
+              publishRelays = signerRelays;
+            } else if (method === 'connect') {
               publishRelays = [primaryRelay];
             } else {
               publishRelays = [primaryRelay, ...backupRelays];
@@ -3362,11 +3266,10 @@ export class NIP46Client {
             note: `Primary relay (${primaryRelay}) is the one in the QR code - Amber will listen here. Backup relays are for redundancy.`,
           });
           
-          const results = await this.relayClient!.publish(requestEvent, {
-            relays: publishRelays,
-            waitForRelay: true, // Wait for relay confirmation to ensure it's published
-            timeout: 15000, // 15 second timeout for publish confirmation (increased from 10s)
-          });
+          // The relays of the signer are up by now (`listen` above); only the backups are not.
+          const others = publishRelays.filter((relay) => !this.signerRelays?.urls.includes(relay));
+          if (others.length > 0) await this.relayClient!.connectToRelays(others);
+          const results = await this.relayClient!.publishTo(requestEvent, publishRelays);
           
           // Log which relays successfully received the event
           const successfulRelays = results
@@ -3511,7 +3414,8 @@ export class NIP46Client {
             clearTimeout(timeout);
             clearInterval(statusInterval);
             this.pendingRequests.delete(id);
-            reject(new Error('Failed to publish request to relay. The relay connection may be closed. Please try connecting again.'));
+            const bySignerRelays = failedRelays.filter(({ relay }) => this.signerRelays?.urls.includes(relay));
+            reject(refusedRequestError(bySignerRelays.map(({ error }) => error), this.signerRelays?.urls.length ?? 1));
             return;
           }
         } catch (err) {
@@ -3609,31 +3513,18 @@ export class NIP46Client {
         // backgrounded; the relayClient object survives but its socket is CLOSED.
         // In that case we must call startRelayConnection() to create a fresh socket.
         if (this.relayClient) {
-          let relayAlive = false;
-
-          // Primary check: ask the relay manager for real WebSocket readyState
-          try {
-            const relayManager = (this.relayClient as any).relayManager;
-            relayAlive = relayManager?.isConnected?.(relayUrl) === true;
-          } catch {
-            // Fall back to the connected-relays list
-            const connectedRelays = this.relayClient.getConnectedRelays?.() || [];
-            relayAlive = connectedRelays.length > 0;
-          }
+          let relayAlive = this.signerRelays?.alive === true;
 
           if (!relayAlive) {
             this.debugLog('⏳ NIP-46: Relay not connected, waiting briefly before forcing reconnect...');
             // Give the existing socket a short chance (e.g. reconnect in progress)
             for (let i = 0; i < 15; i++) {
               await new Promise(resolve => setTimeout(resolve, 100));
-              try {
-                const rm = (this.relayClient as any).relayManager;
-                if (rm?.isConnected?.(relayUrl) === true) {
-                  relayAlive = true;
-                  this.debugLog('✅ NIP-46: Relay reconnected on its own');
-                  break;
-                }
-              } catch { /* ignore */ }
+              if (this.signerRelays?.alive) {
+                relayAlive = true;
+                this.debugLog('✅ NIP-46: Relay reconnected on its own');
+                break;
+              }
             }
 
             // If still dead after 1.5 s, force a fresh relay connection
@@ -3880,10 +3771,7 @@ export class NIP46Client {
       if (!relayUrl || relayUrl.startsWith('bunker://')) return;
 
       // Check if the relay WebSocket is actually alive (not just if the object exists)
-      const relayManager = (this.relayClient as any).relayManager;
-      const isRelayAlive = relayManager?.isConnected?.(relayUrl) === true;
-
-      if (!isRelayAlive) {
+      if (!this.signerRelays?.alive) {
         // WebSocket is dead (iOS backgrounding, network change, etc.)
         // Need full reconnection: new relay client + new subscription
         console.warn('⚠️ NIP-46: Relay WebSocket is dead, re-establishing connection and subscription for signing');
@@ -4357,20 +4245,10 @@ export class NIP46Client {
     // For relay-based connections, also check if relay is actually connected
     // This is important for iOS Safari which kills WebSocket connections when backgrounded
     if (this.relayClient && this.connection?.connected) {
-      try {
-        const relayManager = (this.relayClient as any).relayManager;
-        if (relayManager) {
-          const relayUrl = this.getRelayUrl();
-          const isRelayConnected = relayManager.isConnected(relayUrl);
-          if (!isRelayConnected) {
-            this.debugLog('⚠️ NIP-46: Relay connection lost (iOS background?), marking as disconnected');
-            // Don't update the flag here - let the reconnection logic handle it
-            return false;
-          }
-        }
-      } catch (err) {
-        // If we can't check relay status, fall back to connection flag
-        console.warn('⚠️ NIP-46: Could not check relay connection status:', err);
+      if (!this.signerRelays?.alive) {
+        this.debugLog('⚠️ NIP-46: Relay connection lost (iOS background?), marking as disconnected');
+        // Don't update the flag here - let the reconnection logic handle it
+        return false;
       }
     }
 

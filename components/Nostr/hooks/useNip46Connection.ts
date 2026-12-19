@@ -135,7 +135,8 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
           storedConnection.token,
           false,
           storedConnection.pubkey,
-          storedConnection.signerAppPubkey // Restore signer's actual pubkey for sign_event targeting
+          storedConnection.signerAppPubkey, // Restore signer's actual pubkey for sign_event targeting
+          storedConnection.relays
         );
         await client.authenticate();
 
@@ -183,14 +184,11 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     const keyPair = getOrCreateAppKeyPair();
     const { publicKey } = keyPair;
 
-    // Get default relay for connection
+    // The relays the signer will listen and reply on (lib/nostr/nip46-relays.ts says why two)
     const { getDefaultRelays } = await import('@/lib/nostr/relay');
-    const relays = getDefaultRelays();
-    // nsec.app is no longer in getDefaultRelays() (dropped 2026-07-26, 502s), so
-    // that half of this filter is now belt-and-braces — it still guards against
-    // the relay coming back into the defaults or arriving from a user's NIP-65.
-    const preferredRelays = relays.filter(r => !r.includes('relay.damus.io') && !r.includes('relay.nsec.app'));
-    const relayUrl = preferredRelays[0] || 'wss://nos.lol';
+    const { nostrConnectUri, pairingRelays } = await import('@/lib/nostr/nip46-relays');
+    const relays = pairingRelays(getDefaultRelays());
+    const relayUrl = relays[0];
 
     // Generate connection token
     const token = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
@@ -218,24 +216,16 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
 
     // Start listening on relay for connection
     try {
-      await client.connect(relayUrl, token, true);
+      await client.connect(relayUrl, token, true, undefined, undefined, relays);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.error('❌ initializeAmberConnection: Failed to start relay connection:', errorMessage);
       throw new Error(`Failed to connect to relay: ${errorMessage}`);
     }
 
-    // Generate nostrconnect URI with permissions
-    const relayEncoded = encodeURIComponent(relayUrl);
-    const secretEncoded = encodeURIComponent(token);
-    const appName = encodeURIComponent(APP_NAME);
-    const appUrl = encodeURIComponent('https://stablekraft.app/');
-    // Request broad permissions - some signers (Primal) don't support kind-specific permissions
-    // Use generic sign_event to allow all event signing, plus specific kinds for signers that support it
-    const perms = encodeURIComponent('nip04_encrypt,nip04_decrypt,nip44_encrypt,nip44_decrypt,sign_event,get_public_key');
-    const nostrconnectUri = `nostrconnect://${publicKey}?relay=${relayEncoded}&secret=${secretEncoded}&name=${appName}&url=${appUrl}&perms=${perms}`;
+    const nostrconnectUri = nostrConnectUri({ publicKey, relays, secret: token, name: APP_NAME, url: 'https://stablekraft.app/' });
 
-    console.log('NIP-46: Generated connection URI for relay:', relayUrl);
+    console.log('NIP-46: Generated connection URI for relays:', relays);
 
     setNip46ConnectionToken(nostrconnectUri);
     setNip46SignerUrl(relayUrl);

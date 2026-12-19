@@ -23,6 +23,10 @@
  * database must agree. Then switch the list to Private (NIP-44) and do it again
  * on a second album, reading the private half by decrypting it with the key.
  *
+ * Then a LARGE list (`largeList`): 464 entries, at phone width, through a
+ * stand-in for Amber that pairs from a `nostrconnect://` link. The request to
+ * sign that list is above the 65,536 bytes that one of the two relays takes.
+ *
  * NOTHING HERE CAN REACH PRODUCTION, and the script checks that rather than
  * assuming it:
  *   - DATABASE_URL is built from `.env` (or E2E_DATABASE_URL) and the script
@@ -31,7 +35,7 @@
  *     Railway URL in `.env.local` is never read. `npm run dev:isolated` on its
  *     own does NOT do this — it isolates the relays only, and its hearts land
  *     in the production database.
- *   - The only relay is a local one. The app sees it through a TLS proxy
+ *   - The only relays are two local ones. The app sees them through a TLS proxy
  *     (wss://127.0.0.1), because the NIP-46 client accepts only wss://.
  *   - Every browser request to a production host is blocked and counted, and
  *     the count must be zero.
@@ -41,9 +45,9 @@
  * nak and nos2x are downloaded ONCE into ~/.cache/stablekraft-e2e, pinned by
  * sha256, and reused after that.
  *
- * Ports: app 3011, relay 7791, its TLS proxy 7792 (E2E_APP_PORT,
- * E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07 or
- * E2E_ONLY=nip46 runs one signer. On a failure the app, relay and nak logs are
+ * Ports: app 3011, relays 7791 and 7793, their TLS proxies 7792 and 7794
+ * (E2E_APP_PORT, E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07,
+ * nip46 or large runs one part. On a failure the app, relay and nak logs are
  * kept in $TMPDIR/sk-e2e-signers-logs and the path is printed.
  */
 
@@ -60,6 +64,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nost
 import { nip19, nip44 } from 'nostr-tools';
 import { SINGLE_LIST_KIND, LIST_ALT, decodePrivateFavorites } from '../lib/nostr/favorites-single-list';
 import { findChrome } from '../lib/probe-chrome.mjs';
+import { StandInSigner } from './e2e-standin-signer';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -72,12 +77,22 @@ const TLS_PORT = RELAY_PORT + 1;
 const APP = `http://localhost:${APP_PORT}`;
 const RELAY_WS = `ws://127.0.0.1:${RELAY_PORT}`;
 const RELAY_WSS = `wss://127.0.0.1:${TLS_PORT}`;
+// A second relay, with no size limit. The first refuses an event above 65,536
+// bytes, as strfry does by default and as wss://nos.lol does — and that is the
+// first relay this app writes into a pairing link.
+const BIG_PORT = RELAY_PORT + 2;
+const BIG_TLS_PORT = RELAY_PORT + 3;
+const BIG_WS = `ws://127.0.0.1:${BIG_PORT}`;
+const BIG_WSS = `wss://127.0.0.1:${BIG_TLS_PORT}`;
+const STRFRY_MAX_EVENT = 65536;
 const DB_NAME = 'sk_e2e_signers';
 const DIST_DIR = '.next-e2e-signers';
 const TOOLS = process.env.E2E_TOOLS_DIR || path.join(os.homedir(), '.cache', 'stablekraft-e2e');
 const HEADED = process.env.E2E_HEADED === '1';
 const ONLY = process.env.E2E_ONLY || '';
-if (ONLY && ONLY !== 'nip07' && ONLY !== 'nip46') throw new Error(`E2E_ONLY must be nip07 or nip46, not ${ONLY}`);
+const PARTS = ['nip07', 'nip46', 'large'];
+if (ONLY && !PARTS.includes(ONLY)) throw new Error(`E2E_ONLY must be one of ${PARTS.join(', ')}, not ${ONLY}`);
+const runs = (part: string) => !ONLY || ONLY === part;
 
 const NAK_VERSION = 'v0.22.3';
 const NAK_SHA256: Record<string, string> = {
@@ -452,9 +467,9 @@ async function seedCatalog(prisma: PrismaClient, albums: Album[]) {
 // Relay: the repo's local relay, plus a TLS front for the NIP-46 client
 // ---------------------------------------------------------------------------
 
-function startTlsProxy(): Promise<void> {
-  const key = path.join(RUN, 'relay.key');
-  const cert = path.join(RUN, 'relay.crt');
+function startTlsProxy(listenPort: number, upstreamPort: number): Promise<void> {
+  const key = path.join(RUN, `relay-${listenPort}.key`);
+  const cert = path.join(RUN, `relay-${listenPort}.crt`);
   const made = run('openssl', [
     'req',
     '-x509',
@@ -473,7 +488,7 @@ function startTlsProxy(): Promise<void> {
   if (!made.ok) fatal(`openssl could not make a certificate: ${made.out}`);
   const sockets = new Set<net.Socket>();
   const server = tls.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (client) => {
-    const upstream = net.connect(RELAY_PORT, '127.0.0.1');
+    const upstream = net.connect(upstreamPort, '127.0.0.1');
     sockets.add(client);
     sockets.add(upstream);
     client.pipe(upstream).pipe(client);
@@ -496,13 +511,36 @@ function startTlsProxy(): Promise<void> {
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(TLS_PORT, '127.0.0.1', () => resolve());
+    server.listen(listenPort, '127.0.0.1', () => resolve());
   });
 }
 
-function relayRequest(filter: Record<string, unknown>): Promise<Event[]> {
+/** (Re)start both relays. They keep nothing, so a restart is also an empty relay. */
+let relayProcs: ChildProcess[] = [];
+function startRelays(env: Record<string, string> = {}) {
+  const script = path.join(ROOT, 'scripts', 'local-relay.mjs');
+  relayProcs = [
+    start('local relay', 'node', [script], {
+      env: { PORT: String(RELAY_PORT), MAX_EVENT_BYTES: String(STRFRY_MAX_EVENT), ...env },
+      log: path.join(RUN, 'relay.log'),
+    }),
+    start('local relay without a limit', 'node', [script], { env: { PORT: String(BIG_PORT), ...env }, log: path.join(RUN, 'relay-big.log') }),
+  ];
+}
+const relaysUp = () =>
+  Promise.all(
+    [RELAY_WS, BIG_WS].map((url) => until(() => relayRequest({ kinds: [0], limit: 1 }, url).then(() => true), 15000, `the local relay ${url}`)),
+  );
+async function stopRelays() {
+  for (const proc of relayProcs) {
+    proc.kill('SIGTERM');
+    if (!(await exited(proc, 5000))) proc.kill('SIGKILL');
+  }
+}
+
+function relayRequest(filter: Record<string, unknown>, relay = RELAY_WS): Promise<Event[]> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(RELAY_WS);
+    const ws = new WebSocket(relay);
     const events: Event[] = [];
     const t = setTimeout(() => {
       ws.close();
@@ -525,9 +563,9 @@ function relayRequest(filter: Record<string, unknown>): Promise<Event[]> {
   });
 }
 
-function relayPublish(event: Event): Promise<void> {
+function relayPublish(event: Event, relay = RELAY_WS): Promise<void> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(RELAY_WS);
+    const ws = new WebSocket(relay);
     const t = setTimeout(() => {
       ws.close();
       reject(new Error('no OK from the local relay within 5s'));
@@ -617,8 +655,8 @@ class Browser {
     });
   }
 
-  static async launch(): Promise<Browser> {
-    const id = process.env.CLAUDE_CODE_SESSION_ID ? `${process.env.CLAUDE_CODE_SESSION_ID}-signers` : `e2e-signers-${process.pid}`;
+  static async launch(suffix = 'signers', extraArgs: string[] = []): Promise<Browser> {
+    const id = process.env.CLAUDE_CODE_SESSION_ID ? `${process.env.CLAUDE_CODE_SESSION_ID}-${suffix}` : `e2e-${suffix}-${process.pid}`;
     const profile = path.join(process.env.TMPDIR || os.tmpdir(), `chrome-${id}`);
     const args = [
       ...(HEADED ? [] : ['--headless=new']),
@@ -633,6 +671,7 @@ class Browser {
       '--no-default-browser-check',
       '--mute-audio',
       '--window-size=1280,900',
+      ...extraArgs,
       'about:blank',
     ];
     const proc = spawn(CHROME, args, {
@@ -1277,6 +1316,159 @@ async function seedList(ctx: Ctx, createdAt: number) {
 }
 
 // ---------------------------------------------------------------------------
+// A list whose signing request no longer fits a strfry relay
+// ---------------------------------------------------------------------------
+
+const LARGE_SK = generateSecretKey();
+
+/**
+ * The size and the shape that broke on 2026-12-19: 234 feed entries and 230
+ * items, 40.5 KB as an event. The event itself fits every relay. The request to
+ * sign it does not: NIP-44 pads a plaintext above 40,960 bytes to 49,152, base64
+ * adds a third, and the kind 24133 event is 66 KB.
+ */
+function largeForeignList(): string[][] {
+  const feeds = Array.from({ length: 234 }, () => crypto.randomUUID());
+  const items = Array.from({ length: 230 }, (_, i) => itemTag(feeds[i % 158], crypto.randomUUID()));
+  return [...feeds.map(feedTag), ...items];
+}
+
+async function newestList(pk: string): Promise<Event | null> {
+  const found = await Promise.all([RELAY_WS, BIG_WS].map((r) => relayRequest({ kinds: [SINGLE_LIST_KIND], authors: [pk] }, r).catch(() => [])));
+  return found.flat().sort((a, b) => b.created_at - a.created_at)[0] ?? null;
+}
+
+async function amberSignIn(p: Page, signer: StandInSigner, pk: string): Promise<string[]> {
+  await p.waitFor(`!!__sk.find('^Amber')`, 15000, 'the Amber card');
+  await p.evaluate(`__sk.click('^Amber')`);
+  const uri = await p.waitFor<string>(
+    `[...document.querySelectorAll('input[readonly]')].map((i) => i.value).find((v) => v.startsWith('nostrconnect://')) || ''`,
+    30000,
+    'the pairing link for Amber',
+  );
+  const relays = await signer.pair(uri);
+  await p.waitFor(`localStorage.getItem('nostr_login_type') === 'nip46' && !document.querySelector('input[readonly]')`, 60000, 'the sign-in to finish');
+  const me = await until(
+    () =>
+      p.evaluate<string | null>(
+        `fetch('/api/nostr/auth/me', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((j) => j && (j.user?.nostrPubkey || j.nostrPubkey) || null).catch(() => null)`,
+      ),
+    60000,
+    'the server session after the pairing',
+  );
+  check(me === pk, `signed in over a nostrconnect:// link on ${relays.length} relay(s): ${relays.join(', ')}`);
+  return relays;
+}
+
+async function largeList(album: Album) {
+  section('A large list through a remote signer, at phone width');
+  const pk = getPublicKey(LARGE_SK);
+  const theirs = largeForeignList();
+  const seed = finalizeEvent(
+    {
+      kind: SINGLE_LIST_KIND,
+      created_at: Math.floor(Date.now() / 1000) - 600,
+      content: '',
+      tags: [['alt', LIST_ALT], ['visibility', 'public'], ['medium', 'music'], ...theirs, ['k', 'podcast:guid'], ['k', 'podcast:item:guid']],
+    },
+    LARGE_SK,
+  );
+  await Promise.all([relayPublish(seed, RELAY_WS), relayPublish(seed, BIG_WS)]);
+  const bytes = Buffer.byteLength(JSON.stringify(seed));
+  check(bytes < STRFRY_MAX_EVENT, `seeded ${theirs.length} entries of another app: the list event is ${bytes} bytes, and the small relay takes it`);
+
+  const browser = await Browser.launch('large', ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1']);
+  const p = await openPage(browser);
+  await p.s('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await p.s('Emulation.setUserAgentOverride', {
+    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36',
+  });
+  const signer = new StandInSigner(LARGE_SK);
+  cleanups.push({ name: 'stop the stand-in signer', fn: () => signer.close() });
+  const entriesOf = (e: Event | null) => (e ? e.tags.filter((t) => t[0] === 'i') : []);
+  const keepsTheirs = (e: Event | null) => theirs.every((t) => has(entriesOf(e), t));
+  const listWith = (tag: string[], ms: number) =>
+    until(async () => { const e = await newestList(pk); return has(entriesOf(e), tag) ? e : null; }, ms, 'the list').catch(() => null);
+  const diag = () => console.log(p.consoleLines.slice(-14).join('\n').replace(/^/gm, '     | '));
+
+  await p.goto(`${APP}/`);
+  await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
+  await sleep(1500);
+  await p.evaluate(`__sk.click('^User Menu$')`);
+  await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
+  await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
+  await amberSignIn(p, signer, pk);
+
+  // The phone layout draws the album's heart alone; the track hearts are in a menu.
+  const openOnPhone = async () => {
+    await p.goto(`${APP}/album/${album.id}`);
+    await p.waitFor(`__sk.hearts([]).length > 0 && __sk.text().includes(${JSON.stringify(album.title)})`, 60000, 'the album page at phone width');
+    await p.waitFor(`!!__sk.find('^User Menu$')`, 30000, 'the User Menu');
+    await sleep(1500);
+  };
+  const tapAlbum = async (on: boolean) => {
+    await p.evaluate(`__sk.hearts([])[0].el.click()`);
+    await p.waitFor(`__sk.hearts([])[0].on === ${on}`, 20000, `the album heart to turn ${on ? 'on' : 'off'}`);
+  };
+  await openOnPhone();
+  await tapAlbum(true);
+  const published = await listWith(feedTag(album.guid), 45000);
+  check(!!published, 'a heart tap reaches the shared list');
+  check(keepsTheirs(published ?? (await newestList(pk))), `all ${theirs.length} entries of the other app are still on the list`);
+  const refused = tail(path.join(RUN, 'relay.log'), 200).match(/refused kind 24133: .*/g) ?? [];
+  check(refused.length > 0, `the small relay refused the signing request: ${refused[0] ?? 'it refused nothing'}`);
+  check(
+    signer.refusedReplies.some((r) => /too large/.test(r)),
+    'and the answer of the signer, so the other relay carried both',
+  );
+  if (!published) diag();
+
+  await tapAlbum(false);
+  const without = await until(async () => { const e = await newestList(pk); return has(entriesOf(e), feedTag(album.guid)) ? null : e; }, 45000, 'the removal').catch(() => null);
+  check(!!without && keepsTheirs(without), 'an unfavorite takes that one entry off, and no other');
+
+  // What a pairing from before the fix looks like: one relay, the small one.
+  const setRelays = (relays: string[] | undefined) =>
+    p.evaluate(`(() => {
+      const relays = ${JSON.stringify(relays) ?? 'undefined'};
+      const one = JSON.parse(localStorage.getItem('nostr_nip46_connection'));
+      localStorage.setItem('nostr_nip46_connection', JSON.stringify({ ...one, relays }));
+      const all = JSON.parse(localStorage.getItem('nostr_nip46_connections_by_pubkey'));
+      for (const k of Object.keys(all)) all[k] = all[k].map((c) => ({ ...c, relays }));
+      localStorage.setItem('nostr_nip46_connections_by_pubkey', JSON.stringify(all));
+    })()`);
+  const said = (text: string, ms: number) =>
+    until(async () => p.consoleLines.some((l) => l.includes(text)), ms, text).then(() => true).catch(() => false);
+  const before = await newestList(pk);
+  await setRelays(undefined);
+  await signer.listenOn([RELAY_WSS]);
+  await openOnPhone();
+  const tapped = Date.now();
+  await tapAlbum(true);
+  const named = await said('The request is too large for the relay your signer uses', 60000);
+  check(named, `a pairing on the small relay alone says that the request is too large (after ${Math.round((Date.now() - tapped) / 1000)}s)`);
+  check((await newestList(pk))?.id === before?.id, 'and the list on the relays is untouched');
+  if (!named) diag();
+
+  // A publish replaces the list, so an answer that is not the list that was asked for must go nowhere.
+  signer.mood = 'half-the-list';
+  await setRelays([RELAY_WSS, BIG_WSS]);
+  await signer.listenOn([RELAY_WSS, BIG_WSS]);
+  await openOnPhone();
+  const stopped = await said('The signer answered with a different event', 60000);
+  check(stopped, 'a signer that answers with half of the list is not believed');
+  check((await newestList(pk))?.id === before?.id, 'and the list on the relays is untouched');
+  if (!stopped) diag();
+
+  signer.mood = 'answer';
+  await openOnPhone();
+  const caughtUp = await listWith(feedTag(album.guid), 45000);
+  check(!!caughtUp && keepsTheirs(caughtUp), 'the next page load publishes the favorite that waited, with every other entry');
+  if (!caughtUp) diag();
+  await browser.close();
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -1284,7 +1476,7 @@ async function main() {
   if (!fs.existsSync(path.join(ROOT, 'scripts', 'e2e-signers.ts'))) fatal('run this from the repo root: npm run e2e:signers');
   if (!fs.existsSync(path.join(ROOT, 'node_modules', '.bin', 'next'))) fatal('node_modules is missing — run `npm ci` first');
   if (!CHROME || !fs.existsSync(CHROME)) fatal(`no Chrome found${CHROME ? ` at ${CHROME}` : ''} (set CHROME_PATH)`);
-  for (const port of [APP_PORT, RELAY_PORT, TLS_PORT]) if (!(await portFree(port))) fatal(`port ${port} is in use`);
+  for (const port of [APP_PORT, RELAY_PORT, TLS_PORT, BIG_PORT, BIG_TLS_PORT]) if (!(await portFree(port))) fatal(`port ${port} is in use`);
 
   const tsconfig = fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf8');
   cleanups.push({
@@ -1317,13 +1509,11 @@ async function main() {
   await seedCatalog(prisma, albums);
   ok(`local database ${new URL(dbUrl).host}/${DB_NAME}: two albums of three tracks`);
 
-  start('local relay', 'node', [path.join(ROOT, 'scripts', 'local-relay.mjs')], {
-    env: { PORT: String(RELAY_PORT) },
-    log: path.join(RUN, 'relay.log'),
-  });
-  await until(() => relayRequest({ kinds: [0], limit: 1 }).then(() => true), 15000, 'the local relay');
-  await startTlsProxy();
-  ok(`local relay ${RELAY_WS}, and ${RELAY_WSS} in front of it`);
+  startRelays();
+  await relaysUp();
+  await startTlsProxy(TLS_PORT, RELAY_PORT);
+  await startTlsProxy(BIG_TLS_PORT, BIG_PORT);
+  ok(`two local relays: ${RELAY_WSS} refuses an event above ${STRFRY_MAX_EVENT} bytes, ${BIG_WSS} does not`);
 
   const ctx: Ctx = {
     taps: { total: 0, lost: [] },
@@ -1346,8 +1536,8 @@ async function main() {
     env: {
       DATABASE_URL: dbUrl,
       NEXT_DIST_DIR: DIST_DIR,
-      NEXT_PUBLIC_NOSTR_RELAYS: RELAY_WSS,
-      NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: pk,
+      NEXT_PUBLIC_NOSTR_RELAYS: `${RELAY_WSS},${BIG_WSS}`,
+      NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: `${pk},${getPublicKey(LARGE_SK)}`,
       SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
       ADMIN_SECRET: crypto.randomBytes(24).toString('hex'),
       // Server routes reach the same relay through the TLS front.
@@ -1362,14 +1552,18 @@ async function main() {
     fn: () => void (failures && console.log(`\n--- app log (last lines) ---\n${tail(appLog)}`)),
   });
   await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
-  ok(`app on ${APP} (next dev, DATABASE_URL on loopback, relays ${RELAY_WSS} only)`);
+  ok(`app on ${APP} (next dev, DATABASE_URL on loopback, only the two local relays)`);
+
+  // The large list first, in a Chrome that can reach loopback and nothing else.
+  if (runs('large')) await largeList(albums[0]);
+  if (ONLY === 'large') return;
 
   const browser = await Browser.launch();
   const { prompts } = await setUpNos2x(browser, nos2xDir, nip19.nsecEncode(sk));
   ok(`Chrome ${(await browser.send('Browser.getVersion')).product}, nos2x loaded with the throwaway key through its options page`);
 
   // ---------------------------------------------------------------- NIP-07
-  if (ONLY !== 'nip46') {
+  if (runs('nip07')) {
     const p7 = await openPage(browser);
     await runSigner(ctx, 'NIP-07 (nos2x)', p7, 'extension');
     const kinds = [...new Set(prompts)];
@@ -1382,7 +1576,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- NIP-46
-  if (ONLY !== 'nip07') {
+  if (runs('nip46')) {
     section('NIP-46 (nak bunker): start from the same line');
     await reset(ctx);
     const secret = crypto.randomBytes(16).toString('hex');

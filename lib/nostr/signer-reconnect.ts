@@ -101,7 +101,7 @@ async function restoreNIP46Connection(
 
     // Create client and restore connection
     const client = new NIP46Client();
-    await client.connect(savedConnection.signerUrl, savedConnection.token, false, savedConnection.pubkey, savedConnection.signerAppPubkey);
+    await client.connect(savedConnection.signerUrl, savedConnection.token, false, savedConnection.pubkey, savedConnection.signerAppPubkey, savedConnection.relays);
 
     // Authenticate
     console.log('🔐 Authenticating NIP-46/nsecBunker connection...');
@@ -114,7 +114,7 @@ async function restoreNIP46Connection(
       } catch {
         // Ignore disconnect errors
       }
-      await client.connect(savedConnection.signerUrl, savedConnection.token, false);
+      await client.connect(savedConnection.signerUrl, savedConnection.token, false, undefined, undefined, savedConnection.relays);
       await client.authenticate();
     }
 

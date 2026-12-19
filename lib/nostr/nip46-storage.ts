@@ -21,6 +21,7 @@ export interface NIP46Connection {
   connected: boolean;
   connectedAt?: number;
   relayUrl?: string; // For bunker:// connections, store the actual relay URL separately
+  relays?: string[]; // Every relay the signer listens on, the primary first. Absent on a pairing from before 2026-12-19: the primary alone
   signerAppPubkey?: string; // Signer service's actual pubkey (distinct from user's pubkey)
 }
 
@@ -35,6 +36,7 @@ export interface StoredConnection {
   connectedAt?: number;
   expiresAt: number;
   relayUrl?: string; // For bunker:// connections, store the actual relay URL separately
+  relays?: string[]; // Every relay the signer listens on
   signerAppPubkey?: string; // Signer service's actual pubkey (for encrypting/tagging sign_event requests)
 }
 
@@ -71,6 +73,7 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
       connectedAt: connection.connectedAt || Date.now(),
       expiresAt: Date.now() + TOKEN_EXPIRY_MS,
       relayUrl: connection.relayUrl, // Store relay URL separately for bunker:// connections
+      relays: connection.relays,
       signerAppPubkey, // Signer service's pubkey (for sign_event targeting)
     };
 
@@ -149,6 +152,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
               connected: false, // Always start disconnected, need to reconnect
               connectedAt: mostRecent.connectedAt,
               relayUrl: mostRecent.relayUrl, // Restore relay URL for bunker:// connections
+              relays: mostRecent.relays,
               signerAppPubkey: mostRecent.signerAppPubkey, // Restore signer's actual pubkey
             };
           }
@@ -187,6 +191,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
       connected: false, // Always start disconnected, need to reconnect
       connectedAt: parsed.connectedAt,
       relayUrl: parsed.relayUrl, // Restore relay URL for bunker:// connections
+      relays: parsed.relays,
       signerAppPubkey: parsed.signerAppPubkey, // Restore signer's actual pubkey
     };
   } catch (error) {
