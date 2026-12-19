@@ -276,13 +276,12 @@ export function filterReachableRelays(urls: string[]): string[] {
  */
 export function relaysAreIsolated(): boolean {
   const relays = getDefaultRelays();
-  return (
-    relays.length > 0 &&
-    relays.every((url) => {
-      const u = url.toLowerCase();
-      return u.includes('127.0.0.1') || u.includes('localhost');
-    })
-  );
+  return relays.length > 0 && relays.every(isLoopbackRelay);
+}
+
+function isLoopbackRelay(url: string): boolean {
+  const u = url.toLowerCase();
+  return u.includes('127.0.0.1') || u.includes('localhost');
 }
 
 /**
@@ -307,6 +306,43 @@ export function resolvePublishRelays(userRelays?: string[]): string[] {
   const defaults = getDefaultRelays();
   if (relaysAreIsolated()) return defaults;
   return [...new Set([...filterReachableRelays(userRelays || []), ...defaults])];
+}
+
+/**
+ * The shared relays that every boost and share note goes to. Only for notes.
+ *
+ * NOT `getDefaultRelays`: that list holds the favorites list, the playlists and the
+ * encrypted wallet backup, and the app reads them back from it. relay.fountain.fm
+ * answers `CLOSED` for every kind but 0, 1, 3, 9735, 10002 and 30311, and
+ * `readReplaceableEvent` counts a relay that sends no EOSE as silent: 2 s more for
+ * a favorites read, and an empty list that is never trusted. A relay that leaves
+ * that list also keeps an old public favorites list that no later change reaches.
+ */
+const NOTE_RELAYS = [
+  // The four default relays of all of Chad's apps (2026-12-19). Fountain reads its own.
+  'wss://relay.fountain.fm',
+  'wss://relay.primal.net',
+  'wss://nos.lol',
+  'wss://relay.damus.io', // rate-limits heavily
+  // Chad's own relay. It takes a note only from a key on its whitelist.
+  'wss://chadf.nostr1.com',
+];
+
+/**
+ * Where a boost or share note goes: the signer's own relays and `NOTE_RELAYS`.
+ * Other apps find these notes by their NIP-73 tags on the shared relays, so the
+ * listener's own list alone would hide the boost from them.
+ *
+ * The routes call this on the SERVER, where `getDefaultRelays` does not read
+ * `NEXT_PUBLIC_NOSTR_RELAYS`. So this reads it: a build that is pointed at a local
+ * relay (`npm run dev:isolated`) must not post a real note.
+ */
+export function noteRelays(userRelays?: string[]): string[] {
+  const configured = (process.env.NEXT_PUBLIC_NOSTR_RELAYS ?? '').split(',').map((url) => url.trim()).filter(Boolean);
+  if (configured.length > 0 && configured.every(isLoopbackRelay)) return configured;
+  // `wss://nos.lol/` in a listener's list is the same relay as `wss://nos.lol`.
+  const bare = (url: string) => url.replace(/^(wss?:\/\/[^/]+)\/$/, '$1');
+  return [...new Set([...filterReachableRelays(userRelays ?? []).map(bare), ...NOTE_RELAYS])];
 }
 
 /**
