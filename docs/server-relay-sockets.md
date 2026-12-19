@@ -37,3 +37,9 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
   (undici 7.30.1) fires one `error` and one `close` and stops. That is no reason to drop `ws` — nostr-tools still
   calls `close()` from `onerror`, so the fix lives in whichever undici the runtime ships, and `ws` is what makes
   every server socket behave the same on any Node. Node 24 is end-of-life 2028-04-30 → `nostr-signer`.
+- **A boost or share note goes to `noteRelays()` (`lib/nostr/relay.ts`), not to `getDefaultRelays()`** (2026-12-19): the
+  signer's own relays, the defaults, `wss://relay.fountain.fm` and Chad's own relay. Before that, a listener with a relay
+  list sent the note only there, and no other app could find it. Do not move those two into the defaults. The app also
+  reads from the defaults, and Fountain answers `CLOSED` for a kind it does not serve (10333, 30078 and others), which
+  `readReplaceableEvent` counts as silent: 2 s more per read, and an empty list that is never trusted, so a new
+  listener's first favorite is not written.

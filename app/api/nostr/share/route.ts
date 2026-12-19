@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { connectServerNostrClient } from '@/lib/nostr/server-client';
-import { getDefaultRelays } from '@/lib/nostr/relay';
+import { noteRelays } from '@/lib/nostr/relay';
 import { verifyEvent } from 'nostr-tools';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { requireUser } from '@/lib/auth/require-user';
@@ -133,10 +133,7 @@ export async function POST(request: NextRequest) {
     }
 
     // --- RELAYS ---
-    const relayList =
-      user.relays.length > 0 ? user.relays : getDefaultRelays();
-
-    const sanitizedRelays = relayList.filter((r) => r.startsWith('wss://'));
+    const sanitizedRelays = noteRelays(user.relays).filter((r) => r.startsWith('wss://'));
 
     // --- PUBLISH EVENT ---
     let published = false;

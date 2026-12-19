@@ -13,7 +13,7 @@ import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installNodeWebSocket } from './node-websocket';
-import { RelayManager, relaysAreIsolated, resolvePublishRelays } from './relay';
+import { RelayManager, getDefaultRelays, noteRelays, relaysAreIsolated, resolvePublishRelays } from './relay';
 
 // The connect cases below aim at a relay that is deliberately not listening.
 // Undici's WebSocket re-fires `error` from inside the `close()` that
@@ -82,6 +82,25 @@ test('with no override, production behaviour is unchanged', () => {
     for (const r of USER_RELAYS) assert.equal(relays.includes(r), true);
     assert.ok(relays.length > USER_RELAYS.length, 'defaults are still unioned in');
   });
+});
+
+test('a note goes to the signer\'s relays, the defaults, Fountain and Chad\'s relay, each once', () => {
+  withEnv(undefined, () => {
+    assert.deepEqual(noteRelays(['wss://mine.example', 'wss://nos.lol/']), [
+      'wss://mine.example',
+      'wss://nos.lol',
+      'wss://relay.primal.net',
+      'wss://relay.damus.io',
+      'wss://relay.fountain.fm',
+      'wss://chadf.nostr1.com',
+    ]);
+    // A read counts a relay that refuses the kind as silent, so these two stay out of it.
+    assert.deepEqual(getDefaultRelays(), ['wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.damus.io']);
+  });
+});
+
+test('a note stays on the local relay of an isolated build', () => {
+  withEnv(LOCAL, () => assert.deepEqual(noteRelays(USER_RELAYS), [LOCAL]));
 });
 
 test('a loopback relay is still dropped from a USER relay list', () => {

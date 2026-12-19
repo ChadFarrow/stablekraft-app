@@ -310,6 +310,33 @@ export function resolvePublishRelays(userRelays?: string[]): string[] {
 }
 
 /**
+ * Relays that get boost and share notes on top of the others. Only for sending.
+ *
+ * They stay out of `getDefaultRelays`, because that list is also what the app
+ * READS from. relay.fountain.fm answers `CLOSED` for every kind but 0, 1, 3, 9735,
+ * 10002 and 30311, and `readReplaceableEvent` counts a relay that sends no EOSE as
+ * silent: 2 s more for a favorites read, and an empty list that is never trusted.
+ */
+const NOTE_ONLY_RELAYS = [
+  // The fourth default of all of Chad's apps. Fountain reads its own relay.
+  'wss://relay.fountain.fm',
+  // Chad's own relay. It takes a note only from a key on its whitelist.
+  'wss://chadf.nostr1.com',
+];
+
+/**
+ * Where a boost or share note goes: the signer's own relays, the defaults and
+ * `NOTE_ONLY_RELAYS`. Other apps find these notes by their NIP-73 tags, on the
+ * shared relays, so a listener's own list alone would hide the boost from them.
+ */
+export function noteRelays(userRelays?: string[]): string[] {
+  const relays = resolvePublishRelays(userRelays);
+  if (relaysAreIsolated()) return relays;
+  // `wss://nos.lol/` in a listener's list is the same relay as `wss://nos.lol`.
+  return [...new Set([...relays, ...NOTE_ONLY_RELAYS].map((url) => url.replace(/^(wss?:\/\/[^/]+)\/$/, '$1')))];
+}
+
+/**
  * Get default relay URLs from environment or use common defaults
  * Automatically filters out unreachable relays (localhost, .local, etc.)
  * @returns Array of relay URLs
@@ -361,11 +388,15 @@ export function getDefaultRelays(): string[] {
     // automatically, and both removals above were live for months. Connect,
     // send a REQ, and require a real EOSE; the recipe is in
     // lib/nostr/relay-read.test.ts.
+    //
+    // 2026-12-19: three of the four defaults that all of Chad's apps share. The
+    // fourth, relay.fountain.fm, is in NOTE_ONLY_RELAYS, with the reason.
+    // relay.snort.social (42 of 465 podcast notes of one week) and
+    // theforest.nostr1.com (none) left the list. nos.lol stays FIRST:
+    // `pairingRelays` puts the first one in a signer's link.
     relays = [
       'wss://nos.lol',              // Popular and stable
-      'wss://relay.snort.social',   // Snort's relay
       'wss://relay.primal.net',     // Primal relay
-      'wss://theforest.nostr1.com', // Forest relay
       'wss://relay.damus.io',       // Damus relay (moved to end due to frequent rate limiting)
     ];
   }

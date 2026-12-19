@@ -72,7 +72,7 @@ test('the other directives are the ones the Report-Only policy shipped with', ()
 test('connect-src is unchanged: NWC relays, LNURL servers and feed hosts are not known in advance', () => {
   assert.equal(
     CONNECT_SRC,
-    "connect-src 'self' https: ws: wss: wss://localrelay.link:28443 wss://relay.nsec.app wss://nos.lol wss://relay.snort.social wss://nostr.oxtr.dev wss://relay.primal.net wss://theforest.nostr1.com wss://relay.damus.io",
+    "connect-src 'self' https: ws: wss: wss://localrelay.link:28443 wss://relay.nsec.app wss://nos.lol wss://relay.primal.net wss://relay.damus.io",
   );
   assert.equal(`connect-src ${directives(documentCsp(NONCE)).get('connect-src')}`, CONNECT_SRC);
 });
