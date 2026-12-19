@@ -16,6 +16,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   LIST_ALT,
@@ -35,6 +36,7 @@ import {
   tagsFromGroups,
   tagsFromNodes,
   singleListTemplate,
+  nextListTime,
   templateFromTags,
   encodePrivateFavorites,
   decodePrivateFavorites,
@@ -1855,4 +1857,18 @@ test('withdrawing an item-first item this device claimed removes it', () => {
   });
   const out = tagsFromNodes(merged.nodes, merged.foreignTags, merged.foreignKinds);
   assert.deepEqual(out.filter((t) => t[0] === 'i'), [['i', showId(MUSIC_A)]]);
+});
+
+test('a list is always newer than the one it replaces, or a relay keeps the old one', () => {
+  const now = 1_800_000_000_900;
+  assert.equal(nextListTime(0, now), 1_800_000_000, 'no list yet');
+  assert.equal(nextListTime(1_799_999_000, now), 1_800_000_000);
+  assert.equal(nextListTime(1_800_000_000, now), 1_800_000_001, 'the same second');
+  assert.equal(nextListTime(1_800_000_030, now), 1_800_000_031, 'a device with a fast clock wrote it');
+});
+
+test('every list that replaces another takes its time from nextListTime', () => {
+  const source = readFileSync('lib/nostr/favorites-sync-client.ts', 'utf8');
+  assert.equal(source.match(/templateFromTags\(plan\.tags, nextListTime\(read\.updatedAt\)/g)?.length, 2);
+  assert.doesNotMatch(source, /Date\.now\(\) \/ 1000/, 'a list of the same second as the one it replaces can lose at the relay');
 });

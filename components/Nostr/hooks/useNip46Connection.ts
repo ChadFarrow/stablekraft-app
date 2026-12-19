@@ -2,7 +2,7 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { APP_NAME } from '@/lib/constants';
-import { NIP46Client } from '@/lib/nostr/nip46-client';
+import { NIP46Client, restoreSigner } from '@/lib/nostr/nip46-client';
 
 export interface Nip46ConnectionState {
   // Core state
@@ -15,6 +15,8 @@ export interface Nip46ConnectionState {
   amberConnectionInitialized: boolean;
   amberConnectionError: string | null;
   isInitializingAmber: boolean;
+  /** A signer answered the link without its secret. The link is still open. */
+  unprovenAnswer: boolean;
 
   // Paste URI state
   pastedConnectionUri: string;
@@ -59,6 +61,8 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
   const [amberConnectionInitialized, setAmberConnectionInitialized] = useState(false);
   const [amberConnectionError, setAmberConnectionError] = useState<string | null>(null);
   const [isInitializingAmber, setIsInitializingAmber] = useState(false);
+  const [unprovenAnswer, setUnprovenAnswer] = useState(false);
+  const closedRef = useRef(false); // The dialog is gone; a pairing that is still starting must not outlive it
 
   // Paste URI state
   const [pastedConnectionUri, setPastedConnectionUri] = useState<string>('');
@@ -129,15 +133,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
         // establish a real relay WebSocket. The old code injected the stored
         // connection object directly, which left the client with no relay
         // link — signing requests would silently fail.
-        const client = new NIP46Client();
-        await client.connect(
-          storedConnection.signerUrl,
-          storedConnection.token,
-          false,
-          storedConnection.pubkey,
-          storedConnection.signerAppPubkey // Restore signer's actual pubkey for sign_event targeting
-        );
-        await client.authenticate();
+        const client = await restoreSigner(storedConnection, currentUserPubkey);
 
         setNip46Client(client);
         nip46ClientRef.current = client;
@@ -176,27 +172,27 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     }
     setNip46Client(null);
 
-    // Get or create a persistent app key pair
-    const { getOrCreateAppKeyPair } = await import('@/lib/nostr/nip46-storage');
+    // Get or create a persistent app key pair (encrypted at rest: load it first)
+    // A new pairing: an unreadable old record must not block it.
+    const { getOrCreateAppKeyPair, ensureAppKeysLoadedForNewPairing } = await import('@/lib/nostr/nip46-storage');
+    await ensureAppKeysLoadedForNewPairing();
     const keyPair = getOrCreateAppKeyPair();
-    const { privateKey, publicKey } = keyPair;
+    const { publicKey } = keyPair;
 
-    // Get default relay for connection
+    // The relays the signer will listen and reply on (lib/nostr/nip46-relays.ts says why two)
     const { getDefaultRelays } = await import('@/lib/nostr/relay');
-    const relays = getDefaultRelays();
-    // nsec.app is no longer in getDefaultRelays() (dropped 2026-07-26, 502s), so
-    // that half of this filter is now belt-and-braces — it still guards against
-    // the relay coming back into the defaults or arriving from a user's NIP-65.
-    const preferredRelays = relays.filter(r => !r.includes('relay.damus.io') && !r.includes('relay.nsec.app'));
-    const relayUrl = preferredRelays[0] || 'wss://nos.lol';
+    const { nostrConnectUri, pairingRelays } = await import('@/lib/nostr/nip46-relays');
+    const relays = pairingRelays(getDefaultRelays());
+    const relayUrl = relays[0];
 
     // Generate connection token
-    const token = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-    // Store connection info temporarily in sessionStorage
+    // Store connection info temporarily in sessionStorage, for Nip46Connect's debug
+    // panel. NO private key: it is encrypted at rest (lib/nostr/nip46-app-keys.ts), and
+    // a plain copy here would undo that.
     const connectionInfo = {
       token,
-      privateKey,
       publicKey,
       relayUrl,
       createdAt: Date.now(),
@@ -204,6 +200,8 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     sessionStorage.setItem('nip46_pending_connection', JSON.stringify(connectionInfo));
 
     // Initialize NIP-46 client
+    if (closedRef.current) return;
+    setUnprovenAnswer(false);
     const client = new NIP46Client();
     nip46ClientRef.current = client;
     setNip46Client(client);
@@ -213,26 +211,26 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
       console.log('✅ NIP-46: Connection established with signer:', signerPubkey);
     });
 
+    client.setOnPairingNotice((notice) => {
+      if (notice === 'unproven') return setUnprovenAnswer(true);
+      // The link is closed: show a new one.
+      setShowNip46Connect(false);
+      setAmberConnectionInitialized(false);
+    });
+
     // Start listening on relay for connection
     try {
-      await client.connect(relayUrl, token, true);
+      await client.connect(relayUrl, token, true, undefined, undefined, relays);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.error('❌ initializeAmberConnection: Failed to start relay connection:', errorMessage);
       throw new Error(`Failed to connect to relay: ${errorMessage}`);
     }
+    if (closedRef.current) return client.disconnect();
 
-    // Generate nostrconnect URI with permissions
-    const relayEncoded = encodeURIComponent(relayUrl);
-    const secretEncoded = encodeURIComponent(token);
-    const appName = encodeURIComponent(APP_NAME);
-    const appUrl = encodeURIComponent('https://stablekraft.app/');
-    // Request broad permissions - some signers (Primal) don't support kind-specific permissions
-    // Use generic sign_event to allow all event signing, plus specific kinds for signers that support it
-    const perms = encodeURIComponent('nip04_encrypt,nip04_decrypt,nip44_encrypt,nip44_decrypt,sign_event,get_public_key');
-    const nostrconnectUri = `nostrconnect://${publicKey}?relay=${relayEncoded}&secret=${secretEncoded}&name=${appName}&url=${appUrl}&perms=${perms}`;
+    const nostrconnectUri = nostrConnectUri({ publicKey, relays, secret: token, name: APP_NAME, url: 'https://stablekraft.app/' });
 
-    console.log('NIP-46: Generated connection URI for relay:', relayUrl);
+    console.log('NIP-46: Generated connection URI for relays:', relays);
 
     setNip46ConnectionToken(nostrconnectUri);
     setNip46SignerUrl(relayUrl);
@@ -278,6 +276,23 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
       cleanupAmberConnection();
     }
   }, [loginMethod, amberConnectionInitialized, cleanupAmberConnection]);
+
+  // A dialog that is closed without a sign-in must not leave its pairing open: a client
+  // that still listens could finish it later. The client that signed in belongs to the
+  // unified signer by now, and stays.
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      const client = nip46ClientRef.current;
+      if (!client) return;
+      import('@/lib/nostr/signer')
+        .then(({ getUnifiedSigner }) => {
+          if (getUnifiedSigner().getNIP46Client() !== client) return client.disconnect();
+        })
+        .catch((err) => console.warn('Failed to close an unfinished pairing:', err));
+    };
+  }, []);
 
   // iOS visibility change reconnection
   // iOS Safari kills WebSocket connections after ~30 seconds when backgrounded
@@ -329,6 +344,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     amberConnectionInitialized,
     amberConnectionError,
     isInitializingAmber,
+    unprovenAnswer,
     pastedConnectionUri,
     showPasteUri,
 

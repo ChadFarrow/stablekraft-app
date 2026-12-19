@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import crypto from 'crypto';
 import { USER_AGENT } from '@/lib/user-agent';
+import { plainTextDownload, withDownloadSafety } from '@/lib/proxy-safe-response';
 
 const PODCAST_INDEX_API_KEY = process.env.PODCAST_INDEX_API_KEY || '';
 const PODCAST_INDEX_API_SECRET = process.env.PODCAST_INDEX_API_SECRET || '';
@@ -13,7 +14,17 @@ const PODCAST_INDEX_BASE_URL = 'https://api.podcastindex.org/api/1.0';
  */
 const limiter = createRouteLimiter(30);
 
+/**
+ * The fallback branches pass on a feed body fetched from the caller's URL, and
+ * the other branches build RSS from Podcast Index data that came from feeds. So
+ * every answer gets the download safety headers, and every XML body goes out as
+ * text/plain (lib/proxy-safe-response.ts). The callers read it with `.text()`.
+ */
 export async function GET(request: NextRequest) {
+  return withDownloadSafety(await handleGet(request));
+}
+
+async function handleGet(request: NextRequest): Promise<NextResponse> {
   const limited = enforceRateLimit(limiter, request.headers, 'podcastindex');
   if (limited) return limited;
 
@@ -35,11 +46,8 @@ export async function GET(request: NextRequest) {
       // Fallback to direct RSS feed fetch
       if (feedUrl) {
         const response = await fetch(`${request.nextUrl.origin}/api/fetch-rss?url=${encodeURIComponent(feedUrl)}`);
-        return new NextResponse(await response.text(), {
-          headers: {
-            'Content-Type': 'application/xml',
-            'Cache-Control': 'public, max-age=3600',
-          },
+        return plainTextDownload(await response.text(), {
+          headers: { 'Cache-Control': 'public, max-age=3600' },
         });
       } else {
         return NextResponse.json({ error: 'Cannot fetch by GUID or Feed ID without Podcast Index API' }, { status: 400 });
@@ -80,11 +88,8 @@ export async function GET(request: NextRequest) {
       // Fallback to direct RSS feed fetch
       if (feedUrl) {
         const fallbackResponse = await fetch(`${request.nextUrl.origin}/api/fetch-rss?url=${encodeURIComponent(feedUrl)}`);
-        return new NextResponse(await fallbackResponse.text(), {
-          headers: {
-            'Content-Type': 'application/xml',
-            'Cache-Control': 'public, max-age=3600',
-          },
+        return plainTextDownload(await fallbackResponse.text(), {
+          headers: { 'Cache-Control': 'public, max-age=3600' },
         });
       } else {
         return NextResponse.json({ error: 'Podcast Index API failed and no fallback available' }, { status: 500 });
@@ -98,11 +103,8 @@ export async function GET(request: NextRequest) {
       // Single episode response
       if (data.episode) {
         const rssXml = convertPodcastIndexEpisodeToRSS(data.episode, data.feed);
-        return new NextResponse(rssXml, {
-          headers: {
-            'Content-Type': 'application/xml',
-            'Cache-Control': 'public, max-age=3600',
-          },
+        return plainTextDownload(rssXml, {
+          headers: { 'Cache-Control': 'public, max-age=3600' },
         });
       }
     } else if (feedId) {
@@ -121,21 +123,15 @@ export async function GET(request: NextRequest) {
       if (data.items && data.items.length > 0 && data.feed && data.feed.title) {
         // Convert to RSS XML format that our parser expects
         const rssXml = convertPodcastIndexToRSS(data);
-        return new NextResponse(rssXml, {
-          headers: {
-            'Content-Type': 'application/xml',
-            'Cache-Control': 'public, max-age=3600',
-          },
+        return plainTextDownload(rssXml, {
+          headers: { 'Cache-Control': 'public, max-age=3600' },
         });
       } else {
         // PodcastIndex doesn't have this feed or has incomplete data - fallback to direct RSS
         console.log(`PodcastIndex missing feed data for ${feedUrl}, falling back to direct RSS`);
         const fallbackResponse = await fetch(`${request.nextUrl.origin}/api/fetch-rss?url=${encodeURIComponent(feedUrl!)}`);
-        return new NextResponse(await fallbackResponse.text(), {
-          headers: {
-            'Content-Type': 'application/xml',
-            'Cache-Control': 'public, max-age=3600',
-          },
+        return plainTextDownload(await fallbackResponse.text(), {
+          headers: { 'Cache-Control': 'public, max-age=3600' },
         });
       }
     }

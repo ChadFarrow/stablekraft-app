@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { safeFetch, readCappedText, MAX_FEED_BYTES } from '@/lib/safe-fetch';
 import { RateLimiter, clientIp, rateLimitHeaders } from '@/lib/rate-limit';
 import { USER_AGENT } from '@/lib/user-agent';
+import { plainTextDownload, withDownloadSafety } from '@/lib/proxy-safe-response';
 
 // In-memory cache for RSS feeds
 const cache = new Map<string, { data: string; timestamp: number; ttl: number }>();
@@ -122,7 +123,9 @@ async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
       // If we get a 429, wait and retry
       if (response.status === 429) {
         const retryAfter = response.headers.get('Retry-After');
-        const delay = retryAfter ? parseInt(retryAfter) * 1000 : (attempt * 2000);
+        // At most 10 s: a Retry-After can say an hour (the Wavlake gate's cool-off does), and a
+        // request that sleeps that long only holds a connection until Railway cuts it at 300 s.
+        const delay = Math.min(10_000, (retryAfter ? parseInt(retryAfter) * 1000 : 0) || attempt * 2000);
         console.log(`🔄 429 error, waiting ${delay}ms before retry ${attempt}`);
         await new Promise(resolve => setTimeout(resolve, delay));
         continue;
@@ -141,7 +144,30 @@ async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
   throw new Error('Max retries exceeded');
 }
 
+/**
+ * Every answer of this route — fresh body, cache hit, refusal or error — goes
+ * out with the download safety headers (lib/proxy-safe-response.ts). The body
+ * is whatever the target URL returned, served from this origin, so it must
+ * never be able to open as a page here. The callers (`/api/podcastindex`, the
+ * client branch of lib/rss-parser) read it with `.text()` and parse the string,
+ * so the plain-text type changes nothing for them.
+ */
 export async function GET(request: NextRequest) {
+  const response = withDownloadSafety(await handleGet(request));
+  // A navigation gets a 403 and fetch() gets the feed, so the answer depends
+  // on Sec-Fetch-Mode: a cached 200 must not answer a navigation.
+  response.headers.append('Vary', 'Sec-Fetch-Mode');
+  return response;
+}
+
+async function handleGet(request: NextRequest): Promise<NextResponse> {
+  // Only code reads this route: `/api/podcastindex` on the server and fetch()
+  // in the client. Neither is a navigation, so a browser that opens the URL as
+  // a page gets nothing.
+  if (request.headers.get('sec-fetch-mode') === 'navigate') {
+    return NextResponse.json({ error: 'Not a page' }, { status: 403 });
+  }
+
   const { searchParams } = new URL(request.url);
   const url = searchParams.get('url');
   const clearCache = searchParams.get('clearCache');
@@ -176,10 +202,8 @@ export async function GET(request: NextRequest) {
 
   if (cached && (now - cached.timestamp) < cached.ttl) {
     console.log(`📦 Cache HIT for: ${url}`);
-    return new NextResponse(cached.data, {
-      status: 200,
+    return plainTextDownload(cached.data, {
       headers: {
-        'Content-Type': 'application/xml',
         'X-Cache': 'HIT',
         'X-Cache-Age': Math.floor((now - cached.timestamp) / 1000).toString(),
       },
@@ -213,10 +237,8 @@ export async function GET(request: NextRequest) {
 
     console.log(`💾 Cached RSS feed: ${url}`);
 
-    return new NextResponse(xmlContent, {
-      status: 200,
+    return plainTextDownload(xmlContent, {
       headers: {
-        'Content-Type': 'application/xml',
         'X-Cache': 'MISS',
         'Cache-Control': `public, max-age=${Math.floor(CACHE_TTL / 1000)}`,
       },

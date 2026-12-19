@@ -1,10 +1,13 @@
 /**
- * Run with: npx tsx --test lib/nostr/nwc-backup.test.ts
+ * Run with: npm run test:one -- lib/nostr/nwc-backup.test.ts
  * (repo has no jest/vitest — node:test + tsx is the pattern)
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+
+// Before anything that can open a socket: a publish under test must never reach a public relay.
+import '../../scripts/loopback-only.cjs';
 
 import {
   buildReadRelays,
@@ -80,4 +83,32 @@ test('readNwcUriFromConfig returns null for an extension connection', () => {
 test('readNwcUriFromConfig tolerates absent or corrupt config', () => {
   assert.equal(readNwcUriFromConfig(null), null);
   assert.equal(readNwcUriFromConfig('{oops'), null);
+});
+
+test('the backup is for an account that the signer proved: not for a NIP-05 name, also with an extension', async () => {
+  const { backupAccess } = await import('./nwc-backup');
+  const { getUnifiedSigner } = await import('./signer');
+  const signer = getUnifiedSigner() as any;
+  const before = (globalThis as any).localStorage;
+  let login: string | null = 'extension';
+  (globalThis as any).localStorage = { getItem: (k: string) => (k === 'nostr_login_type' ? login : null) };
+  Object.assign(signer, { ensureInitialized: async () => {}, supportsNip44: () => true, getSignerType: () => 'nip07', getNIP46Client: () => null });
+  try {
+    assert.equal(await backupAccess('a'.repeat(64)), 'ok');
+    for (const other of ['nip05', 'something-new', null]) {
+      login = other;
+      assert.equal(await backupAccess('a'.repeat(64)), 'unsupported', String(other));
+    }
+  } finally {
+    (globalThis as any).localStorage = before;
+  }
+});
+
+test('a backup that another account signed is not published', async () => {
+  const { deleteNwcBackup } = await import('./nwc-backup');
+  const { getUnifiedSigner } = await import('./signer');
+  const signer = getUnifiedSigner() as any;
+  Object.assign(signer, { ensureInitialized: async () => {}, signEvent: async (e: any) => ({ ...e, pubkey: 'b'.repeat(64) }) });
+  // Before any relay: with the check after the connect this says that no relay could be reached.
+  await assert.rejects(deleteNwcBackup('a'.repeat(64)), /another account/);
 });

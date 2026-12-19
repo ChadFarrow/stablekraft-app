@@ -129,3 +129,55 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   reason "Wavlake migration hold until …", before the audio probe, so a held feed costs no probe. Once the nightly
   Wavlake lane runs again (2026-12-06 fix), its 404s reach `lastError`, which is a sweep signal: without the hold,
   those albums would start to go. Chad can move the date → `feed-curation`.
+- **Every Wavlake feed is read again once a week, with no Podcast Index check** (2026-12-17,
+  `.github/workflows/reread-wavlake-weekly.yml`, Friday 19:37 UTC, `POST /api/admin/reparse-feeds?wavlake=all`). The
+  nightly Wavlake lane trusts PI to say which feeds changed, and the podping consumer trusts the host to ping; for
+  Wavlake neither holds. A week of the Hive chain (10-17 Dec 2026, 656,523 podping feed URLs) held no Wavlake URL, and
+  PI did not see Wavlake's rebuilds: "Ganglio" moved to Lightning address splits (90 artist, 10 `wavlake@wavlake.com`)
+  on 2026-12-16 while PI still showed one keysend node and a 2024 `lastUpdate`. So the moved albums kept the old
+  keysend split here, on the album and on every track. The belief that the nightly lane keeps Wavlake current was
+  wrong in a second way: on 2026-12-17, 2,642 of the ~3,350 Wavlake album rows still had their last attempt from the
+  429 burst of 2026-10-30, so their data predated the move. The re-read goes through `reparseSingleFeed`, the same
+  parse, `staleValueResetFor` and fee rule as the nightly, so a moved album's track splits are cleared and the album's
+  new split applies; no parse code is its own. Its rules (`lib/feeds/reparse-plan.ts`, `lib/feeds/wavlake-reread.ts`):
+  the feeds of `reparseBaseWhere('all')` on a wavlake.com host, never-read first then longest unread (`lastFetched`
+  is the cursor, so the calls of one run resume, and a cut-short run leaves the oldest for the next); one at a time,
+  never under 1.5 s apart; lane 1 skipped. **A 429 or 503 writes nothing on the row** (`keepRowOnRefusal`): a written
+  refusal sets `lastFetched` and would skip the feed for a week. The call ends at the refusal, the workflow waits 60 s
+  then 180 s, and the third refused call in a row ends the run, recording that one feed so a feed Wavlake always
+  refuses cannot block every later week. **No failure in the re-read hides a row**
+  (`recordRefreshFailure(…, { keepStatus: true })`): it reads every active Wavlake publisher, and a publisher has no tracks, so the
+  plain rule would set it `error` for good. No ETag is stored, so there is no 304: "unchanged" in its log means no
+  split changed and no track was added. "Splits changed" compares the rows a block pays (`lib/feeds/value-split-diff.ts`),
+  never the JSON: jsonb reorders keys, and older imports hold `customKey` as a number. A moved URL is only logged
+  (`wouldMove`); storing it waits for Chad. **Left out on purpose: the 547 Wavlake publisher rows in `status: 'error'`**
+  (2026-12-17). A refusal sets `error` on a row with no tracks, and a publisher never has tracks, so one failed fetch hid each
+  of them (April to September 2026; most say "Non-whitespace before first tag … Char: T", a 429 body read as XML). A successful reparse writes `status: 'active'`, and Step 5b of the nightly imports
+  the albums of every active publisher, so reading them would grow the catalog. Chad chose (2026-12-17) to revive them in batches, after the Wavlake gate below.
+- **A Wavlake refusal never writes a row, and a transient error never hides one** (2026-12-17,
+  `recordRefreshFailure`, `lib/feeds/refresh-failure.ts`). A 429 or 503 for a Wavlake URL (from Wavlake, or from the
+  Wavlake gate in its cool-off, `docs/outbound-fetch.md`; `isWavlakeRefusalFor` checks the text AND the URL, and
+  every call passes `url`) returns `'none'`: no `lastError`, no `lastFetched`, no status, so a job that reads the
+  oldest first finds the feed first again. `recordRefusal` is the exception: the weekly re-read uses it for the feed
+  of its third refused call, and the nightly lane and Step 5 for a refusal of their FIRST read (no cool-off was
+  before it, so Wavlake refused that feed), so a feed Wavlake always refuses moves back instead of stopping the job
+  at the same row every night. Both skip every request while `wavlakeGateRefusesNow()`. A 429 or 503 from any other
+  host is recorded like a timeout and never stops a job: the first review of #365 found that one row on a host
+  that always answers 503 (anyone can add one through `POST /api/feeds`) would stop Step 5 there every night. A timeout, a dropped or refused connection or any HTTP 5xx records the
+  error and keeps the row visible, with or without tracks; only a real feed failure (404, 410, a bad parse) hides a
+  row with no tracks. The 547 hidden publishers went to `error` that way: one 429 body read as XML each, in bursts of
+  135, 78 and 42 rows in April 2026. `reparseSingleFeed` returns `refused` on every run now, and the nightly Wavlake
+  lane stops at it (`wavlake.stoppedForRefusal`; the Wavlake feeds are left out of `remaining`, so the workflow does
+  not call again only to meet the cool-off). **Nightly Step 5** (`parseExistingPublishers`, run in
+  `lib/feeds/publisher-parse-run.ts`) reads the active publishers oldest `lastFetched` first, through `fetchFeed`,
+  starts none after `BUDGET_SECONDS_DEFAULT`, stops at the first refusal, and records any other failure with
+  `keepStatus`. Until then it read every publisher in one request, bare `fetch`, 100 ms apart, with no stop: harmless
+  for 12 Wavlake publishers, the 429 burst again for ~560. It shares `lastFetched` with the weekly re-read, so the two
+  read the same rows in turn, not twice.
+- **"No tracks" is always true for a publisher, so a query for unparsed feeds must leave publishers out**
+  (`UNPARSED_FEEDS_WHERE` in `lib/feeds/unparsed-feeds.ts`, for nightly Step 4 and the admin "Parse Missing Tracks").
+  Step 4 missed it until 2026-12-19 and read every active publisher 10 times a night. Nobody saw it with 80 of them;
+  the revive to 280 pushed a pass past Railway's 300 s, and the cut pass went on in the server beside Step 5 and took
+  the Wavlake gate from it. Two lessons: before a job gets more rows, look for every query that selects them, and give
+  a nightly call a time budget of its own, because a 502 does not stop the work. Test:
+  `lib/feeds/unparsed-feeds.test.ts`, which calls the route.

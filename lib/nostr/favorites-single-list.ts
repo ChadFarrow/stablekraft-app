@@ -99,7 +99,7 @@ import {
   type FavoriteEntry,
 } from './pc20-identifiers';
 import { readReplaceableEvent } from './relay-read';
-import { resendPlan, type RelayCopy } from './replaceable-copy';
+import { nextCreatedAt, resendPlan, type RelayCopy } from './replaceable-copy';
 
 /**
  * Self-assigned, and unclaimed in the NIPs registry as of 2026-08-13.
@@ -1097,6 +1097,17 @@ export function mergeSingleList(
  */
 export function singleListTemplate(items: FavoriteEntry[], createdAt: number) {
   return templateFromTags(buildSingleListTags(items), createdAt, '');
+}
+
+/**
+ * The time of a list that replaces the one read at `readAt` (0: there was none).
+ *
+ * Always later than that one, also within the same second or after a device with a fast
+ * clock: of two replaceable events with one `created_at` a relay keeps the lower id, and
+ * of two times the later, so a list that is not newer can lose without an error.
+ */
+export function nextListTime(readAt: number, nowMs: number = Date.now()): number {
+  return nextCreatedAt(readAt, Math.floor(nowMs / 1000));
 }
 
 /**

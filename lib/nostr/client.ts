@@ -68,6 +68,21 @@ export class NostrClient {
     return this.relayManager.getConnectedRelays();
   }
 
+  isConnected(url: string): boolean {
+    return this.relayManager.isConnected(url);
+  }
+
+  /** A fresh socket for this relay. `connectToRelays` returns a closed one as it is. */
+  async reconnect(url: string): Promise<void> {
+    await this.relayManager.disconnect(url).catch(() => {});
+    await this.relayManager.connect(url, { read: true, write: true });
+  }
+
+  /** Publish to exactly these relays, already connected; one result per URL, in order. */
+  async publishTo(event: Event, urls: string[]): Promise<PromiseSettledResult<string>[]> {
+    return this.relayManager.publishTo(urls, event);
+  }
+
   /**
    * Publish an event to relays
    * @param event - Event to publish

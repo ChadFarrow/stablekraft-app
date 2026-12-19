@@ -23,6 +23,13 @@
  * database must agree. Then switch the list to Private (NIP-44) and do it again
  * on a second album, reading the private half by decrypting it with the key.
  *
+ * Then a LARGE list (`largeList`): 464 entries, at phone width, through a
+ * stand-in for Amber that pairs from a `nostrconnect://` link. The request to
+ * sign that list is above the 65,536 bytes that one of the two relays takes.
+ *
+ * `pairingSecret` holds the rule of a pairing link: only the answer with its secret
+ * is a sign-in, once, over one relay or two, and the wallet backup needs that proof.
+ *
  * NOTHING HERE CAN REACH PRODUCTION, and the script checks that rather than
  * assuming it:
  *   - DATABASE_URL is built from `.env` (or E2E_DATABASE_URL) and the script
@@ -31,7 +38,9 @@
  *     Railway URL in `.env.local` is never read. `npm run dev:isolated` on its
  *     own does NOT do this — it isolates the relays only, and its hearts land
  *     in the production database.
- *   - The only relay is a local one. The app sees it through a TLS proxy
+ *   - Chrome resolves no name but localhost, and the server runs with
+ *     scripts/loopback-only.cjs: no test event can reach a public relay.
+ *   - The only relays are two local ones. The app sees them through a TLS proxy
  *     (wss://127.0.0.1), because the NIP-46 client accepts only wss://.
  *   - Every browser request to a production host is blocked and counted, and
  *     the count must be zero.
@@ -41,14 +50,13 @@
  * nak and nos2x are downloaded ONCE into ~/.cache/stablekraft-e2e, pinned by
  * sha256, and reused after that.
  *
- * Ports: app 3011, relay 7791, its TLS proxy 7792 (E2E_APP_PORT,
- * E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07 or
- * E2E_ONLY=nip46 runs one signer; E2E_ONLY=item-first runs only the item-first
- * phase (PC20-Nostr #59: an item-first tag another app wrote is read with its
- * own feed, matched by the pair, and carried byte for byte with no feed-first
- * twin), then the old-copy phase (vector 35: two more local relays, one
- * behind and one on a tie, get the newest event back unchanged; ports
- * E2E_RELAY_PORT+2..+5). On a failure the app, relay and nak logs are
+ * Ports: app 3011, relays 7791 and 7793, their TLS proxies 7792 and 7794
+ * (E2E_APP_PORT, E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07,
+ * nip46, item-first, pairing or large runs one part. item-first is PC20-Nostr #59:
+ * an item-first tag another app wrote is read with its own feed, matched by the
+ * pair, and carried byte for byte with no feed-first twin; then the old-copy
+ * phase (vector 35: the second relay, behind and then on a tie, gets the newest
+ * event back unchanged). On a failure the app, relay and nak logs are
  * kept in $TMPDIR/sk-e2e-signers-logs and the path is printed.
  */
 
@@ -65,6 +73,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nost
 import { nip19, nip44 } from 'nostr-tools';
 import { SINGLE_LIST_KIND, LIST_ALT, decodePrivateFavorites } from '../lib/nostr/favorites-single-list';
 import { findChrome } from '../lib/probe-chrome.mjs';
+import { StandInSigner } from './e2e-standin-signer';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -77,22 +86,22 @@ const TLS_PORT = RELAY_PORT + 1;
 const APP = `http://localhost:${APP_PORT}`;
 const RELAY_WS = `ws://127.0.0.1:${RELAY_PORT}`;
 const RELAY_WSS = `wss://127.0.0.1:${TLS_PORT}`;
-// Two more relays the app reads and publishes to, each behind its own TLS
-// front, so the old-copy phase (PC20-Nostr vector 35) can leave one BEHIND and
-// one on a TIE and watch the app send them the newest event back.
-const STALE_PORT = RELAY_PORT + 2;
-const TIE_PORT = RELAY_PORT + 4;
-const STALE_WS = `ws://127.0.0.1:${STALE_PORT}`;
-const TIE_WS = `ws://127.0.0.1:${TIE_PORT}`;
-const STALE_WSS = `wss://127.0.0.1:${STALE_PORT + 1}`;
-const TIE_WSS = `wss://127.0.0.1:${TIE_PORT + 1}`;
+// A second relay, with no size limit. The first refuses an event above 65,536
+// bytes, as strfry does by default and as wss://nos.lol does — and that is the
+// first relay this app writes into a pairing link.
+const BIG_PORT = RELAY_PORT + 2;
+const BIG_TLS_PORT = RELAY_PORT + 3;
+const BIG_WS = `ws://127.0.0.1:${BIG_PORT}`;
+const BIG_WSS = `wss://127.0.0.1:${BIG_TLS_PORT}`;
+const STRFRY_MAX_EVENT = 65536;
 const DB_NAME = 'sk_e2e_signers';
 const DIST_DIR = '.next-e2e-signers';
 const TOOLS = process.env.E2E_TOOLS_DIR || path.join(os.homedir(), '.cache', 'stablekraft-e2e');
 const HEADED = process.env.E2E_HEADED === '1';
 const ONLY = process.env.E2E_ONLY || '';
-if (ONLY && ONLY !== 'nip07' && ONLY !== 'nip46' && ONLY !== 'item-first')
-  throw new Error(`E2E_ONLY must be nip07, nip46 or item-first, not ${ONLY}`);
+const PARTS = ['nip07', 'nip46', 'item-first', 'pairing', 'large'];
+if (ONLY && !PARTS.includes(ONLY)) throw new Error(`E2E_ONLY must be one of ${PARTS.join(', ')}, not ${ONLY}`);
+const runs = (part: string) => !ONLY || ONLY === part;
 
 const NAK_VERSION = 'v0.22.3';
 const NAK_SHA256: Record<string, string> = {
@@ -467,7 +476,7 @@ async function seedCatalog(prisma: PrismaClient, albums: Album[]) {
 // Relay: the repo's local relay, plus a TLS front for the NIP-46 client
 // ---------------------------------------------------------------------------
 
-function startTlsProxy(upstreamPort = RELAY_PORT, listenPort = TLS_PORT): Promise<void> {
+function startTlsProxy(listenPort: number, upstreamPort: number): Promise<void> {
   const key = path.join(RUN, `relay-${listenPort}.key`);
   const cert = path.join(RUN, `relay-${listenPort}.crt`);
   const made = run('openssl', [
@@ -515,9 +524,32 @@ function startTlsProxy(upstreamPort = RELAY_PORT, listenPort = TLS_PORT): Promis
   });
 }
 
-function relayRequest(filter: Record<string, unknown>, url = RELAY_WS): Promise<Event[]> {
+/** (Re)start both relays. They keep nothing, so a restart is also an empty relay. */
+let relayProcs: ChildProcess[] = [];
+function startRelays(env: Record<string, string> = {}) {
+  const script = path.join(ROOT, 'scripts', 'local-relay.mjs');
+  relayProcs = [
+    start('local relay', 'node', [script], {
+      env: { PORT: String(RELAY_PORT), MAX_EVENT_BYTES: String(STRFRY_MAX_EVENT), ...env },
+      log: path.join(RUN, 'relay.log'),
+    }),
+    start('local relay without a limit', 'node', [script], { env: { PORT: String(BIG_PORT), ...env }, log: path.join(RUN, 'relay-big.log') }),
+  ];
+}
+async function stopRelays() {
+  for (const proc of relayProcs) {
+    proc.kill('SIGTERM');
+    if (!(await exited(proc, 5000))) proc.kill('SIGKILL');
+  }
+}
+const relaysUp = () =>
+  Promise.all(
+    [RELAY_WS, BIG_WS].map((url) => until(() => relayRequest({ kinds: [0], limit: 1 }, url).then(() => true), 15000, `the local relay ${url}`)),
+  );
+
+function relayRequest(filter: Record<string, unknown>, relay = RELAY_WS): Promise<Event[]> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(relay);
     const events: Event[] = [];
     const t = setTimeout(() => {
       ws.close();
@@ -540,9 +572,9 @@ function relayRequest(filter: Record<string, unknown>, url = RELAY_WS): Promise<
   });
 }
 
-function relayPublish(event: Event, url = RELAY_WS): Promise<void> {
+function relayPublish(event: Event, relay = RELAY_WS): Promise<void> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(relay);
     const t = setTimeout(() => {
       ws.close();
       reject(new Error('no OK from the local relay within 5s'));
@@ -642,8 +674,8 @@ class Browser {
     });
   }
 
-  static async launch(): Promise<Browser> {
-    const id = process.env.CLAUDE_CODE_SESSION_ID ? `${process.env.CLAUDE_CODE_SESSION_ID}-signers` : `e2e-signers-${process.pid}`;
+  static async launch(suffix = 'signers'): Promise<Browser> {
+    const id = process.env.CLAUDE_CODE_SESSION_ID ? `${process.env.CLAUDE_CODE_SESSION_ID}-${suffix}` : `e2e-${suffix}-${process.pid}`;
     const profile = path.join(process.env.TMPDIR || os.tmpdir(), `chrome-${id}`);
     const args = [
       ...(HEADED ? [] : ['--headless=new']),
@@ -658,6 +690,8 @@ class Browser {
       '--no-default-browser-check',
       '--mute-audio',
       '--window-size=1280,900',
+      // This machine and nothing else: no test event may reach a public relay.
+      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1',
       'about:blank',
     ];
     const proc = spawn(CHROME, args, {
@@ -793,6 +827,7 @@ async function openPage(browser: Browser, browserContextId?: string) {
     );
   };
   return {
+    send: s,
     targetId,
     sessionId,
     s,
@@ -1131,10 +1166,13 @@ async function albumCycle(ctx: Ctx, p: Page, album: Album, half: 'public' | 'pri
   await sleep(3000);
   const albumsTab = await p.evaluate<string>('__sk.text()');
   check(!albumsTab.includes(album.title), `/favorites: ${album.title} is not under Albums`);
-  await p.evaluate(`__sk.click('^Tracks')`);
   const want = [...keptTracks, track].map((t) => t.title);
+  let clicks = 0;
   const tracksTab = await until(
     async () => {
+      // The dev server can reload the page after its first compile, which opens the first tab again.
+      const open = `document.querySelector('[role="tab"][aria-selected="true"]')?.innerText || ''`;
+      if (!(await p.evaluate<string>(open)).startsWith('Tracks') && ++clicks) await p.evaluate(`__sk.click('^Tracks')`);
       const text = await p.evaluate<string>('__sk.text()');
       return want.every((t) => text.includes(t)) ? text : null;
     },
@@ -1144,6 +1182,7 @@ async function albumCycle(ctx: Ctx, p: Page, album: Album, half: 'public' | 'pri
     bad((err as Error).message);
     return '';
   });
+  if (clicks > 1) note(`the Tracks tab was opened ${clicks} times`);
   if (tracksTab) ok(`/favorites: Tracks lists ${want.map((t) => `"${t}"`).join(' and ')}`);
   return v2 ?? v;
 }
@@ -1170,7 +1209,8 @@ async function switchToPrivate(ctx: Ctx, p: Page, keptTracks: Album['tracks'][nu
   check(!/podcast:item:guid|podcast:guid/.test(JSON.stringify(v.event.tags)), 'Private: no guid at all is left readable in the tags');
 }
 
-async function signIn(p: Page, how: 'extension' | 'bunker', ctx: Ctx, bunkerUri?: string) {
+/** Opens the dialog and asks for the sign-in; does not wait for it. */
+async function startSignIn(p: Page, how: 'extension' | 'bunker', bunkerUri?: string) {
   await p.goto(`${APP}/`);
   await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
   await sleep(1500);
@@ -1194,6 +1234,10 @@ async function signIn(p: Page, how: 'extension' | 'bunker', ctx: Ctx, bunkerUri?
     const clicked = await p.evaluate<boolean>(`__sk.click('^Connect', 'i')`);
     if (!clicked) fatal(`no Connect button beside the bunker field (buttons: ${JSON.stringify(await p.evaluate('__sk.labels()'))})`);
   }
+}
+
+async function signIn(p: Page, how: 'extension' | 'bunker', ctx: Ctx, bunkerUri?: string) {
+  await startSignIn(p, how, bunkerUri);
   const me = await until(
     () =>
       p.evaluate<string | null>(
@@ -1221,8 +1265,45 @@ async function runSigner(ctx: Ctx, name: string, p: Page, how: 'extension' | 'bu
   };
   section(`${name}: sign in`);
   await signIn(p, how, ctx, bunkerUri);
+  if (how === 'bunker') {
+    // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts). Decrypt the
+    // record in the page, then look for each private key BY VALUE in every localStorage and
+    // sessionStorage entry, so a copy under any name (ours, nostr-login's) is found.
+    const atRest = await p.evaluate<{ marker: string | null; keys: number; found: string[]; error?: string }>(`(async () => {
+      try {
+        const db = await new Promise((ok, no) => { const r = indexedDB.open('stablekraft-secure'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+        const get = (id) => new Promise((ok, no) => { const r = db.transaction('kv').objectStore('kv').get(id); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+        const wrap = await get('wrap-key');
+        const rec = await get('secret:nip46-app-keys');
+        db.close();
+        if (!wrap || !rec) return { marker: localStorage.getItem('sk_nip46_keys_encrypted'), keys: 0, found: [], error: 'no encrypted record' };
+        const plain = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, wrap, rec.ct)));
+        const secrets = [plain.current, ...(plain.history || [])].filter(Boolean).map((k) => k.privateKey);
+        const found = [];
+        for (const [label, s] of [['localStorage', localStorage], ['sessionStorage', sessionStorage]]) {
+          for (let i = 0; i < s.length; i++) {
+            const k = s.key(i);
+            const v = s.getItem(k) || '';
+            if (secrets.some((x) => v.includes(x))) found.push(label + ':' + k);
+          }
+        }
+        return { marker: localStorage.getItem('sk_nip46_keys_encrypted'), keys: secrets.length, found };
+      } catch (err) {
+        return { marker: null, keys: 0, found: [], error: String(err) };
+      }
+    })()`);
+    check(
+      atRest.marker === '1' && atRest.keys > 0 && atRest.found.length === 0 && !atRest.error,
+      `the app key is encrypted at rest: ${atRest.keys} key(s) in the record, found in plain storage: ${atRest.found.join(', ') || 'nowhere'}${atRest.error ? ` (${atRest.error})` : ''}`,
+    );
+  }
   const start = await readList(ctx);
   check(!!start && ctx.foreign.every((t) => has(start.pub, t)), "the other app's list is there after sign-in");
+  if (how === 'extension') {
+    // Every publish below replaces a list that is newer than this machine's clock.
+    await seedList(ctx, Math.floor(Date.now() / 1000) + 600);
+    note('the list now has a time 10 minutes ahead, as from a device with a fast clock');
+  }
 
   section(`${name}: public — favorite ${ctx.albums[0].title} and a track, then unfavorite the album`);
   await albumCycle(ctx, p, ctx.albums[0], 'public', []);
@@ -1365,14 +1446,14 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
 
 /**
  * The old-copy rule (PC20-Nostr vector 35). One relay holds an OLDER copy of the
- * list, one a copy with the same `created_at` and a HIGHER `id`, and the main
- * relay the newest. A page load reads all three, and must send the newest event
- * to the two that are behind EXACTLY AS READ: the same `id`, `sig`,
+ * list, then one a copy with the same `created_at` and a HIGHER `id`, while the main
+ * relay holds the newest. A page load reads both, and must send the newest event
+ * to the one that is behind EXACTLY AS READ: the same `id`, `sig`,
  * `created_at`, tags and `content`, with no signer call and no new publish.
  */
 async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
   const [A] = ctx.albums;
-  section('Old copy (PC20-Nostr vector 35): two relays are behind and get the newest event back, unchanged');
+  section('Old copy (PC20-Nostr vector 35): a relay that is behind gets the newest event back, unchanged');
   const current = (await readList(ctx)) ?? fatal('no list on the main relay');
   const at = Math.max(Math.floor(Date.now() / 1000), current.event.created_at + 1);
   // The same list, newer: the page reads it, finds nothing to change, and so
@@ -1381,52 +1462,49 @@ async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
     { kind: SINGLE_LIST_KIND, created_at: at, content: current.event.content, tags: current.event.tags },
     ctx.sk,
   );
-  let tie: Event;
-  do {
-    tie = finalizeEvent(
-      {
-        kind: SINGLE_LIST_KIND,
-        created_at: at,
-        content: current.event.content,
-        tags: [...current.event.tags, ['i', `podcast:guid:${crypto.randomUUID()}`]],
-      },
-      ctx.sk,
-    );
-  } while (tie.id <= newest.id);
   await relayPublish(newest, RELAY_WS);
-  await relayPublish(tie, TIE_WS);
   const held = async (url: string) =>
     (await relayRequest({ kinds: [SINGLE_LIST_KIND], authors: [ctx.pk] }, url))[0] ?? null;
-  const staleBefore = await held(STALE_WS);
-  check(!!staleBefore && staleBefore.created_at < newest.created_at, `the stale relay holds an older copy (${staleBefore?.created_at} < ${newest.created_at})`);
-  check((await held(TIE_WS))?.id === tie.id, `the tie relay holds the same created_at with a higher id (${tie.id.slice(0, 8)}… > ${newest.id.slice(0, 8)}…)`);
+  const staleBefore = await held(BIG_WS);
+  check(!!staleBefore && staleBefore.created_at < newest.created_at, `the second relay holds an older copy (${staleBefore?.created_at} < ${newest.created_at})`);
   const signs = () => (tail(nakLog, 5000).match(/sign_event/g) ?? []).length;
   const signsBefore = signs();
 
-  const loadedAt = (Date.now() - STARTED) / 1000;
-  await openAlbum(p, A);
-  await until(
-    async () => {
-      const [s, t] = await Promise.all([held(STALE_WS), held(TIE_WS)]);
-      return s?.id === newest.id && t?.id === newest.id ? true : null;
-    },
-    60000,
-    'both relays that were behind to hold the newest event',
-  );
-  for (const [name, url] of [['stale', STALE_WS], ['tie', TIE_WS]] as const) {
-    const e = (await held(url))!;
+  // Load the page, and expect `want` on the second relay exactly as it was signed.
+  const loadAndExpect = async (want: Event, name: string) => {
+    const loadedAt = (Date.now() - STARTED) / 1000;
+    await openAlbum(p, A);
+    await until(() => held(BIG_WS).then((e) => (e?.id === want.id ? true : null)), 60000, `the relay that was ${name} to hold the newest event`);
+    const e = (await held(BIG_WS))!;
     check(
-      e.id === newest.id && e.sig === newest.sig && e.created_at === newest.created_at &&
-        JSON.stringify(e.tags) === JSON.stringify(newest.tags) && e.content === newest.content,
-      `the ${name} relay now holds the newest event byte for byte (same id, sig, created_at, tags, content)`,
+      e.sig === want.sig && e.created_at === want.created_at &&
+        JSON.stringify(e.tags) === JSON.stringify(want.tags) && e.content === want.content,
+      `the relay that was ${name} now holds the newest event byte for byte (same id, sig, created_at, tags, content)`,
     );
-  }
-  await sleep(5000);
-  const main = await readList(ctx);
-  check(main?.event.id === newest.id, `no new publish: the main relay still holds ${newest.id.slice(0, 8)}… (${main?.event.id.slice(0, 8)}…)`);
-  check(signs() === signsBefore, `the signer was not asked: nak sign_event count ${signsBefore} -> ${signs()}`);
-  const sent = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= loadedAt);
-  check(sent.length >= 1, `the page logged the resend (${sent.length} line(s))`);
+    await sleep(5000);
+    const main = await readList(ctx);
+    check(main?.event.id === want.id, `no new publish: the main relay still holds ${want.id.slice(0, 8)}… (${main?.event.id.slice(0, 8)}…)`);
+    check(signs() === signsBefore, `the signer was not asked: nak sign_event count ${signsBefore} -> ${signs()}`);
+    const sent = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= loadedAt);
+    check(sent.length >= 1, `the page logged the resend (${sent.length} line(s))`);
+  };
+  await loadAndExpect(newest, 'behind');
+
+  section('Old copy: the second relay on a tie, with a higher id');
+  const sameSecond = (extra: string[][]) =>
+    finalizeEvent(
+      { kind: SINGLE_LIST_KIND, created_at: at + 1, content: current.event.content, tags: [...current.event.tags, ...extra] },
+      ctx.sk,
+    );
+  const winner = sameSecond([]);
+  let tie: Event;
+  do {
+    tie = sameSecond([['i', `podcast:guid:${crypto.randomUUID()}`]]);
+  } while (tie.id <= winner.id);
+  await relayPublish(winner, RELAY_WS);
+  await relayPublish(tie, BIG_WS);
+  check((await held(BIG_WS))?.id === tie.id, `the second relay holds the same created_at with a higher id (${tie.id.slice(0, 8)}… > ${winner.id.slice(0, 8)}…)`);
+  await loadAndExpect(winner, 'on a tie');
 
   section('Old copy: every relay current, so a reload sends nothing');
   const reloadAt = (Date.now() - STARTED) / 1000;
@@ -1434,7 +1512,473 @@ async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
   await sleep(10000);
   const again = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= reloadAt);
   check(again.length === 0, `no resend once every relay holds the newest event (${again.length} line(s))`);
-  check((await readList(ctx))?.event.id === newest.id, 'and still no new publish');
+  check((await readList(ctx))?.event.id === winner.id, 'and still no new publish');
+}
+
+// ---------------------------------------------------------------------------
+// A list whose signing request no longer fits a strfry relay
+// ---------------------------------------------------------------------------
+
+const LARGE_SK = generateSecretKey();
+
+/**
+ * The size and the shape that broke on 2026-12-19: 234 feed entries and 230
+ * items, 40.5 KB as an event. The event itself fits every relay. The request to
+ * sign it does not: NIP-44 pads a plaintext above 40,960 bytes to 49,152, base64
+ * adds a third, and the kind 24133 event is 66 KB.
+ */
+function largeForeignList(): string[][] {
+  const feeds = Array.from({ length: 234 }, () => crypto.randomUUID());
+  const items = Array.from({ length: 230 }, (_, i) => itemTag(feeds[i % 158], crypto.randomUUID()));
+  return [...feeds.map(feedTag), ...items];
+}
+
+async function newestList(pk: string): Promise<Event | null> {
+  const found = await Promise.all([RELAY_WS, BIG_WS].map((r) => relayRequest({ kinds: [SINGLE_LIST_KIND], authors: [pk] }, r).catch(() => [])));
+  return found.flat().sort((a, b) => b.created_at - a.created_at)[0] ?? null;
+}
+
+async function amberLink(p: Page): Promise<string> {
+  await p.waitFor(`!!__sk.find('^Amber')`, 15000, 'the Amber card');
+  await p.evaluate(`__sk.click('^Amber')`);
+  return p.waitFor<string>(
+    `[...document.querySelectorAll('input[readonly]')].map((i) => i.value).find((v) => v.startsWith('nostrconnect://')) || ''`,
+    30000,
+    'the pairing link for Amber',
+  );
+}
+
+async function freshAmberLink(p: Page): Promise<string> {
+  await p.goto(`${APP}/`);
+  await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
+  await sleep(1500);
+  await p.evaluate(`__sk.click('^User Menu$')`);
+  await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
+  await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
+  return amberLink(p);
+}
+
+const SIGN_IN_AGAIN = 'Please sign in again with your signer app.';
+const SIGN_IN_KEYS = ['nostr_user', 'nostr_login_type', 'nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey', 'nostr_signer_proved_account'];
+
+/** Make the saved sign-in of this page look like one from before 2026-12-19: nothing says that it was proved. */
+async function makeOld(p: Page) {
+  await p.evaluate(`(() => {
+    localStorage.removeItem('nostr_signer_proved_account');
+    for (const k of ['nostr_nip46_connection', 'nostr_nip46_connections_by_pubkey']) {
+      const v = localStorage.getItem(k);
+      if (v) localStorage.setItem(k, v.replaceAll(',"proven":true', ''));
+    }
+  })()`);
+}
+
+/** Load the app with an old sign-in, and see it end with one line, here and on the server. */
+async function signInEnds(p: Page, what: string, limitMs = 60000) {
+  await p.goto(`${APP}/`);
+  const said = await p.waitFor(`document.body.innerText.includes(${JSON.stringify(SIGN_IN_AGAIN)})`, limitMs, 'the line').then(() => true, () => false);
+  check(said, `${what} ends at the next page load, and says "${SIGN_IN_AGAIN}"`);
+  const left = await p.evaluate<string[]>(`${JSON.stringify(SIGN_IN_KEYS)}.filter((k) => localStorage.getItem(k) && localStorage.getItem(k) !== '{}')`);
+  const session = await p.evaluate<number>(`fetch('/api/nostr/auth/session', { cache: 'no-store' }).then((r) => r.status)`);
+  check(left.length === 0 && session === 401, `nothing of it is left: saved keys ${left.join(', ') || 'none'}, the server session answers ${session}`);
+}
+
+/** Desktop and phone pictures in $E2E_SCREENS. Nothing without it. */
+async function screenshots(p: Page, name: string) {
+  const dir = process.env.E2E_SCREENS;
+  if (!dir) return;
+  for (const [kind, width, height, mobile] of [['desktop', 1280, 800, false], ['phone', 390, 844, true]] as const) {
+    await p.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+    await sleep(400);
+    const { data } = await p.s('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(dir, `${name}-${kind}.png`), Buffer.from(data, 'base64'));
+  }
+}
+
+const RESTORE = 'Restore from Nostr';
+
+/** Load the app again, open the wallet picker, and look for `text` in it. */
+async function walletPicker(p: Page, what: string, text: string) {
+  await p.goto(`${APP}/`);
+  await openMenu(p);
+  await p.waitFor(`!!__sk.find('Connect Lightning Wallet', 'i')`, 15000, '"Connect Lightning Wallet"');
+  await p.evaluate(`__sk.click('Connect Lightning Wallet', 'i')`);
+  const shown = await p
+    .waitFor(`(document.querySelector('[aria-label="Connect a Lightning wallet"]')?.innerText || '').includes(${JSON.stringify(text)})`, 60000, text)
+    .then(() => true, () => false);
+  check(shown, what);
+}
+
+async function openMenu(p: Page) {
+  await p.waitFor(`!!__sk.find('^User Menu$')`, 60000, 'the User Menu');
+  await sleep(1500);
+  await p.evaluate(`__sk.click('^User Menu$')`);
+}
+
+async function amberSignIn(p: Page, signer: StandInSigner, pk: string, on: { link?: string; relays?: string[] } = {}): Promise<string[]> {
+  const relays = await signer.pair(on.link ?? (await amberLink(p)), { relays: on.relays });
+  await p.waitFor(`localStorage.getItem('nostr_login_type') === 'nip46' && !document.querySelector('input[readonly]')`, 60000, 'the sign-in to finish');
+  const me = await until(
+    () =>
+      p.evaluate<string | null>(
+        `fetch('/api/nostr/auth/me', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((j) => j && (j.user?.nostrPubkey || j.nostrPubkey) || null).catch(() => null)`,
+      ),
+    60000,
+    'the server session after the pairing',
+  );
+  check(me === pk, `signed in over a nostrconnect:// link on ${relays.length} relay(s): ${relays.join(', ')}`);
+  return relays;
+}
+
+async function largeList(album: Album) {
+  section('A large list through a remote signer, at phone width');
+  const pk = getPublicKey(LARGE_SK);
+  const theirs = largeForeignList();
+  const seed = finalizeEvent(
+    {
+      kind: SINGLE_LIST_KIND,
+      created_at: Math.floor(Date.now() / 1000) - 600,
+      content: '',
+      tags: [['alt', LIST_ALT], ['visibility', 'public'], ['medium', 'music'], ...theirs, ['k', 'podcast:guid'], ['k', 'podcast:item:guid']],
+    },
+    LARGE_SK,
+  );
+  await Promise.all([relayPublish(seed, RELAY_WS), relayPublish(seed, BIG_WS)]);
+  const bytes = Buffer.byteLength(JSON.stringify(seed));
+  check(bytes < STRFRY_MAX_EVENT, `seeded ${theirs.length} entries of another app: the list event is ${bytes} bytes, and the small relay takes it`);
+
+  const browser = await Browser.launch('large');
+  const p = await openPage(browser);
+  await p.s('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await p.s('Emulation.setUserAgentOverride', {
+    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36',
+  });
+  const signer = new StandInSigner(LARGE_SK);
+  cleanups.push({ name: 'stop the stand-in signer', fn: () => signer.close() });
+  const entriesOf = (e: Event | null) => (e ? e.tags.filter((t) => t[0] === 'i') : []);
+  const keepsTheirs = (e: Event | null) => theirs.every((t) => has(entriesOf(e), t));
+  const listWith = (tag: string[], ms: number) =>
+    until(async () => { const e = await newestList(pk); return has(entriesOf(e), tag) ? e : null; }, ms, 'the list').catch(() => null);
+  const diag = () => console.log(p.consoleLines.slice(-14).join('\n').replace(/^/gm, '     | '));
+
+  await p.goto(`${APP}/`);
+  await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
+  await sleep(1500);
+  await p.evaluate(`__sk.click('^User Menu$')`);
+  await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
+  await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
+  await amberSignIn(p, signer, pk);
+
+  // The phone layout draws the album's heart alone; the track hearts are in a menu.
+  const openOnPhone = async () => {
+    await p.goto(`${APP}/album/${album.id}`);
+    await p.waitFor(`__sk.hearts([]).length > 0 && __sk.text().includes(${JSON.stringify(album.title)})`, 60000, 'the album page at phone width');
+    await p.waitFor(`!!__sk.find('^User Menu$')`, 30000, 'the User Menu');
+    await sleep(1500);
+  };
+  const tapAlbum = async (on: boolean) => {
+    await p.evaluate(`__sk.hearts([])[0].el.click()`);
+    await p.waitFor(`__sk.hearts([])[0].on === ${on}`, 20000, `the album heart to turn ${on ? 'on' : 'off'}`);
+  };
+  await openOnPhone();
+  await tapAlbum(true);
+  const saved = await p.evaluate<string[]>(`JSON.parse(localStorage.getItem('nostr_nip46_connection')).relays ?? []`);
+  check(saved.join() === [RELAY_WSS, BIG_WSS].join(), `after the sign-in and two page loads the saved pairing still names both relays (${saved.length})`);
+  const published = await listWith(feedTag(album.guid), 45000);
+  check(!!published, 'a heart tap reaches the shared list');
+  check(keepsTheirs(published ?? (await newestList(pk))), `all ${theirs.length} entries of the other app are still on the list`);
+  const refused = tail(path.join(RUN, 'relay.log'), 200).match(/refused kind 24133: .*/g) ?? [];
+  check(refused.length > 0, `the small relay refused the signing request: ${refused[0] ?? 'it refused nothing'}`);
+  check(
+    signer.refusedReplies.some((r) => /too large/.test(r)),
+    'and the answer of the signer, so the other relay carried both',
+  );
+  if (!published) diag();
+
+  await tapAlbum(false);
+  const without = await until(async () => { const e = await newestList(pk); return has(entriesOf(e), feedTag(album.guid)) ? null : e; }, 45000, 'the removal').catch(() => null);
+  check(!!without && keepsTheirs(without), 'an unfavorite takes that one entry off, and no other');
+
+  // What a pairing from before the fix looks like: one relay, the small one.
+  const setRelays = (relays: string[] | undefined) =>
+    p.evaluate(`(() => {
+      const relays = ${JSON.stringify(relays) ?? 'undefined'};
+      const one = JSON.parse(localStorage.getItem('nostr_nip46_connection'));
+      localStorage.setItem('nostr_nip46_connection', JSON.stringify({ ...one, relays }));
+      const all = JSON.parse(localStorage.getItem('nostr_nip46_connections_by_pubkey'));
+      for (const k of Object.keys(all)) all[k] = all[k].map((c) => ({ ...c, relays }));
+      localStorage.setItem('nostr_nip46_connections_by_pubkey', JSON.stringify(all));
+    })()`);
+  const said = (text: string, ms: number) =>
+    until(async () => p.consoleLines.some((l) => l.includes(text)), ms, text).then(() => true).catch(() => false);
+  const before = await newestList(pk);
+  await setRelays(undefined);
+  await signer.listenOn([RELAY_WSS]);
+  await openOnPhone();
+  const tapped = Date.now();
+  await tapAlbum(true);
+  const named = await said('The request is too large for the relay your signer uses', 60000);
+  check(named, `a pairing on the small relay alone says that the request is too large (after ${Math.round((Date.now() - tapped) / 1000)}s)`);
+  check((await newestList(pk))?.id === before?.id, 'and the list on the relays is untouched');
+  if (!named) diag();
+
+  // /favorites names the reason, and its button must be able to fix it.
+  const noticeText = `(document.querySelector('[role="status"].text-yellow-200')?.innerText ?? '')`;
+  const openFavorites = async () => {
+    await p.goto(`${APP}/favorites`);
+    await p.waitFor(`!!__sk.find('^User Menu$')`, 60000, 'the User Menu');
+  };
+  const noticeSays = async (text: string, name: string) => {
+    const shown = await p.waitFor(`${noticeText}.includes(${JSON.stringify(text)})`, 60000, name).then(() => true).catch(() => false);
+    const seen = await p.evaluate<string>(noticeText);
+    check(shown, `${name}: "${seen.replace(/\s+/g, ' ')}"`);
+    const box = await p.evaluate<{ over: number; h: number; w: number }>(`(() => {
+      const b = document.querySelector('[role="status"].text-yellow-200 button')?.getBoundingClientRect();
+      const d = document.documentElement;
+      return { over: d.scrollWidth - d.clientWidth, h: b?.height ?? 0, w: b?.width ?? 0 };
+    })()`);
+    check(box.over <= 0 && box.h >= 24 && box.w >= 24, `${name}: no overflow at phone width, the button is ${Math.round(box.w)} by ${Math.round(box.h)} px`);
+    if (!shown) diag();
+  };
+  const pressNotice = () => p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
+  const noticeGone = (name: string) =>
+    p.waitFor(`${noticeText} === ''`, 60000, name).then(() => true).catch(() => false).then((gone) => check(gone, name));
+  const shot = (name: string) => screenshots(p, name);
+
+  await openFavorites();
+  await noticeSays('too large for the connection to your signer', 'the notice for a small relay');
+  await shot('favorites-too-large');
+  // A dialog closed without a sign-in must not finish its pairing later.
+  await pressNotice();
+  const abandoned = await amberLink(p);
+  await p.evaluate(`document.querySelector('[role="dialog"] [aria-label="Close"]').click()`);
+  await p.waitFor(`!document.querySelector('input[readonly]')`, 10000, 'the sign-in dialog to close');
+  await sleep(1000);
+  await signer.pair(abandoned);
+  await sleep(3000);
+  check(
+    await p.evaluate<boolean>(`!JSON.parse(localStorage.getItem('nostr_nip46_connection') || 'null')`),
+    'a pairing that the user closed is not finished by a late answer of the signer',
+  );
+  await pressNotice();
+  await amberSignIn(p, signer, pk);
+  const repaired = await listWith(feedTag(album.guid), 60000);
+  check(!!repaired && keepsTheirs(repaired), '"Sign in again" pairs over both relays, and the favorite that waited is published with every other entry');
+  if (!repaired) diag();
+  await openFavorites();
+  await sleep(4000);
+  await noticeGone('the notice is gone after the new pairing');
+
+  // A publish replaces the list, so an answer that is not the list that was asked for must go nowhere.
+  const whole = await newestList(pk);
+  signer.mood = 'half-the-list';
+  await openOnPhone();
+  await tapAlbum(false);
+  const stopped = await said('The signer answered with a different event', 60000);
+  check(stopped, 'a signer that answers with half of the list is not believed');
+  check((await newestList(pk))?.id === whole?.id, 'and the list on the relays is untouched');
+  if (!stopped) diag();
+  signer.mood = 'reject';
+  await openFavorites();
+  await noticeSays("Your signer didn't sign the favorites list", 'the notice for a signer that says no');
+  await shot('favorites-signer');
+  signer.mood = 'answer';
+  await pressNotice();
+  const removed = await until(async () => { const e = await newestList(pk); return has(entriesOf(e), feedTag(album.guid)) ? null : e; }, 45000, 'the removal').catch(() => null);
+  check(!!removed && keepsTheirs(removed), 'Retry publishes the change that waited, with every other entry');
+  await noticeGone('and the notice is gone');
+
+  // Relays that answer and take everything but the list. A restart also empties them.
+  const restart = async (env: Record<string, string>) => {
+    await stopRelays();
+    startRelays(env);
+    await relaysUp();
+    await signer.listenOn([RELAY_WSS, BIG_WSS]);
+  };
+  await restart({ REFUSE_KINDS: String(SINGLE_LIST_KIND) });
+  await openOnPhone();
+  await tapAlbum(true);
+  await said('every relay refused the event', 45000);
+  await openFavorites();
+  await noticeSays('none of them accepted your favorites list', 'the notice for relays that refuse the list');
+  await shot('favorites-refused');
+  await stopRelays();
+  await pressNotice();
+  await noticeSays("Couldn't reach the relays", 'the notice for relays that are away');
+  await shot('favorites-relays');
+  await restart({});
+  await Promise.all([relayPublish(removed ?? seed, RELAY_WS), relayPublish(removed ?? seed, BIG_WS)]);
+  await pressNotice();
+  const back = await listWith(feedTag(album.guid), 60000);
+  check(!!back && keepsTheirs(back), 'Retry after the relays are back publishes the favorite, with every other entry');
+  await noticeGone('and the notice is gone again');
+  if (!back) diag();
+  await browser.close();
+}
+
+// ---------------------------------------------------------------------------
+// Who may finish a pairing
+// ---------------------------------------------------------------------------
+
+/**
+ * The pairing link carries a secret, and the signer that returns it is the
+ * signer (NIP-46). Anything else leaves the link open and changes nothing.
+ */
+async function pairingSecret(ctx: Ctx) {
+  section('A pairing link takes the answer with its secret, and no other');
+  const browser = await Browser.launch('pairing');
+  const other = new StandInSigner(generateSecretKey());
+  cleanups.push({ name: 'stop the other signer', fn: () => other.close() });
+
+  // Each case has its own browser context and its own signer, so they run side by side.
+  const pairs = async (name: string, relays?: string[]) => {
+    const { browserContextId } = await browser.send('Target.createBrowserContext');
+    const p = await openPage(browser, browserContextId);
+    const sk = generateSecretKey();
+    const signer = new StandInSigner(sk);
+    cleanups.push({ name: 'stop the stand-in signer', fn: () => signer.close() });
+    const link = await freshAmberLink(p);
+    if (!relays) {
+      const state = `['nostr_nip46_connection', 'nostr_user', 'nostr_login_type', 'nostr_pending_nwc_backup_offer'].filter((k) => localStorage.getItem(k))`;
+      const notASignIn = async (what: string) => {
+        await sleep(3000);
+        const set = await p.evaluate<string[]>(state);
+        check(set.length === 0 && other.heard.length === 0, `${what} is not a sign-in${set.length ? `: it set ${set.join(', ')}` : ''}`);
+      };
+      const key = other.signerPubkey;
+      for (const content of [JSON.stringify({ id: 'x', result: key }), key]) {
+        await relayPublish(finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [], content }, generateSecretKey()), RELAY_WS);
+        await notASignIn(`an event of ${content.length} characters that is not sealed for this app`);
+      }
+      for (const answer of ['ack', 'f'.repeat(32), key]) {
+        await other.pair(link, { answer });
+        await notASignIn(`an answer of ${answer.length} characters that is not the secret`);
+      }
+      const hint = await p.evaluate<string>(`document.querySelector('[role="status"].text-yellow-200')?.innerText || ''`);
+      check(/not with the code of this link/.test(hint), 'the dialog says that a signer answered without the code of the link');
+      await screenshots(p, 'signer-answered-without-code');
+      const over = await p.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+      check(over <= 0, 'no overflow at phone width');
+    }
+    await amberSignIn(p, signer, getPublicKey(sk), { link, relays });
+    note(`paired over ${name}`);
+    const saved = () => p.evaluate<{ signerAppPubkey?: string; proven?: boolean; pubkey?: string }>(`JSON.parse(localStorage.getItem('nostr_nip46_connection'))`);
+    const isSaved = async (when: string) => {
+      const c = await saved();
+      check(c.signerAppPubkey === signer.signerPubkey && c.pubkey === getPublicKey(sk) && c.proven === true, `${when}: the saved signer is the one that returned the secret`);
+    };
+    await isSaved('after the pairing');
+    if (!relays) {
+      // The secret is good once: a second signer with the same link changes nothing.
+      const requests = other.heard.length;
+      await other.pair(link);
+      await sleep(3000);
+      check(other.heard.length === requests, 'the secret is accepted one time: a second signer gets no request');
+      await isSaved('after the second answer');
+
+      await walletPicker(p, 'after a reload the signer is connected again, and the wallet backup is there', RESTORE);
+      await isSaved('after the reload');
+
+      const account = getPublicKey(sk);
+      const user = await ctx.prisma.user.findUniqueOrThrow({ where: { nostrPubkey: account } });
+      const track = await ctx.prisma.track.findFirstOrThrow({ where: { guid: ctx.albums[0].tracks[0].guid } });
+      await ctx.prisma.favoriteTrack.create({ data: { userId: user.id, trackId: track.id } });
+      const favorites = () => p.evaluate<string>(`fetch('/api/favorites/tracks', { cache: 'no-store' }).then((r) => r.text())`);
+      check((await favorites()).includes(track.title), 'the account has a favorite');
+      const settings = () => p.evaluate<Record<string, string>>(`Object.fromEntries(Object.entries(localStorage).filter(([k]) => !${JSON.stringify(SIGN_IN_KEYS)}.includes(k)))`);
+      await p.evaluate(`localStorage.setItem('sk_data_saver', '1')`);
+      const before = await settings();
+      await makeOld(p);
+      const savedOne = `localStorage.getItem('nostr_user') && localStorage.getItem('nostr_nip46_connection') ? 'kept' : 'gone'`;
+      await p.send('Network.enable');
+      await p.send('Network.setBlockedURLs', { urls: ['*/api/nostr/auth/logout'] });
+      await p.goto(`${APP}/`);
+      await sleep(5000);
+      check((await p.evaluate<string>(savedOne)) === 'kept', 'with the server out of reach the old sign-in is left whole for the next load');
+      await p.send('Network.setBlockedURLs', { urls: [] });
+      await signInEnds(p, 'a sign-in from before the proof was recorded');
+      await screenshots(p, 'old-sign-in-ended');
+      const after = await settings();
+      const lost = Object.keys(before).filter((k) => after[k] === undefined);
+      check(lost.length === 0, `no other saved value of this browser is gone (${Object.keys(before).length} kept${lost.length ? `, lost: ${lost.join(', ')}` : ''})`);
+      check((await ctx.prisma.favoriteTrack.count({ where: { userId: user.id } })) === 1, 'the favorite is still in the account');
+      await amberSignIn(p, signer, account, { link: await freshAmberLink(p) });
+      check((await favorites()).includes(track.title), 'and it is there again after the new sign-in');
+      await p.goto(`${APP}/`);
+      await sleep(5000);
+      check((await p.evaluate<string>(`localStorage.getItem('nostr_signer_proved_account') || ''`)) === account, 'the new sign-in stays');
+    }
+    await p.close();
+  };
+  // `next dev` reloads every open page when it compiles a new one, so compile both before the cases.
+  const warm = await openPage(browser);
+  for (const path of ['/settings', '/']) {
+    await warm.goto(`${APP}${path}`);
+    await sleep(3000);
+  }
+  await warm.close();
+  await Promise.all([pairs('two relays'), pairs('one relay', [RELAY_WSS]), bunkerOtherKey(browser), bunkerAccount(browser)]);
+  await browser.close();
+}
+
+/** A bunker:// link names the key of its signer, and only that key answers. */
+async function bunkerOtherKey(browser: Browser) {
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const p = await openPage(browser, browserContextId);
+  const bunker = new StandInSigner(generateSecretKey());
+  cleanups.push({ name: 'stop the bunker signer', fn: () => bunker.close() });
+  bunker.answerSk = generateSecretKey();
+  await bunker.listenOn([RELAY_WSS]);
+  await startSignIn(p, 'bunker', `bunker://${bunker.signerPubkey}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${'a1'.repeat(16)}`);
+  const said = await p.waitFor(`document.body.innerText.includes('answered with another key')`, 20000, 'the message').then(() => true, () => false);
+  check(said, 'a bunker signer that answers with another key than its link gets a clear message at once');
+  check(bunker.heard.join() === 'connect', `and no request after the first (${bunker.heard.join()})`);
+  check(!(await p.evaluate(`localStorage.getItem('nostr_user') || localStorage.getItem('nostr_nip46_connection')`)), 'and no sign-in is saved');
+  await screenshots(p, 'bunker-other-key');
+  await p.close();
+}
+
+/** A restored sign-in keeps its account. The signer must name that one, also after "Reconnect signer". */
+async function bunkerAccount(browser: Browser) {
+  const { browserContextId: again } = await browser.send('Target.createBrowserContext');
+  const q = await openPage(browser, again);
+  const accountSk = generateSecretKey();
+  const holder = new StandInSigner(accountSk);
+  cleanups.push({ name: 'stop the account signer', fn: () => holder.close() });
+  await holder.listenOn([RELAY_WSS]);
+  const link = `bunker://${holder.signerPubkey}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${'b2'.repeat(16)}`;
+  await startSignIn(q, 'bunker', link);
+  await q.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'the bunker sign-in to finish');
+  const RECONNECT = '^Rebuild the NIP-46 signer connection'; // Its title, which the helper reads before its text
+  const reconnect = async (text: string) => {
+    await q.goto(`${APP}/settings`);
+    await q.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
+    await sleep(3000);
+    await q.evaluate(`__sk.click('${RECONNECT}')`);
+    return q.waitFor(`document.body.innerText.includes(${JSON.stringify(text)})`, 40000, text).then(() => true, () => false);
+  };
+  check(await reconnect('Signer reconnected'), 'a bunker sign-in reconnects from the settings page');
+  await walletPicker(q, 'and it has its wallet backup', RESTORE);
+  holder.userSk = generateSecretKey();
+  check(await reconnect('now uses another account'), 'a signer that now holds another account gets a clear message');
+  holder.userSk = accountSk;
+  check(await reconnect('Signer reconnected'), 'with the account of the sign-in it connects again');
+
+  const proved = () => q.evaluate<boolean>(`(localStorage.getItem('nostr_nip46_connection') || '').includes('"proven":true') && !!localStorage.getItem('nostr_user')`);
+  await makeOld(q);
+  await q.goto(`${APP}/`);
+  check(await q.waitFor(`(localStorage.getItem('nostr_nip46_connection') || '').includes('"proven":true')`, 40000, 'the proof').then(proved, () => false), 'an old bunker sign-in whose signer answers proves itself at the page load, and stays');
+  await makeOld(q);
+  holder.close();
+  await signInEnds(q, 'an old bunker sign-in whose signer does not answer', 90000);
+  await holder.listenOn([RELAY_WSS]);
+  await q.evaluate(`localStorage.clear()`);
+  await startSignIn(q, 'bunker', link);
+  await q.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'the second bunker sign-in to finish');
+  await q.waitFor(`!!localStorage.getItem('nostr_signer_proved_account')`, 60000, 'the proof of the new sign-in');
+  await makeOld(q);
+  holder.userSk = generateSecretKey();
+  await signInEnds(q, 'an old bunker sign-in whose signer holds another account', 90000);
+  await q.close();
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,8 +1989,7 @@ async function main() {
   if (!fs.existsSync(path.join(ROOT, 'scripts', 'e2e-signers.ts'))) fatal('run this from the repo root: npm run e2e:signers');
   if (!fs.existsSync(path.join(ROOT, 'node_modules', '.bin', 'next'))) fatal('node_modules is missing — run `npm ci` first');
   if (!CHROME || !fs.existsSync(CHROME)) fatal(`no Chrome found${CHROME ? ` at ${CHROME}` : ''} (set CHROME_PATH)`);
-  for (const port of [APP_PORT, RELAY_PORT, TLS_PORT, STALE_PORT, STALE_PORT + 1, TIE_PORT, TIE_PORT + 1])
-    if (!(await portFree(port))) fatal(`port ${port} is in use`);
+  for (const port of [APP_PORT, RELAY_PORT, TLS_PORT, BIG_PORT, BIG_TLS_PORT]) if (!(await portFree(port))) fatal(`port ${port} is in use`);
 
   const tsconfig = fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf8');
   cleanups.push({
@@ -1479,22 +2022,11 @@ async function main() {
   await seedCatalog(prisma, albums);
   ok(`local database ${new URL(dbUrl).host}/${DB_NAME}: two albums of three tracks`);
 
-  start('local relay', 'node', [path.join(ROOT, 'scripts', 'local-relay.mjs')], {
-    env: { PORT: String(RELAY_PORT) },
-    log: path.join(RUN, 'relay.log'),
-  });
-  await until(() => relayRequest({ kinds: [0], limit: 1 }).then(() => true), 15000, 'the local relay');
-  await startTlsProxy();
-  ok(`local relay ${RELAY_WS}, and ${RELAY_WSS} in front of it`);
-  for (const [name, port, url] of [['stale', STALE_PORT, STALE_WS], ['tie', TIE_PORT, TIE_WS]] as const) {
-    start(`local relay (${name})`, 'node', [path.join(ROOT, 'scripts', 'local-relay.mjs')], {
-      env: { PORT: String(port) },
-      log: path.join(RUN, `relay-${name}.log`),
-    });
-    await until(() => relayRequest({ kinds: [0], limit: 1 }, url).then(() => true), 15000, `the ${name} relay`);
-    await startTlsProxy(port, port + 1);
-  }
-  ok(`two more local relays for the old-copy phase: ${STALE_WSS}, ${TIE_WSS}`);
+  startRelays();
+  await relaysUp();
+  await startTlsProxy(TLS_PORT, RELAY_PORT);
+  await startTlsProxy(BIG_TLS_PORT, BIG_PORT);
+  ok(`two local relays: ${RELAY_WSS} refuses an event above ${STRFRY_MAX_EVENT} bytes, ${BIG_WSS} does not`);
 
   const ctx: Ctx = {
     taps: { total: 0, lost: [] },
@@ -1509,21 +2041,19 @@ async function main() {
       ['i', `podcast:publisher:guid:${crypto.randomUUID()}`],
     ],
   };
-  await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
-  ok("another app's list seeded under the throwaway key");
-
   const appLog = path.join(RUN, 'app.log');
   start('next dev', path.join(ROOT, 'node_modules', '.bin', 'next'), ['dev', '-p', String(APP_PORT)], {
     env: {
       DATABASE_URL: dbUrl,
       NEXT_DIST_DIR: DIST_DIR,
-      NEXT_PUBLIC_NOSTR_RELAYS: [RELAY_WSS, STALE_WSS, TIE_WSS].join(','),
-      NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: pk,
+      NEXT_PUBLIC_NOSTR_RELAYS: `${RELAY_WSS},${BIG_WSS}`,
+      NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: `${pk},${getPublicKey(LARGE_SK)}`,
       SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
       ADMIN_SECRET: crypto.randomBytes(24).toString('hex'),
       // Server routes reach the same relay through the TLS front.
       NODE_TLS_REJECT_UNAUTHORIZED: '0',
       NEXT_TELEMETRY_DISABLED: '1',
+      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
     },
     log: appLog,
     group: true,
@@ -1533,7 +2063,16 @@ async function main() {
     fn: () => void (failures && console.log(`\n--- app log (last lines) ---\n${tail(appLog)}`)),
   });
   await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
-  ok(`app on ${APP} (next dev, DATABASE_URL on loopback, relays ${RELAY_WSS}, ${STALE_WSS}, ${TIE_WSS} only)`);
+  ok(`app on ${APP} (next dev, DATABASE_URL on loopback, only the two local relays)`);
+  check(fs.readFileSync(appLog, 'utf8').includes('loopback-only: on'), 'the server can open no socket beyond this machine (scripts/loopback-only.cjs)');
+
+  // The large list first. It restarts
+  // the relays, which empties them, so the list of the other parts is seeded after it.
+  if (runs('large')) await largeList(albums[0]);
+  if (runs('pairing')) await pairingSecret(ctx);
+  if (ONLY === 'large' || ONLY === 'pairing') return;
+  await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
+  ok("another app's list seeded under the throwaway key");
 
   const browser = await Browser.launch();
   const { prompts } = await setUpNos2x(browser, nos2xDir, nip19.nsecEncode(sk));
@@ -1557,9 +2096,16 @@ async function main() {
   };
 
   // ---------------------------------------------------------------- NIP-07
-  if (!ONLY || ONLY === 'nip07') {
+  if (runs('nip07')) {
     const p7 = await openPage(browser);
     await runSigner(ctx, 'NIP-07 (nos2x)', p7, 'extension');
+    await walletPicker(p7, 'an extension sign-in has its wallet backup', RESTORE);
+    // A NIP-05 name is read only, also in a browser that has an extension.
+    await p7.evaluate(`localStorage.setItem('nostr_login_type', 'nip05')`);
+    await walletPicker(p7, 'the wallet picker opens for a NIP-05 sign-in', 'wallet');
+    await sleep(5000);
+    check(!(await p7.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(RESTORE)})`)), 'and it offers no wallet backup');
+    await p7.evaluate(`localStorage.setItem('nostr_login_type', 'extension')`);
     const kinds = [...new Set(prompts)];
     // nos2x 2.5.2 hands out the public key without asking; everything else asks once.
     check(
@@ -1570,7 +2116,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- NIP-46
-  if (!ONLY || ONLY === 'nip46') {
+  if (runs('nip46')) {
     section('NIP-46 (nak bunker): start from the same line');
     await reset(ctx);
     const bunkerUri = await startBunker();
@@ -1583,6 +2129,7 @@ async function main() {
       'no NIP-07 provider in this context, so nothing but the bunker can sign',
     );
     await runSigner(ctx, 'NIP-46 (nak bunker)', p46, 'bunker', bunkerUri);
+    await walletPicker(p46, 'after a reload the bunker sign-in has its wallet backup', RESTORE);
     const nakText = tail(nakLog, 400);
     for (const method of ['connect', 'sign_event', 'nip44_encrypt', 'nip44_decrypt']) {
       check(nakText.includes(method), `nak handled ${method}`);
@@ -1591,7 +2138,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- item-first
-  if (!ONLY || ONLY === 'item-first') {
+  if (runs('item-first')) {
     const p = await itemFirstPhase(ctx, browser, await startBunker());
     await resendPhase(ctx, p, nakLog);
     await p.close();

@@ -50,6 +50,8 @@
             
             // Clear localStorage
             localStorage.clear();
+            // The saved wallet and the NIP-46 app keys (encrypted, lib/secure-store.ts).
+            try { indexedDB.deleteDatabase('stablekraft-secure'); } catch (e) {}
             
             // Clear sessionStorage
             sessionStorage.clear();

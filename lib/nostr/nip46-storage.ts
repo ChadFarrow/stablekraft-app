@@ -7,6 +7,9 @@
  */
 
 import { generateKeyPair } from './keys';
+import { getBrowserSecretStore } from '../secure-store';
+import { AppKeyStore, readLegacyKeys, type AppKeyPair } from './nip46-app-keys';
+import { CONNECTION_KEY as STORAGE_KEY, CONNECTIONS_BY_PUBKEY_KEY as STORAGE_KEY_BY_PUBKEY } from './signer-sign-in';
 
 /**
  * NIP-46 Connection interface
@@ -19,11 +22,17 @@ export interface NIP46Connection {
   connected: boolean;
   connectedAt?: number;
   relayUrl?: string; // For bunker:// connections, store the actual relay URL separately
+  relays?: string[]; // Every relay the signer listens on, the primary first. Absent on a pairing from before 2026-12-19: the primary alone
   signerAppPubkey?: string; // Signer service's actual pubkey (distinct from user's pubkey)
+  /**
+   * The signer returned the secret of the pairing link, or is the key that a bunker://
+   * link names, and then said which account it holds. Absent on a connection saved before
+   * 2026-12-19: that sign-in ends at the next page load (signer-sign-in.ts), and restoreSigner
+   * in nip46-client.ts refuses it. The wallet backup needs it too (mayHoldWalletBackup).
+   */
+  proven?: boolean;
 }
 
-const STORAGE_KEY = 'nostr_nip46_connection';
-const STORAGE_KEY_BY_PUBKEY = 'nostr_nip46_connections_by_pubkey'; // Store multiple connections per user
 const TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export interface StoredConnection {
@@ -33,7 +42,9 @@ export interface StoredConnection {
   connectedAt?: number;
   expiresAt: number;
   relayUrl?: string; // For bunker:// connections, store the actual relay URL separately
+  relays?: string[]; // Every relay the signer listens on
   signerAppPubkey?: string; // Signer service's actual pubkey (for encrypting/tagging sign_event requests)
+  proven?: boolean;
 }
 
 /**
@@ -46,22 +57,6 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
   }
 
   try {
-    // The signer-app pubkey can be stashed under three different property names
-    // depending on the call site:
-    //   - `signerAppPubkey` — canonical (set explicitly by the client save path)
-    //   - `signerPubkey` — how handleRelayEvent stores it from the connect-response
-    //   - `actualSignerAppPubkey` — parallel field also set by connectDirect on restore
-    // Fall through all three so a "re-save" from LoginModal (which hands us the
-    // live connection object without the canonical field) can't wipe the value
-    // written by the earlier in-client save. Without this fallback, a post-login
-    // reload loses the signer pubkey and subsequent sign_event requests are
-    // encrypted to the user's pubkey instead of the signer's — every boost
-    // times out at 120s because the signer can't decrypt.
-    const signerAppPubkey =
-      connection.signerAppPubkey ||
-      (connection as any).signerPubkey ||
-      (connection as any).actualSignerAppPubkey;
-
     const stored: StoredConnection = {
       signerUrl: connection.signerUrl,
       token: connection.token,
@@ -69,7 +64,9 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
       connectedAt: connection.connectedAt || Date.now(),
       expiresAt: Date.now() + TOKEN_EXPIRY_MS,
       relayUrl: connection.relayUrl, // Store relay URL separately for bunker:// connections
-      signerAppPubkey, // Signer service's pubkey (for sign_event targeting)
+      relays: connection.relays,
+      signerAppPubkey: connection.signerAppPubkey, // Signer service's pubkey (for sign_event targeting)
+      proven: connection.proven,
     };
 
     // Store the most recent connection (for backward compatibility)
@@ -106,7 +103,7 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
     
     console.log('💾 NIP-46: Saved connection to localStorage:', {
       userPubkey: connection.pubkey ? connection.pubkey.slice(0, 16) + '...' : 'N/A',
-      relayUrl: connection.signerUrl,
+      relays: connection.relays,
       note: 'Connection tied to user\'s Nostr account (pubkey), not connection token',
     });
   } catch (error) {
@@ -147,7 +144,9 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
               connected: false, // Always start disconnected, need to reconnect
               connectedAt: mostRecent.connectedAt,
               relayUrl: mostRecent.relayUrl, // Restore relay URL for bunker:// connections
+              relays: mostRecent.relays,
               signerAppPubkey: mostRecent.signerAppPubkey, // Restore signer's actual pubkey
+              proven: mostRecent.proven,
             };
           }
         }
@@ -185,7 +184,9 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
       connected: false, // Always start disconnected, need to reconnect
       connectedAt: parsed.connectedAt,
       relayUrl: parsed.relayUrl, // Restore relay URL for bunker:// connections
+      relays: parsed.relays,
       signerAppPubkey: parsed.signerAppPubkey, // Restore signer's actual pubkey
+      proven: parsed.proven,
     };
   } catch (error) {
     console.error('❌ Failed to load NIP-46 connection:', error);
@@ -273,24 +274,6 @@ export function hasValidConnection(): boolean {
 }
 
 /**
- * Update connection pubkey (user's Nostr account pubkey from Amber)
- * This is called when we receive the user's pubkey from Amber
- */
-export function updateNIP46Pubkey(pubkey: string): void {
-  const connection = loadNIP46Connection();
-  if (connection) {
-    const oldPubkey = connection.pubkey;
-    connection.pubkey = pubkey; // User's Nostr account pubkey
-    saveNIP46Connection(connection);
-    
-    if (oldPubkey && oldPubkey !== pubkey) {
-      console.log(`🔄 NIP-46: Updated connection pubkey from ${oldPubkey.slice(0, 16)}... to ${pubkey.slice(0, 16)}...`);
-      console.log(`📋 NIP-46: This is the user's Nostr account pubkey. Multiple connections with same pubkey = same account.`);
-    }
-  }
-}
-
-/**
  * Load connection by user pubkey (Nostr account)
  * Returns the most recent connection for the given user account
  */
@@ -298,115 +281,66 @@ export function loadNIP46ConnectionByPubkey(userPubkey: string): NIP46Connection
   return loadNIP46Connection(userPubkey);
 }
 
-const APP_KEY_PAIR_STORAGE_KEY = 'nostr_nip46_app_keypair';
-const APP_KEY_PAIR_HISTORY_KEY = 'nostr_nip46_app_keypair_history';
-const MAX_KEYPAIR_HISTORY = 10; // Keep last 10 keypairs to handle Amber's cache issues
+/**
+ * The app keypair this client uses with the user's bunker. Encrypted at rest since the
+ * 2026-12-15 security review (M1); the logic, and why "not loaded" is not "absent", is in
+ * `lib/nostr/nip46-app-keys.ts`. These wrappers keep the old call sites working.
+ */
+export type { AppKeyPair } from './nip46-app-keys';
 
-export interface AppKeyPair {
-  privateKey: string;
-  publicKey: string;
-  createdAt: number;
+let appKeyStore: AppKeyStore | null = null;
+
+function getAppKeyStore(): AppKeyStore {
+  if (!appKeyStore) {
+    appKeyStore = new AppKeyStore({
+      storage: window.localStorage,
+      store: getBrowserSecretStore(),
+      generate: generateKeyPair,
+    });
+  }
+  return appKeyStore;
 }
 
 /**
- * Get all historical app keypairs (for handling Amber's cache)
- * Returns an array of all stored keypairs, newest first
+ * Load the app keys (and move plain copies into the encrypted store). Every async entry
+ * point of the NIP-46 client awaits this before it reads a key.
  */
-export function getAppKeyPairHistory(): AppKeyPair[] {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-
-  try {
-    const stored = localStorage.getItem(APP_KEY_PAIR_HISTORY_KEY);
-    if (stored) {
-      const history: AppKeyPair[] = JSON.parse(stored);
-      return history.sort((a, b) => b.createdAt - a.createdAt); // Newest first
-    }
-  } catch (error) {
-    console.warn('⚠️ Failed to load app keypair history:', error);
-  }
-
-  return [];
+export async function ensureAppKeysLoaded(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  await getAppKeyStore().ensureLoaded();
 }
 
 /**
- * Add a keypair to the history
- * Keeps only the MAX_KEYPAIR_HISTORY most recent keypairs
+ * ensureAppKeysLoaded() for a NEW pairing: an unreadable encrypted record is dropped
+ * instead of blocking the login forever. Never use it to restore a saved connection.
  */
-function addToKeyPairHistory(keyPair: AppKeyPair): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
+export async function ensureAppKeysLoadedForNewPairing(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  await getAppKeyStore().ensureLoadedForNewPairing();
+}
 
-  try {
-    const history = getAppKeyPairHistory();
-
-    // Check if this pubkey already exists in history
-    const existingIndex = history.findIndex(kp => kp.publicKey === keyPair.publicKey);
-    if (existingIndex >= 0) {
-      // Update existing entry
-      history[existingIndex] = keyPair;
-    } else {
-      // Add new entry
-      history.unshift(keyPair);
-    }
-
-    // Keep only MAX_KEYPAIR_HISTORY most recent
-    const trimmed = history.slice(0, MAX_KEYPAIR_HISTORY);
-
-    localStorage.setItem(APP_KEY_PAIR_HISTORY_KEY, JSON.stringify(trimmed));
-    console.log(`📚 NIP-46: Stored keypair in history (total: ${trimmed.length}, pubkey: ${keyPair.publicKey.slice(0, 16)}...)`);
-  } catch (error) {
-    console.error('❌ Failed to store keypair history:', error);
-  }
+/**
+ * Move plain app keys into the encrypted store now, if there are any. Called once on
+ * app load, so the plain copies do not wait for the next NIP-46 use (a signed-out user
+ * may not have one for months). Costs one localStorage read when there is nothing to do.
+ */
+export async function migratePlainAppKeys(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (!readLegacyKeys(window.localStorage)) return;
+  await getAppKeyStore().ensureLoaded();
 }
 
 /**
  * Get or generate a persistent app key pair for NIP-46
- * This ensures the same key pair is used across sessions, preventing pubkey mismatches
+ * This ensures the same key pair is used across sessions, preventing pubkey mismatches.
+ * Throws NIP46_KEYS_NOT_LOADED when the encrypted keys are not loaded yet: await
+ * ensureAppKeysLoaded() first. It never makes a new key in that case.
  */
 export function getOrCreateAppKeyPair(): AppKeyPair {
   if (typeof window === 'undefined') {
     throw new Error('Cannot access localStorage on server');
   }
-
-  try {
-    // Try to load existing key pair
-    const stored = localStorage.getItem(APP_KEY_PAIR_STORAGE_KEY);
-    if (stored) {
-      const keyPair: AppKeyPair = JSON.parse(stored);
-      // Validate the key pair has required fields
-      if (keyPair.privateKey && keyPair.publicKey) {
-        console.log('✅ NIP-46: Using existing app key pair (pubkey:', keyPair.publicKey.slice(0, 16) + '...)');
-        // Make sure it's in history
-        addToKeyPairHistory(keyPair);
-        return keyPair;
-      }
-    }
-  } catch (error) {
-    console.warn('⚠️ Failed to load app key pair, generating new one:', error);
-  }
-
-  // Generate new key pair if none exists or if loading failed
-  const { privateKey, publicKey } = generateKeyPair();
-
-  const keyPair: AppKeyPair = {
-    privateKey,
-    publicKey,
-    createdAt: Date.now(),
-  };
-
-  // Store in localStorage for persistence
-  try {
-    localStorage.setItem(APP_KEY_PAIR_STORAGE_KEY, JSON.stringify(keyPair));
-    addToKeyPairHistory(keyPair);
-    console.log('✅ NIP-46: Generated and stored new app key pair (pubkey:', publicKey.slice(0, 16) + '...)');
-  } catch (error) {
-    console.error('❌ Failed to store app key pair:', error);
-  }
-
-  return keyPair;
+  return getAppKeyStore().getOrCreate();
 }
 
 /**
@@ -416,13 +350,8 @@ export function clearAppKeyPair(): void {
   if (typeof window === 'undefined') {
     return;
   }
-
-  try {
-    localStorage.removeItem(APP_KEY_PAIR_STORAGE_KEY);
-    console.log('✅ NIP-46: Cleared app key pair');
-  } catch (error) {
-    console.error('❌ Failed to clear app key pair:', error);
-  }
+  getAppKeyStore().clearCurrent();
+  console.log('✅ NIP-46: Cleared app key pair');
 }
 
 /**

@@ -3,6 +3,7 @@
  * Handles restoring NIP-46/NIP-55 connections when signer becomes unavailable
  */
 
+import { WrongSignerError } from './nip46-pairing';
 import { getUnifiedSigner } from './signer';
 
 export type LoginType = 'extension' | 'nip05' | 'nip46' | 'nip55' | 'nsecbunker' | 'amber' | null;
@@ -50,7 +51,7 @@ async function restoreNIP46Connection(
 
   try {
     const { loadNIP46Connection, saveNIP46Connection } = await import('./nip46-storage');
-    const { NIP46Client } = await import('./nip46-client');
+    const { restoreSigner } = await import('./nip46-client');
 
     // Debug: Check what's in localStorage
     if (typeof window !== 'undefined') {
@@ -87,36 +88,17 @@ async function restoreNIP46Connection(
       };
     }
 
-    // Set pubkey if missing
-    if (!savedConnection.pubkey && currentUserPubkey) {
-      savedConnection.pubkey = currentUserPubkey;
-      console.log('✅ Set pubkey on connection from current user');
-    }
-
     console.log('✅ Found saved NIP-46/nsecBunker connection, restoring...', {
-      signerUrl: savedConnection.signerUrl,
       hasToken: !!savedConnection.token,
       hasPubkey: !!savedConnection.pubkey,
     });
 
     // Create client and restore connection
-    const client = new NIP46Client();
-    await client.connect(savedConnection.signerUrl, savedConnection.token, false, savedConnection.pubkey, savedConnection.signerAppPubkey);
-
-    // Authenticate
-    console.log('🔐 Authenticating NIP-46/nsecBunker connection...');
-    try {
-      await client.authenticate();
-    } catch (authError) {
-      console.warn('⚠️ Authentication failed with saved pubkey, trying fresh connection...', authError);
-      try {
-        await client.disconnect();
-      } catch {
-        // Ignore disconnect errors
-      }
-      await client.connect(savedConnection.signerUrl, savedConnection.token, false);
-      await client.authenticate();
-    }
+    const client = await restoreSigner(savedConnection, currentUserPubkey).catch((authError) => {
+      if (authError instanceof WrongSignerError) throw authError;
+      console.warn('⚠️ Authentication failed, trying once more with a fresh connection...', authError);
+      return restoreSigner(savedConnection, currentUserPubkey);
+    });
 
     // Verify client is connected
     const isClientConnected = client.isConnected();
@@ -133,6 +115,7 @@ async function restoreNIP46Connection(
         console.log('✅ NIP-46 client authenticated after retry');
       } catch (authError) {
         const errorMsg = authError instanceof Error ? authError.message : String(authError);
+        await client.disconnect().catch(() => {});
         return {
           success: false,
           error: `Authentication failed: ${errorMsg}. Please try reconnecting your signer.`
@@ -140,10 +123,9 @@ async function restoreNIP46Connection(
       }
     }
 
-    // Save the connection
+    // Save the connection, with the account that the signer named. restore() compared it with ours.
     const connection = client.getConnection();
     if (connection) {
-      connection.pubkey = currentUserPubkey || connection.pubkey;
       saveNIP46Connection(connection);
       console.log('💾 Saved restored connection to localStorage');
     }
@@ -190,11 +172,43 @@ async function restoreNIP46Connection(
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error('❌ Reconnection error:', errorMessage);
+    if (error instanceof WrongSignerError) return { success: false, error: errorMessage };
     return {
       success: false,
       error: `Reconnection failed: ${errorMessage}. Please try reconnecting your signer.`
     };
   }
+}
+
+/**
+ * A saved `bunker://` sign-in without `proven`: does its signer answer within `limitMs`, for
+ * this account? After that the sign-in has ended, so a late answer saves nothing and leaves
+ * no client open (a request to a signer waits 120 s).
+ */
+export async function proveSavedSignIn(account: string, limitMs: number): Promise<boolean> {
+  const signer = getUnifiedSigner();
+  const { saveNIP46Connection } = await import('./nip46-storage');
+  let late = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      late = true;
+      resolve(false);
+    }, limitMs);
+  });
+  const answer = (async () => {
+    await signer.ensureInitialized(); // Restores the saved connection, which asks the signer
+    const client = signer.getNIP46Client();
+    if (late) {
+      await client?.disconnect();
+      return false;
+    }
+    const connection = client?.getConnection();
+    if (!connection?.proven || connection.pubkey !== account) return false;
+    saveNIP46Connection(connection);
+    return true;
+  })();
+  return Promise.race([answer, limit]).catch(() => false).finally(() => clearTimeout(timer));
 }
 
 /**

@@ -19,6 +19,7 @@ export interface LNURLPayParams {
   minSendable: number;
   metadata: string;
   tag: string;
+  /** LUD-12: the longest comment this payee takes. Missing or 0 means that it takes none. */
   commentAllowed?: number;
   payerData?: {
     name?: { mandatory: boolean };
@@ -176,6 +177,8 @@ export class LNURLService {
           'Accept': 'application/json',
           'User-Agent': USER_AGENT,
         },
+        // Runs before each boost, one address after the other; callers go on without the details.
+        signal: AbortSignal.timeout(8000),
       });
 
       if (!response.ok) {
@@ -325,12 +328,10 @@ export class LNURLService {
       );
     }
 
-    // Truncate comment to server's allowed length instead of throwing.
-    // BoostBox URLs are at the start of desc, so truncation preserves the metadata link.
-    let finalComment = comment;
-    if (finalComment && params.commentAllowed && finalComment.length > params.commentAllowed) {
-      console.warn(`LNURL comment truncated from ${finalComment.length} to ${params.commentAllowed} chars`);
-      finalComment = finalComment.slice(0, params.commentAllowed);
+    // The comment is fitted to what this payee takes; it never stops the payment.
+    const finalComment = fitComment(comment, params.commentAllowed);
+    if (comment && finalComment !== comment) {
+      console.warn(`LNURL comment shortened from ${comment.length} to ${finalComment?.length ?? 0} chars`);
     }
 
     try {
@@ -530,6 +531,25 @@ export class LNURLService {
       };
     }
   }
+}
+
+/** The link at the start of a BoostBox `desc`: `rss::payment::<action> <url>`, then the message. */
+const BOOSTBOX_LINK = /^rss::payment::\S+[ \t]+\S+/;
+
+/**
+ * The comment this payee takes, or undefined for none (LUD-12).
+ *
+ * `commentAllowed` missing, 0 or not a positive number means that no comment may be sent, and a
+ * server may refuse the whole request over one: wavlake@wavlake.com, the 10% row of the Wavlake
+ * feeds, sends no `commentAllowed`. A text that is too long is cut at the limit, but a BoostBox
+ * link is sent whole or not at all: when it does not fit, the message goes without it.
+ */
+function fitComment(comment: string | undefined, commentAllowed: unknown): string | undefined {
+  if (!comment || typeof commentAllowed !== 'number' || !(commentAllowed > 0)) return undefined;
+  if (comment.length <= commentAllowed) return comment;
+  const link = BOOSTBOX_LINK.exec(comment)?.[0] ?? '';
+  const text = link.length > commentAllowed ? comment.slice(link.length).trimStart() : comment;
+  return text.slice(0, commentAllowed) || undefined;
 }
 
 /**

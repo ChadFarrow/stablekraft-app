@@ -1,6 +1,6 @@
 # The shared favorites list (kind 10333): reading, merging and publishing
 
-Read before you edit `lib/nostr/favorites-single-list.ts` (`mergeSingleList`, `frameForCompare`, `projectNodes`, `publishedRecordFrom`, `itemClaim`, `suppressOwnRemovals`), `lib/nostr/favorites-sync-client.ts` (`publishSingleList`), `lib/nostr/pc20-identifiers.ts` or `/api/favorites/sync-shared`, change `SHARED_FAVORITES_APPLY_DELETES`, or write a new form of the list.
+Read before you edit `lib/nostr/favorites-single-list.ts` (`mergeSingleList`, `frameForCompare`, `projectNodes`, `publishedRecordFrom`, `itemClaim`, `suppressOwnRemovals`, `nextListTime`), `lib/nostr/favorites-sync-client.ts` (`publishSingleList`), `lib/nostr/pc20-identifiers.ts` or `/api/favorites/sync-shared`, change `SHARED_FAVORITES_APPLY_DELETES`, or write a new form of the list.
 
 Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
 
@@ -59,8 +59,8 @@ Note: "This file used to state" names `CLAUDE.md`.
 - **Which copy is the list, and the `created_at` of the next one** (spec vector 33,
   `lib/nostr/replaceable-copy.ts`). The read takes the highest `created_at` and, on a tie, the LOWEST `id`
   (`preferAuthoredEvent` → `isNewerCopy`); before 2026-12-13 a tie went to whichever relay answered first. Both
-  publish paths sign with `nextCreatedAt(read, now)` = `max(now, read.created_at + 1)`; before, they signed with
-  `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
+  publish paths sign with `nextListTime(read.updatedAt)`, which is `nextCreatedAt` = `max(now, read.created_at + 1)`,
+  so the conformance suite tests the rule that ships; before 2026-12-19 they signed with `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
   newer, may still answer OK, and the published record then claims a list that never landed.
 - **An older copy on a relay gets the newest event back, UNCHANGED** (spec vector 35, the old-copy rule,
   `resendPlan` and `resendTargets` in `lib/nostr/replaceable-copy.ts`). `readReplaceableEvent` returns one row per relay that returned
@@ -72,7 +72,7 @@ Note: "This file used to state" names `CLAUDE.md`.
   first), only to relays in the read set (which is the publish set, so `dev:isolated` reaches loopback only), each
   (relay, event) once per page, fire and forget. A relay that returned no copy is not sent anything: the rule
   covers an OLDER copy, not a missing one. Pins: `replaceable-copy.test.ts`, `relay-read.test.ts`, conformance
-  vector 35, `npm run e2e:signers` old-copy phase (two more local relays; it times out without the send).
+  vector 35, `npm run e2e:signers` old-copy phase (the second local relay is behind, then on a tie; it times out without the send).
 - **No URL in what this app writes** (spec 5b705e1b). A feed entry is two elements, the feed-first item spends
   position 2 on the item, and when item-first writing is turned on (step 4) its hint is `""`. A hint another
   writer put there is carried byte for byte. **Size warning, not a rule:** a private list of more than 40,960 bytes
@@ -135,6 +135,11 @@ Note: "This file used to state" names `CLAUDE.md`.
   `sk_single_list_published:<pubkey>` record that makes those answerable is written on the digest-**unchanged**
   path too, or it never bootstraps; and the **inbound reconcile applies the same filter**, because it runs
   *before* the push and otherwise re-creates what the publish has not yet removed → `favorites-cross-app`.
+- **A list is always newer than the one it replaces** (`nextListTime`, 2026-12-19): the clock, or the time of the list
+  that was read plus one. Of two replaceable events with one `created_at` a relay keeps the LOWER ID, so the second
+  of two taps in one second could be lost, and a list from a device with a fast clock beat every later
+  one. The relay answers OK either way. Never put the bare clock in a list, and never a wait in the test: a 1.1 s
+  sleep in `e2e:signers` hid this.
 - **Favorites bugs are verified against the relay and the database, never the UI.** The heart clearing, the row
   being gone, and the entry leaving the list are three different facts, and on 2026-08-13 they disagreed three
   times in a row — a removed favorite still sitting in Postgres, then one deleted and silently re-created two

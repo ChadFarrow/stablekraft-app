@@ -1,0 +1,145 @@
+name: Re-read Wavlake Feeds Weekly
+
+# Reads EVERY Wavlake feed in the database again, once a week, with no Podcast Index check.
+#
+# The nightly reparse fetches a Wavlake feed only when Podcast Index says it changed, and the
+# podping consumer refreshes a feed only on a podping. Wavlake sends no podpings (none in a week
+# of the Hive chain, 10-17 Dec 2026), and Podcast Index does not see its rebuilds: "Ganglio" moved
+# to Lightning address splits on 2026-12-16 while PI still showed its old keysend node. So a moved
+# Wavlake album kept its old data here, the old split included.
+#
+# Each call is `POST /api/admin/reparse-feeds?wavlake=all` — the nightly reparse path, the same
+# parse and the same split rules (lib/feeds/reparse-plan.ts, lib/feeds/wavlake-reread.ts). One
+# feed at a time, at least 1.5 s apart, longest unread first. A call stops starting work after
+# budgetSeconds (Railway cuts a request at 300 s) and reports `remaining`; the loop calls again.
+# A 429 or 503 ends the call and writes nothing on that feed; the loop waits and calls again,
+# and the third refused call in a row ends the run. A moved feed's new URL is only logged
+# (`wouldMove`): storing it waits for Chad.
+#
+# Slot: Friday 19:37 UTC. The nightly (09:00 UTC) has started as late as 14:06 UTC, and the
+# dead-feed check runs on Mondays at 10:00 UTC. A run takes about two hours.
+
+on:
+  schedule:
+    - cron: '37 19 * * 5'
+  workflow_dispatch:
+    inputs:
+      max_feeds:
+        description: 'Read at most this many feeds, in one call (0 = every due feed)'
+        required: false
+        default: '0'
+
+concurrency:
+  group: wavlake-reread
+  cancel-in-progress: false
+
+# The job only calls the app; it needs no GitHub token scope.
+permissions: {}
+
+jobs:
+  reread-wavlake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+    - name: Re-read every Wavlake feed
+      run: |
+        BASE_URL="${BASE_URL:-https://stablekraft.app}"
+        case "$MAX_FEEDS" in ''|*[!0-9]*) echo "❌ max_feeds must be a number, got '${MAX_FEEDS}'"; exit 1 ;; esac
+        echo "🔄 Wavlake weekly re-read at $(date -u)"
+
+        # The admin secret first: every later failure would otherwise be a 401.
+        HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "$AUTH_HEADER" "${BASE_URL}/api/playlist-cache") || HTTP_CODE=000
+        if [ "$HTTP_CODE" != "200" ]; then
+          echo "❌ Admin auth check failed (HTTP $HTTP_CODE) — is the ADMIN_SECRET secret the same as Railway's?"
+          exit 1
+        fi
+
+        URL="${BASE_URL}/api/admin/reparse-feeds?type=all&wavlake=all&maxAgeHours=24&budgetSeconds=240&wavlakeSpacingMs=1500"
+        # max_feeds caps the whole run, also across a refusal wait: each call asks for what is left.
+        CAP_LEFT="$MAX_FEEDS"
+
+        MAX_CALLS=60
+        CALL=0; REFUSED=0; FAILED=0; RATE_STOP=0; REMAINING="?"
+        T_READ=0; T_UNCHANGED=0; T_CHANGED=0; T_SPLITS=0; T_TRACK_SPLITS=0; T_NEW=0; T_FAILED=0; T_429=0; T_503=0; T_MOVE=0
+        while [ "$CALL" -lt "$MAX_CALLS" ]; do
+          CALL=$((CALL + 1))
+          CALL_URL="${URL}&refusedCalls=${REFUSED}"
+          if [ "$MAX_FEEDS" -gt 0 ]; then CALL_URL="${CALL_URL}&wavlakeLimit=${CAP_LEFT}"; fi
+          RESP=$(curl -s --max-time 290 -X POST -w "\n%{http_code}" -H "$AUTH_HEADER" "$CALL_URL") || RESP=$'\n000'
+          HTTP_CODE=$(echo "$RESP" | tail -n1)
+          BODY=$(echo "$RESP" | sed '$d')
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "❌ call ${CALL}: HTTP ${HTTP_CODE}"
+            echo "$BODY" | head -c 500 | tr -d '\r'; echo
+            FAILED=1
+            break
+          fi
+          # An older deploy ignores wavlake=all and would run the nightly reparse instead.
+          MODE=$(echo "$BODY" | jq -r '.wavlake.mode // "none"')
+          if [ "$MODE" != "all" ] || [ "$(echo "$BODY" | jq -r '.wavlake.reread == null')" = "true" ]; then
+            echo "❌ call ${CALL}: the server answered wavlake.mode=${MODE}, not a re-read — is the deploy older than this workflow?"
+            FAILED=1
+            break
+          fi
+
+          R() { echo "$BODY" | jq -r "$1 // 0"; }
+          READ=$(R .wavlake.reread.read); UNCH=$(R .wavlake.reread.unchanged); CHG=$(R .wavlake.reread.changed)
+          SPL=$(R .wavlake.reread.splitsChanged); TSPL=$(R .wavlake.reread.trackSplitsChanged); NEW=$(R .wavlake.reread.newTracks)
+          FAIL=$(R .wavlake.reread.failed); C429=$(R .wavlake.reread.rateLimited429); C503=$(R .wavlake.reread.unavailable503)
+          MOVE=$(R .wavlake.reread.wouldMove); PROCESSED=$(R .wavlake.processed); REMAINING=$(R .remaining)
+          DURATION=$(echo "$BODY" | jq -r '.duration // "?"')
+          T_READ=$((T_READ + READ)); T_UNCHANGED=$((T_UNCHANGED + UNCH)); T_CHANGED=$((T_CHANGED + CHG))
+          T_SPLITS=$((T_SPLITS + SPL)); T_TRACK_SPLITS=$((T_TRACK_SPLITS + TSPL)); T_NEW=$((T_NEW + NEW))
+          T_FAILED=$((T_FAILED + FAIL)); T_429=$((T_429 + C429)); T_503=$((T_503 + C503)); T_MOVE=$((T_MOVE + MOVE))
+          if [ "$MAX_FEEDS" -gt 0 ]; then CAP_LEFT=$((CAP_LEFT - PROCESSED)); fi
+          echo "  call ${CALL}: read ${READ}, unchanged ${UNCH}, changed ${CHG}, splits changed ${SPL} (${TSPL} tracks), new tracks ${NEW}, failed ${FAIL}, 429 ${C429}, 503 ${C503}, would move ${MOVE}, ${REMAINING} remaining (${DURATION})"
+          # A title is feed text: no line break may reach the log, where it could fake a line.
+          echo "$BODY" | jq -r '.wavlake.reread.splitChanges[]? | "    split changed \(.id) \"\(.title | gsub("[\\r\\n]"; " "))\": \(.from) -> \(.to) (\(.tracks) track splits)"'
+          ERRORS=$(echo "$BODY" | jq -c '.errorSummary // empty')
+          if [ -n "$ERRORS" ]; then echo "    errors: ${ERRORS}"; fi
+
+          if [ "$(echo "$BODY" | jq -r '.wavlake.reread.stoppedFor // ""')" = "rate-limited" ]; then
+            REFUSED=$((REFUSED + 1))
+            if [ "$(echo "$BODY" | jq -r '.wavlake.reread.stopRun')" = "true" ]; then
+              RATE_STOP=1
+              break
+            fi
+            if [ "$MAX_FEEDS" -gt 0 ] && [ "$CAP_LEFT" -le 0 ]; then break; fi
+            WAIT=$(R .wavlake.reread.waitSeconds)
+            echo "    ⏳ Wavlake refused (${REFUSED} call(s) in a row): waiting ${WAIT}s"
+            sleep "$WAIT"
+            continue
+          fi
+          REFUSED=0
+          if [ "$MAX_FEEDS" -gt 0 ] || [ "$REMAINING" = "0" ]; then break; fi
+          if [ "$PROCESSED" = "0" ]; then
+            echo "❌ call ${CALL} read nothing and ${REMAINING} remain — stopping"
+            FAILED=1
+            break
+          fi
+        done
+
+        echo ""
+        echo "📊 Wavlake re-read: ${CALL} call(s)"
+        echo "  feeds read:      ${T_READ}"
+        echo "  unchanged:       ${T_UNCHANGED}  (no split changed, no new track; no ETag is stored, so there is no 304 and every feed is downloaded)"
+        echo "  changed:         ${T_CHANGED}"
+        echo "  splits changed:  ${T_SPLITS} feeds, ${T_TRACK_SPLITS} track splits"
+        echo "  new tracks:      ${T_NEW}"
+        echo "  failed:          ${T_FAILED}"
+        echo "  429s:            ${T_429}"
+        echo "  503s:            ${T_503}"
+        echo "  would move:      ${T_MOVE}  (new URL logged, not stored)"
+        echo "  remaining:       ${REMAINING}"
+        if [ "$CALL" -ge "$MAX_CALLS" ] && [ "$REMAINING" != "0" ] && [ "$MAX_FEEDS" -eq 0 ]; then
+          echo "::warning::The run used all ${MAX_CALLS} calls with ${REMAINING} feeds left. The next run starts with them."
+        fi
+        if [ "$RATE_STOP" -eq 1 ]; then
+          echo "::warning::Wavlake refused ${REFUSED} calls in a row; the run stopped with ${REMAINING} feeds left. The next run starts with them."
+        fi
+        if [ "$FAILED" -ne 0 ]; then exit 1; fi
+      env:
+        BASE_URL: ${{ secrets.PLAYLIST_BASE_URL || 'https://stablekraft.app' }}
+        AUTH_HEADER: "Authorization: Bearer ${{ secrets.ADMIN_SECRET }}"
+        MAX_FEEDS: ${{ github.event.inputs.max_feeds || '0' }}

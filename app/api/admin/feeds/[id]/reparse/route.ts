@@ -43,7 +43,7 @@ export async function POST(
       console.error(`❌ Parse error for feed ${feed.id}:`, errorMessage);
 
       // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
-      await recordRefreshFailure(prisma, feed.id, errorMessage);
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { url: feed.originalUrl });
 
       return NextResponse.json({
         error: 'Failed to parse RSS feed',
@@ -311,7 +311,7 @@ export async function POST(
       console.error(`❌ Database error for feed ${feed.id}:`, errorMessage);
 
       // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
-      await recordRefreshFailure(prisma, feed.id, errorMessage);
+      await recordRefreshFailure(prisma, feed.id, errorMessage, { url: feed.originalUrl });
 
       return NextResponse.json({
         error: 'Failed to update feed in database',

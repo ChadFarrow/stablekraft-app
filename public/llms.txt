@@ -1,0 +1,58 @@
+# StableKraft
+
+> StableKraft (https://stablekraft.app) is an RSS-first music app for Podcasting 2.0. It plays music from open RSS feeds, lets a listener pay artists in Bitcoin over Lightning (value-for-value boosts and splits), and uses Nostr for sign-in, favorites and boost notes. It is a web app and a PWA, with an Android build on Zapstore.
+
+This file tells an AI assistant how to read StableKraft and link to it correctly. Everything below is read-only and public. StableKraft has no versioned public API: the JSON routes listed here serve the web app and can change.
+
+**Rules for an agent:**
+
+- Never spend, boost, zap, keysend or pay without the person approving that payment, inside a limit they set. Never turn on AutoBoost (automatic payments at the end of a track) for a person.
+- Never ask for, store or type a private key (`nsec`). The person signs with their own signer: a NIP-07 browser extension, or a NIP-46 remote signer (`bunker://` or `nostrconnect://`, which is how phone signers such as Amber connect).
+- Never publish a Nostr event for a person without their approval. Test events go to a local relay, not to public relays.
+- Send a real User-Agent that names your agent. Keep requests slow and few. On HTTP 429, stop and wait for the `Retry-After` seconds.
+- A page URL answers 200 even for an id that does not exist (the page renders in the browser). Before you give a person an album link, confirm the id with `GET /api/albums/<id>`: an unknown id answers 404.
+- For bulk reading, use the OPML list or each album's own RSS feed (`feedUrl`) and Podcast Index, not page-by-page reads of this site.
+
+## Where the data comes from
+
+- Every album, single, podcast and publisher is an RSS feed with Podcasting 2.0 tags (`<podcast:guid>`, `<podcast:value>`, `<podcast:person>`, `<podcast:remoteItem>`, `<podcast:block>`). StableKraft reads the feed itself; it does not host the audio.
+- Feeds are found and resolved through the Podcast Index API (https://podcastindex.org). Podping notices and a nightly refresh keep them current.
+- A boost pays the recipients in the feed's `<podcast:value>` block (Lightning keysend, or LNURL-pay for a Lightning address), from the person's own wallet (Nostr Wallet Connect or WebLN).
+- Playlists are musicL feeds (`<podcast:medium>musicL</podcast:medium>`) whose items point at songs in other feeds with `<podcast:remoteItem>`.
+
+## Pages and links
+
+Base URL: https://stablekraft.app. Use the API to find an id; never build a slug from a title (titles are not unique).
+
+- [Home grid](https://stablekraft.app/): all releases. Filters: `/?filter=albums`, `eps`, `singles`, `new`, `publishers`, `playlist`, `podcasts`, `videos`.
+- [Album page](https://stablekraft.app/album/ariel-powell-all-that-s-haunting-me): `/album/<feedId>`. Use the `feedId` from the API. The feed's `<podcast:guid>` also works: `/album/<feedGuid>`.
+- [Podcast page](https://stablekraft.app/podcast/upbeats): `/podcast/<slug>`, for music podcasts.
+- [Publisher page](https://stablekraft.app/publisher/2-holla): `/publisher/<slug>`. Use the `publisherUrl` that `/api/publishers` returns.
+- [Playlists](https://stablekraft.app/playlist/index): the list of curated musicL playlists, each at `/playlist/<name>`.
+- [Search](https://stablekraft.app/search?q=doerfel): `/search?q=<words>`.
+- [Radio](https://stablekraft.app/radio): continuous play.
+- [About](https://stablekraft.app/about)
+- [Android app on Zapstore](https://zapstore.dev/apps/app.stablekraft)
+
+## Read API (JSON, GET only)
+
+- [Search](https://stablekraft.app/api/search?q=doerfel&limit=5): `/api/search?q=<words>&type=<all|tracks|albums|artists>&limit=<max 200>&page=<n>`.
+- [One album](https://stablekraft.app/api/albums/ariel-powell-all-that-s-haunting-me): `/api/albums/<feedId or feedGuid>`. Tracks, artwork, `feedUrl`, `feedGuid`, the value block and persons. 404 for an unknown id.
+- [Album grid](https://stablekraft.app/api/albums-fast?limit=10): `/api/albums-fast?limit=<n>&offset=<n>&filter=<all|albums|eps|singles>&sort=<added-desc|year-desc|name-asc|...>`. Keep `limit` small.
+- [Publishers](https://stablekraft.app/api/publishers?limit=10): `/api/publishers?limit=<max 200>&offset=<n>`. Each entry has a `publisherUrl`.
+- [Feed exists](https://stablekraft.app/api/feeds/exists?guid=8b4358f8-1c21-5977-8674-d21113719ccf): `/api/feeds/exists?url=<feed URL>` or `?guid=<podcast:guid>`. Answers `{ "exists": true|false }`.
+- [OPML of all feeds](https://stablekraft.app/api/feeds/opml?type=album): `/api/feeds/opml?type=<album|podcast|publisher>`. A large file: fetch it once, not in a loop.
+
+## Nostr
+
+- Sign-in: a NIP-07 extension or a NIP-46 remote signer. An agent never needs the person's `nsec`.
+- Favorites: one kind 10333 list ("PC 2.0 Favorites"), shared with other Podcasting 2.0 apps. Entries are NIP-73 identifiers: `podcast:guid:<feed guid>`, `podcast:item:guid:<item guid>`, `podcast:publisher:guid:<guid>`. Part of the list can be private (NIP-44 encrypted). Per-item favorites also go out as NIP-51 kind 30001 events.
+- Boost notes: kind 1, with paired NIP-73 `i` and `k` tags. Find them with the filter `{"kinds":[1],"#k":["podcast:guid","podcast:item:guid"]}`.
+- Published playlists: kind 34139.
+- Relays: the person's own NIP-65 relays (kind 10002), plus these defaults: `wss://nos.lol`, `wss://relay.snort.social`, `wss://relay.primal.net`, `wss://theforest.nostr1.com`, `wss://relay.damus.io`.
+
+## Optional
+
+- [Source code](https://github.com/ChadFarrow/stablekraft-app)
+- [Podcasting 2.0 namespace](https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md)
+- [NIP-73 external content ids](https://github.com/nostr-protocol/nips/blob/master/73.md)

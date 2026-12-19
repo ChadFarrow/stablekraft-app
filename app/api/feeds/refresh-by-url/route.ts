@@ -15,6 +15,7 @@ import { checkAdminAuth } from '@/lib/admin-auth';
 import { resolveImageUrls } from '@/lib/feeds/image-version';
 import { RefreshCoalescer } from '@/lib/feeds/refresh-coalescer';
 import { recordRefreshFailure } from '@/lib/feeds/refresh-failure';
+import { refusalResponse } from '@/lib/feeds/refusal-response';
 import { refreshFetchUrl, sendsAdminOnlyOptions } from '@/lib/feeds/refresh-target';
 import { hostOf } from '@/lib/feeds/dead-feed-decision';
 import type { Feed } from '@prisma/client';
@@ -377,6 +378,8 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
     parsedFeed = await parseRSSFeedWithSegments(resolvedUrl);
   } catch (parseError) {
     const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown parsing error';
+    const refused = refusalResponse(errorMessage, resolvedUrl);
+    if (refused) return refused;
     return NextResponse.json({
       error: 'Failed to parse RSS feed',
       message: errorMessage
@@ -917,7 +920,9 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
     // Record the error; a feed with tracks stays visible (lib/feeds/refresh-failure.ts)
     const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown error';
 
-    await recordRefreshFailure(prisma, feed.id, errorMessage);
+    await recordRefreshFailure(prisma, feed.id, errorMessage, { url: resolvedUrl });
+    const refused = refusalResponse(errorMessage, resolvedUrl);
+    if (refused) return refused;
 
     return NextResponse.json({
       error: 'Failed to refresh feed',

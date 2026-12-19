@@ -4,6 +4,7 @@ import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import { isSafePublicUrl } from '@/lib/url-security';
 import { safeFetch, readCappedArrayBuffer, MAX_IMAGE_BYTES } from '@/lib/safe-fetch';
 import { USER_AGENT } from '@/lib/user-agent';
+import { safeImageContentType, withMediaSafety } from '@/lib/proxy-safe-response';
 
 // Dynamic import sharp with fallback for serverless environments
 let sharp: typeof import('sharp').default | null = null;
@@ -149,7 +150,16 @@ async function returnPlaceholderImage(): Promise<NextResponse> {
  */
 const limiter = createRouteLimiter(300);
 
+/**
+ * Every answer — image, cache hit, placeholder, redirect — gets the media
+ * safety headers (lib/proxy-safe-response.ts). The image bytes come from a
+ * caller-named host and are served from this origin.
+ */
 export async function GET(request: NextRequest) {
+  return withMediaSafety(await handleGet(request));
+}
+
+async function handleGet(request: NextRequest): Promise<NextResponse> {
   const limited = enforceRateLimit(limiter, request.headers, 'proxy-image');
   if (limited) return limited;
 
@@ -248,9 +258,11 @@ export async function GET(request: NextRequest) {
       return returnPlaceholderImage();
     }
 
-    // Validate that we actually got an image
+    // Validate that we actually got an image. This only decides whether the
+    // body is worth reading: the type this route ANSWERS with is chosen below
+    // from the bytes and a fixed list, never taken from this header.
     const contentType = response.headers.get('content-type');
-    const isValidImageType = contentType && contentType.startsWith('image/');
+    const isValidImageType = Boolean(contentType && contentType.toLowerCase().trimStart().startsWith('image/'));
     
     // SVG is refused, not proxied.
     //
@@ -326,34 +338,24 @@ export async function GET(request: NextRequest) {
     
     const imageBuffer = Buffer.from(arrayBuffer);
     
-    // Quick validation: check for common image file signatures (optional check)
-    try {
-      const isValidImageSignature = 
-        (imageBuffer[0] === 0xFF && imageBuffer[1] === 0xD8 && imageBuffer[2] === 0xFF) || // JPEG
-        (imageBuffer[0] === 0x89 && imageBuffer[1] === 0x50 && imageBuffer[2] === 0x4E && imageBuffer[3] === 0x47) || // PNG
-        (imageBuffer[0] === 0x47 && imageBuffer[1] === 0x49 && imageBuffer[2] === 0x46) || // GIF
-        (imageBuffer[0] === 0x52 && imageBuffer[1] === 0x49 && imageBuffer[2] === 0x46 && imageBuffer[3] === 0x46) || // WebP (RIFF)
-        (imageBuffer[0] === 0x3C && imageBuffer[1] === 0x3F && imageBuffer[2] === 0x78 && imageBuffer[3] === 0x6D); // SVG (XML)
-      
-      // If we have a content-type header saying it's an image, trust it even without signature match
-      // (formats like AVIF/HEIC/TIFF are valid but not in the signature list above).
-      //
-      // But when the signature does NOT match AND the server did not claim an
-      // image type, this is not an image — it is almost always an HTML error
-      // page served for a URL that merely ends in .png/.jpg, which slipped past
-      // the content-type guard above via hasImageExtension. Passing those bytes
-      // through made Next's Image optimizer log
-      //   "⨯ The requested resource isn't a valid image ... received null"
-      // once per card referencing the image — hundreds of lines per page view.
-      // Fall back to the placeholder like every other rejection path here.
-      if (!isValidImageSignature && !isValidImageType && imageBuffer.length > 10) {
-        console.warn(`⚠️ Not an image (signature mismatch, content-type: ${contentType}) for ${imageUrl}, returning placeholder`);
-        return returnPlaceholderImage();
-      }
-    } catch (validationError) {
-      console.warn('⚠️ Image validation check failed, proceeding anyway:', validationError);
+    // The type this route answers with comes from the bytes, else from a
+    // declared type on the fixed list — never the upstream string
+    // (lib/proxy-safe-response.ts). Formats with no signature there (BMP, or
+    // anything a server labels avif/heic/tiff) still pass on a declared type.
+    //
+    // No type means not an image: almost always an HTML error page served for
+    // a URL that merely ends in .png/.jpg, which slipped past the content-type
+    // guard above via hasImageExtension. Passing those bytes through made
+    // Next's Image optimizer log
+    //   "⨯ The requested resource isn't a valid image ... received null"
+    // once per card referencing the image — hundreds of lines per page view.
+    // Fall back to the placeholder like every other rejection path here.
+    const safeContentType = safeImageContentType(imageBuffer, contentType);
+    if (!safeContentType) {
+      console.warn(`⚠️ Not an image (no known signature, content-type: ${contentType}) for ${imageUrl}, returning placeholder`);
+      return returnPlaceholderImage();
     }
-    
+
     // Validate buffer size (must be at least a few bytes to be a valid image)
     if (imageBuffer.length < 10) {
       console.warn(`⚠️ Image data too small (${imageBuffer.length} bytes) for ${imageUrl}, returning placeholder`);
@@ -366,7 +368,7 @@ export async function GET(request: NextRequest) {
     const minHeight = parseInt(searchParams.get('minHeight') || '1080');
 
     let processedBuffer: Buffer = imageBuffer;
-    let finalContentType = contentType || 'image/jpeg';
+    let finalContentType = safeContentType;
 
     // Enhance image quality for backgrounds if requested (only if sharp is available)
     if (enhance && sharp) {
@@ -490,13 +492,6 @@ export async function GET(request: NextRequest) {
 
     // Set headers for image serving
     const headers = new Headers();
-    // Use detected content-type or inferred type
-    if (!isValidImageType) {
-      if (imageUrl.toLowerCase().includes('.png')) finalContentType = 'image/png';
-      else if (imageUrl.toLowerCase().includes('.gif')) finalContentType = 'image/gif';
-      else if (imageUrl.toLowerCase().includes('.webp')) finalContentType = 'image/webp';
-      else finalContentType = 'image/jpeg'; // Default fallback
-    }
 
     // Cache the successfully fetched image
     setCachedImage(imageUrl, processedBuffer, finalContentType);

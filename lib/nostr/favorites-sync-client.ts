@@ -34,6 +34,7 @@ import {
   statedVisibility,
   tagsFromNodes,
   suppressOwnRemovals,
+  nextListTime,
   templateFromTags,
   PRIVATE_PLAINTEXT_MAX,
   type SingleList,
@@ -58,7 +59,7 @@ import {
   type PrivacyBaseline,
 } from './favorites-privacy';
 import { nip44Encrypt } from './nip44';
-import { nextCreatedAt } from './replaceable-copy';
+import { signedAsAsked, syncFailureFrom, type SyncFailure } from './favorites-sync-failure';
 
 /**
  * What the last cross-app sync attempt did, for the UI.
@@ -97,24 +98,33 @@ const syncStatusListeners = new Set<() => void>();
  *
  * The two halves fail independently and must clear independently.
  */
-let readDegraded = false;
-let writeDegraded = false;
+let readFailure: SyncFailure | null = null;
+let writeFailure: SyncFailure | null = null;
+/** What the UI may say about a `degraded` status. The read first: a push follows only a good one. */
+let shownFailure: SyncFailure | null = null;
 
 function setSyncStatus(next: SharedSyncStatus) {
-  if (syncStatus === next) return;
+  const failure = readFailure ?? writeFailure;
+  if (syncStatus === next && shownFailure === failure) return;
   syncStatus = next;
+  shownFailure = failure;
   for (const listener of syncStatusListeners) listener();
 }
 
-/** Record one half's health and re-derive the flag the UI reads. */
-function setSyncHealth(half: 'read' | 'write', degraded: boolean) {
-  if (half === 'read') readDegraded = degraded;
-  else writeDegraded = degraded;
-  setSyncStatus(readDegraded || writeDegraded ? 'degraded' : 'ok');
+/** Record one half's health — null is healthy — and re-derive the flag the UI reads. */
+function setSyncHealth(half: 'read' | 'write', failure: SyncFailure | null) {
+  if (half === 'read') readFailure = failure;
+  else writeFailure = failure;
+  setSyncStatus(readFailure || writeFailure ? 'degraded' : 'ok');
 }
 
 export function getSharedSyncStatus(): SharedSyncStatus {
   return syncStatus;
+}
+
+/** Why the status is `degraded`, or null when nothing is wrong. */
+export function getSharedSyncFailure(): SyncFailure | null {
+  return shownFailure;
 }
 
 export function subscribeSharedSyncStatus(listener: () => void): () => void {
@@ -353,21 +363,34 @@ function resolveRelays(userRelays?: string[]): string[] {
   return resolvePublishRelays(userRelays);
 }
 
-async function signSharedEvent(template: {
-  kind: number;
-  tags: string[][];
-  content: string;
-  created_at: number;
-}) {
+async function signSharedEvent(
+  template: {
+    kind: number;
+    tags: string[][];
+    content: string;
+    created_at: number;
+  },
+  pubkey: string
+) {
   const { getUnifiedSigner } = await import('./signer');
   const { ensureSignerAvailable } = await import('./signer-reconnect');
   const reconnect = await ensureSignerAvailable();
   if (!reconnect.success) throw new Error(reconnect.error || 'Signer unavailable');
-  return getUnifiedSigner().signEvent(template as any);
+  const signed = await getUnifiedSigner().signEvent(template as any);
+  // The publish that follows REPLACES the list, so anything but the list that was
+  // asked for, signed by this account, must stop here.
+  if (!signedAsAsked(signed, template, pubkey)) {
+    throw new Error('The signer answered with a different event — not publishing it');
+  }
+  return signed;
 }
 
+/** Why a private half that is not usable is not usable. */
+const privateHalfFailure = (half: PrivateHalf): SyncFailure =>
+  half.error ? syncFailureFrom(half.error) : 'private-half';
+
 /**
- * Publish to relays, reporting whether any actually stored the event.
+ * Publish to relays. Null when one actually stored the event, else why none did.
  *
  * `RelayManager.publish()` iterates relays that were `connect()`ed first — skip
  * that and it resolves with `[]`, which an unchecked `await` reads as success
@@ -375,7 +398,7 @@ async function signSharedEvent(template: {
  * than rejecting, "stored" and "refused by every relay" look identical unless
  * you check. Both mistakes shipped once in `nwc-backup.ts`.
  */
-async function publishToRelays(event: any, relayUrls: string[]): Promise<boolean> {
+async function publishToRelays(event: any, relayUrls: string[]): Promise<SyncFailure | null> {
   const manager = new RelayManager();
   try {
     const connections = await Promise.allSettled(
@@ -383,10 +406,16 @@ async function publishToRelays(event: any, relayUrls: string[]): Promise<boolean
     );
     if (connections.every((c) => c.status === 'rejected')) {
       console.warn('⚠️ Shared favorites: could not connect to any relay');
-      return false;
+      return 'relays';
     }
     const results = await manager.publish(event);
-    return results.some((r) => r.status === 'fulfilled');
+    if (results.some((r) => r.status === 'fulfilled')) return null;
+    // Each relay's own words: without them "no relay took it" cannot be diagnosed.
+    console.warn(
+      '⚠️ Shared favorites: every relay refused the event —',
+      results.map((r) => (r.status === 'rejected' ? String(r.reason) : '')).join(' · ')
+    );
+    return results.length > 0 ? 'refused' : 'relays';
   } finally {
     await manager.disconnectAll().catch(() => {});
   }
@@ -426,10 +455,10 @@ function resendToOlderCopies(pubkey: string, read: SingleList): void {
   if (relays.length === 0) return;
   for (const r of relays) resentToRelay.add(resentKey(r, plan.event.id));
   void publishToRelays(plan.event, relays)
-    .then((stored) =>
+    .then((refused) =>
       // `warn`, not `log`: production strips `log`.
       console.warn(
-        `🔁 Favorites: sent the newest list (${plan.event.id.slice(0, 8)}…) unchanged to ${relays.length} relay(s) holding an older copy — ${stored ? 'stored' : 'not stored'}`
+        `🔁 Favorites: sent the newest list (${plan.event.id.slice(0, 8)}…) unchanged to ${relays.length} relay(s) holding an older copy — ${!refused ? 'stored' : 'not stored'}`
       )
     )
     .catch(() => {});
@@ -719,6 +748,7 @@ export function needsPrivacyAnswer(pubkey: string): boolean {
  * remote signer makes each of those a round trip to the user's phone.
  *
  * Never throws. A failure here must not take down the 30078 sync that follows.
+ * Returns null when the relays hold the list, else why they do not.
  */
 async function publishSingleList(
   pubkey: string,
@@ -729,7 +759,7 @@ async function publishSingleList(
   mode: ListHalf,
   timer?: StageTimer,
   userChose = false
-): Promise<boolean> {
+): Promise<SyncFailure | null> {
   try {
     // Read first, ALWAYS. Publishing replaces the event wholesale, so a publish
     // on top of a read that failed silently is the most expensive mistake this
@@ -742,7 +772,7 @@ async function publishSingleList(
     // published, and a degraded one still bails before either.
     if (!read.trustworthy) {
       console.warn('⚠️ Favorites: relay read was degraded — not publishing');
-      return false;
+      return 'relays';
     }
 
     // A private half we could not read is a degraded read of the SAME kind
@@ -762,7 +792,7 @@ async function publishSingleList(
       console.warn(
         `⚠️ Favorites: the private half is ${privateHalf.status} — not publishing`
       );
-      return false;
+      return privateHalfFailure(privateHalf);
     }
 
     const localGroups = groupForSingleList(local);
@@ -853,28 +883,26 @@ async function publishSingleList(
       // digest matching means the relays hold exactly this plan, which is the
       // only condition under which a plan-derived count is true at all.
       setHalfCounts(pubkey, { other: plan.carriedInOtherHalf, both: plan.inBothHalves });
-      return true;
+      return null;
     }
 
-    const content = await buildContent(pubkey, plan.privateTags, privateHalf, timer);
-    if (content === null) return false;
+    const built = await buildContent(pubkey, plan.privateTags, privateHalf, timer);
+    if ('failure' in built) return built.failure;
 
-    // LATER THAN THE COPY WE READ, ALWAYS (spec vector 33). A device whose clock
-    // runs behind would otherwise sign an event older than the one on the
-    // relay; the relay keeps the newer, may still answer OK, and the published
-    // record below would then claim a list that never landed.
-    const createdAt = nextCreatedAt(read.exists ? read.updatedAt : null, Math.floor(Date.now() / 1000));
-    const template = templateFromTags(plan.tags, createdAt, content);
-    const signed = timer
-      ? await timer.time('sign', signSharedEvent(template))
-      : await signSharedEvent(template);
-    const ok = timer
+    const template = templateFromTags(plan.tags, nextListTime(read.updatedAt), built.content);
+    let signed: Awaited<ReturnType<typeof signSharedEvent>>;
+    try {
+      signed = timer
+        ? await timer.time('sign', signSharedEvent(template, pubkey))
+        : await signSharedEvent(template, pubkey);
+    } catch (error) {
+      console.warn('⚠️ Favorites: the list was not signed —', error);
+      return syncFailureFrom(error);
+    }
+    const refused = timer
       ? await timer.time('publish', publishToRelays(signed, relayUrls))
       : await publishToRelays(signed, relayUrls);
-    if (!ok) {
-      console.warn('⚠️ Single-list favorites: no relay accepted the event');
-      return false;
-    }
+    if (refused) return refused;
 
     // Only after a relay confirmed storage — recording it on a refused publish
     // would skip every retry from here on.
@@ -896,10 +924,10 @@ async function publishSingleList(
     // got 97% of it has to be told which part is still public, or the app has
     // quietly not kept a promise.
     setHalfCounts(pubkey, { other: plan.carriedInOtherHalf, both: plan.inBothHalves });
-    return true;
+    return null;
   } catch (error) {
     console.warn('⚠️ Favorites: publish failed —', error);
-    return false;
+    return 'app';
   }
 }
 
@@ -907,7 +935,7 @@ async function publishSingleList(
  * What `content` must be for this publish: the ciphertext we read, or a fresh
  * encryption of the private half.
  *
- * Returns null to ABORT the publish. An empty string would be a valid `content`
+ * Returns a failure to ABORT the publish. An empty string would be a valid `content`
  * and a catastrophic one, so a failure here must never fall through to it.
  *
  * Re-encrypting an unchanged half is unavoidable whenever the public half
@@ -920,18 +948,18 @@ async function buildContent(
   privateTags: string[][] | null,
   privateHalf: PrivateHalf,
   timer?: StageTimer
-): Promise<string | null> {
+): Promise<{ content: string } | { failure: SyncFailure }> {
   // Nothing in the private half and nothing was ever there: `content` stays as
   // we found it, which for a list that never had one is the empty string.
   const hasEntries = !!privateTags?.some((t) => t[0] === 'i');
-  if (!hasEntries && privateHalf.status === 'none') return '';
+  if (!hasEntries && privateHalf.status === 'none') return { content: '' };
 
   // Entries dropped to zero on a half that DID exist. Publishing `''` here is
   // correct and is the only place it is: the user emptied their private list,
   // and the alternative — carrying the old ciphertext — resurrects it.
-  if (!hasEntries && privateHalf.status === 'readable') return '';
+  if (!hasEntries && privateHalf.status === 'readable') return { content: '' };
 
-  if (!privateTags) return privateHalf.ciphertext;
+  if (!privateTags) return { content: privateHalf.ciphertext };
 
   const plaintext = encodePrivateFavorites(privateTags);
   const bytes = plaintextBytes(plaintext);
@@ -943,16 +971,17 @@ async function buildContent(
     console.warn(
       `⚠️ Favorites: the private half is ${bytes} bytes, over the ${PRIVATE_PLAINTEXT_MAX} limit — not publishing`
     );
-    return null;
+    return { failure: 'too-large-to-encrypt' };
   }
 
   try {
-    return timer
+    const content = timer
       ? await timer.time('encrypt', nip44Encrypt(pubkey, plaintext))
       : await nip44Encrypt(pubkey, plaintext);
+    return { content };
   } catch (error) {
     console.warn('⚠️ Favorites: could not encrypt the private half —', error);
-    return null;
+    return { failure: syncFailureFrom(error) };
   }
 }
 
@@ -1003,14 +1032,18 @@ export async function syncSharedFavoritesNow(opts: {
     // list and an unread event each republish to a deleted list.
     let local: FavoriteEntry[];
     let read: SingleList;
+    let failure: SyncFailure = 'relays';
     try {
       [local, read] = await Promise.all([
-        timer.time('local', loadLocalItems(opts.userId)),
+        timer.time('local', loadLocalItems(opts.userId)).catch((error) => {
+          failure = 'app';
+          throw error;
+        }),
         timer.time('read', readSingleList(opts.pubkey, relayUrls)),
       ]);
     } catch (error) {
       console.warn('⚠️ Favorites: could not load what to publish —', error);
-      setSyncHealth('write', true);
+      setSyncHealth('write', failure);
       timer.log('favorites sync (failed)');
       return 'degraded';
     }
@@ -1079,7 +1112,7 @@ export async function syncSharedFavoritesNow(opts: {
       return 'ok';
     }
 
-    const published = await publishSingleList(
+    const unpublished = await publishSingleList(
       opts.pubkey,
       local,
       relayUrls,
@@ -1095,8 +1128,8 @@ export async function syncSharedFavoritesNow(opts: {
     // the easier one to leave silent and the more surprising when it is: the
     // heart fills, the row is written locally, and nothing ever reaches the
     // shared list — indistinguishable from a favorite that synced.
-    setSyncHealth('write', !published);
-    return published ? 'ok' : 'degraded';
+    setSyncHealth('write', unpublished);
+    return unpublished ? 'degraded' : 'ok';
   })();
 
   inFlight = run;
@@ -1137,7 +1170,7 @@ export async function withdrawFromSharedFavorites(opts: {
   const read = await readSingleList(opts.pubkey, relayUrls);
   if (!read.trustworthy) {
     console.warn('⚠️ Favorites: relay read was degraded — not withdrawing');
-    setSyncHealth('write', true);
+    setSyncHealth('write', 'relays');
     return 'degraded';
   }
   if (!read.exists) return 'nothing-to-do';
@@ -1148,7 +1181,7 @@ export async function withdrawFromSharedFavorites(opts: {
     // private entries with an empty array — the exact loss this whole path
     // exists to avoid causing on another app's behalf.
     console.warn(`⚠️ Favorites: the private half is ${privateHalf.status} — not withdrawing`);
-    setSyncHealth('write', true);
+    setSyncHealth('write', privateHalfFailure(privateHalf));
     return 'degraded';
   }
 
@@ -1159,24 +1192,23 @@ export async function withdrawFromSharedFavorites(opts: {
     baseline,
   });
 
-  const content = await buildContent(opts.pubkey, plan.privateTags, privateHalf);
-  if (content === null) {
-    setSyncHealth('write', true);
+  const built = await buildContent(opts.pubkey, plan.privateTags, privateHalf);
+  if ('failure' in built) {
+    setSyncHealth('write', built.failure);
     return 'degraded';
   }
 
   try {
-    // Later than the copy we read — the same rule as the publish above.
-    const createdAt = nextCreatedAt(read.updatedAt, Math.floor(Date.now() / 1000));
-    const template = templateFromTags(plan.tags, createdAt, content);
-    const signed = await signSharedEvent(template);
-    if (!(await publishToRelays(signed, relayUrls))) {
-      setSyncHealth('write', true);
+    const template = templateFromTags(plan.tags, nextListTime(read.updatedAt), built.content);
+    const signed = await signSharedEvent(template, opts.pubkey);
+    const refused = await publishToRelays(signed, relayUrls);
+    if (refused) {
+      setSyncHealth('write', refused);
       return 'degraded';
     }
   } catch (error) {
     console.warn('⚠️ Favorites: withdrawal failed —', error);
-    setSyncHealth('write', true);
+    setSyncHealth('write', syncFailureFrom(error));
     return 'degraded';
   }
 
@@ -1266,7 +1298,7 @@ export function pullSharedFavorites(opts: {
   const run = runPull(opts)
     .catch((error): PullResult => {
       console.warn('⚠️ Shared favorites: pull threw —', error);
-      setSyncHealth('read', true);
+      setSyncHealth('read', 'relays');
       return { status: 'failed' };
     })
     .finally(() => {
@@ -1288,7 +1320,7 @@ async function runPull(opts: {
   const shared = await readSingleList(opts.pubkey, relayUrls);
   if (!shared.trustworthy) {
     console.warn('⚠️ Favorites: relay read was degraded — not reconciling');
-    setSyncHealth('read', true);
+    setSyncHealth('read', 'relays');
     return { status: 'degraded' };
   }
 
@@ -1299,7 +1331,7 @@ async function runPull(opts: {
   const privateHalf = await readPrivateHalf(opts.pubkey, shared.content);
   if (!isUsable(privateHalf)) {
     console.warn(`⚠️ Favorites: the private half is ${privateHalf.status} — not reconciling`);
-    setSyncHealth('read', true);
+    setSyncHealth('read', privateHalfFailure(privateHalf));
     return { status: 'degraded' };
   }
 
@@ -1381,8 +1413,8 @@ async function runPull(opts: {
     });
     if (!res.ok) {
       // The reconcile request failed, so this device and the list are still
-      // out of step — same user-visible situation as an unreachable relay.
-      setSyncHealth('read', true);
+      // out of step.
+      setSyncHealth('read', 'app');
       return { status: 'failed' };
     }
     const data = await res.json();
@@ -1419,7 +1451,7 @@ async function runPull(opts: {
       pushed = await syncSharedFavoritesNow(opts);
     } catch (pushError) {
       console.warn('⚠️ Shared favorites: push threw —', pushError);
-      setSyncHealth('write', true);
+      setSyncHealth('write', 'app');
       pushed = 'degraded';
     }
 
@@ -1432,7 +1464,7 @@ async function runPull(opts: {
     // the half more likely to fail: on first run it ships the user's entire
     // existing library, and `syncSharedFavorites` reports a publish no relay
     // accepted — or a NIP-46 signer that timed out — as a status, not a throw.
-    setSyncHealth('read', false);
+    setSyncHealth('read', null);
     return {
       status: pushed === 'degraded' ? 'failed' : 'ok',
       added: data?.added,
@@ -1441,7 +1473,7 @@ async function runPull(opts: {
     };
   } catch (error) {
     console.warn('⚠️ Shared favorites: reconcile request failed:', error);
-    setSyncHealth('read', true);
+    setSyncHealth('read', 'app');
     return { status: 'failed' };
   }
 }

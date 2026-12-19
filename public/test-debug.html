@@ -22,7 +22,14 @@
                 if (response.ok) {
                     const text = await response.text();
                     status.textContent = '✅ RSS fetch successful!';
-                    results.innerHTML = `<p>Content length: ${text.length}</p><p>First 200 chars: ${text.substring(0, 200)}</p>`;
+                    // textContent, never innerHTML: the text is a fetched feed, and this page
+                    // runs under a policy that allows inline script (docs/content-security-policy.md).
+                    results.replaceChildren();
+                    for (const line of [`Content length: ${text.length}`, `First 200 chars: ${text.substring(0, 200)}`]) {
+                        const p = document.createElement('p');
+                        p.textContent = line;
+                        results.appendChild(p);
+                    }
                 } else {
                     status.textContent = `❌ RSS fetch failed: ${response.status}`;
                 }

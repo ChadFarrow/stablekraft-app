@@ -8,12 +8,14 @@ import {
   getEpisodesFromAPI
 } from '@/lib/feed-parsing';
 import { discoverAndParsePublishers } from '@/lib/feed-discovery';
+import { UNPARSED_FEEDS_BUDGET_MS, UNPARSED_FEEDS_WHERE } from '@/lib/feeds/unparsed-feeds';
 import { USER_AGENT } from '@/lib/user-agent';
 
 const PODCAST_INDEX_API_KEY = process.env.PODCAST_INDEX_API_KEY;
 const PODCAST_INDEX_API_SECRET = process.env.PODCAST_INDEX_API_SECRET;
 
 export async function POST(request: Request) {
+  const startTime = Date.now();
   try {
     console.log('🚀 Starting parse feeds process for newly discovered playlist feeds...');
 
@@ -24,14 +26,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // Find feeds that exist but have no tracks (unparsed feeds)
+    // Find feeds that exist but have no tracks (unparsed feeds), never a publisher. The newest
+    // first, so feeds that fail every night cannot use up the budget before a new one.
     const unparsedFeeds = await prisma.feed.findMany({
-      where: {
-        status: 'active',
-        Track: {
-          none: {}
-        }
-      },
+      where: UNPARSED_FEEDS_WHERE,
+      orderBy: { createdAt: 'desc' },
       take: 200 // Increased from 50 to process more feeds per run
     });
 
@@ -48,8 +47,14 @@ export async function POST(request: Request) {
 
     const parseResults = [];
     const failedParses = [];
+    let remaining = 0;
 
     for (let i = 0; i < unparsedFeeds.length; i++) {
+      // Railway cuts the request at 300 s, but the loop would go on in the server, next to Step 5.
+      if (Date.now() - startTime >= UNPARSED_FEEDS_BUDGET_MS) {
+        remaining = unparsedFeeds.length - i;
+        break;
+      }
       const feed = unparsedFeeds[i];
 
       try {
@@ -139,7 +144,7 @@ export async function POST(request: Request) {
       }
     }
 
-    console.warn(`✅ Parse complete: ${parseResults.length} successful, ${failedParses.length} failed`);
+    console.warn(`✅ Parse complete: ${parseResults.length} successful, ${failedParses.length} failed, ${remaining} left for the next call`);
 
     // Discover publishers for newly parsed album feeds
     const parsedFeedIds = parseResults.map(r => r.feedId).filter(Boolean);
@@ -155,6 +160,7 @@ export async function POST(request: Request) {
       total: unparsedFeeds.length,
       parsed: parseResults.length,
       failed: failedParses.length,
+      remaining,
       totalTracks,
       results: parseResults,
       failures: failedParses

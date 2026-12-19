@@ -6,7 +6,7 @@ import Image from 'next/image';
 import { createPortal } from 'react-dom';
 import { NIP46Client } from '@/lib/nostr/nip46-client';
 import { getUnifiedSigner } from '@/lib/nostr/signer';
-import { saveNIP46Connection } from '@/lib/nostr/nip46-storage';
+import { ensureAppKeysLoadedForNewPairing, saveNIP46Connection } from '@/lib/nostr/nip46-storage';
 import Nip46Connect from './Nip46Connect';
 import { useNip46Connection } from './hooks';
 import {
@@ -42,6 +42,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
     nip46SignerUrl,
     amberConnectionError,
     isInitializingAmber,
+    unprovenAnswer,
     setShowNip46Connect,
     setAmberConnectionError,
     setAmberConnectionInitialized,
@@ -103,9 +104,11 @@ export default function LoginModal({ onClose }: LoginModalProps) {
         console.warn('⚠️ LoginModal: Bunker URI has no secret= parameter. The signer will need to manually approve.');
       }
 
+      // A new pairing: an unreadable old app-key record must not block it (nip46-app-keys.ts).
+      await ensureAppKeysLoadedForNewPairing();
       const client = new NIP46Client();
+      nip46ClientRef.current = client; // Before the wait: closing the dialog must reach this client too
       await client.connect(uri, token, true);
-      nip46ClientRef.current = client;
 
       const { getUnifiedSigner } = await import('@/lib/nostr/signer');
       const signer = getUnifiedSigner();
@@ -209,7 +212,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
         hasPubkey: !!pubkey,
         pubkey: pubkey ? pubkey.slice(0, 16) + '...' : 'N/A',
         connectionPubkey: connection?.pubkey ? connection.pubkey.slice(0, 16) + '...' : 'N/A',
-        signerUrl: connection?.signerUrl || 'N/A',
+        relays: client.getRelayUrls(),
       });
       
       let publicKey: string;
@@ -238,7 +241,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
           
           console.log('📤 LoginModal: Requesting public key from Amber via relay...');
           console.log('📋 LoginModal: Connection details:', {
-            relayUrl: connection?.signerUrl,
+            relays: client.getRelayUrls(),
             hasRelayClient: !!client,
             isConnected,
           });
@@ -276,7 +279,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
               hasConnection: !!connection,
               hasPubkey: !!connection?.pubkey,
               connected: connection?.connected,
-              relayUrl: connection?.signerUrl,
+              relays: client.getRelayUrls(),
               isConnected,
             },
           });
@@ -290,7 +293,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
             helpfulMessage += '3. Network connectivity issues\n';
             helpfulMessage += '\nTry:\n';
             helpfulMessage += '- Make sure you scanned the QR code and approved in Amber\n';
-            helpfulMessage += '- Check that Amber is using the relay: ' + (connection?.signerUrl || 'unknown') + '\n';
+            helpfulMessage += '- Check that Amber is using the relay: ' + (client.getRelayUrls().join(', ') || 'unknown') + '\n';
             helpfulMessage += '- Try clicking "Continue" button to retry';
           }
           
@@ -558,12 +561,12 @@ export default function LoginModal({ onClose }: LoginModalProps) {
             connection.pubkey = loginData.user.nostrPubkey;
             
             // Detect if this is a bunker:// connection
-            // Bunker connections have signerPubkey set and signerUrl is the bunker:// URI
-            const isBunkerConnection = isNsecBunker || (connection as any).signerPubkey || connection.signerUrl?.startsWith('bunker://');
+            // Bunker connections have signerAppPubkey set and signerUrl is the bunker:// URI
+            const isBunkerConnection = isNsecBunker || connection.signerAppPubkey || connection.signerUrl?.startsWith('bunker://');
             
             // Log connection details before saving
             console.log('💾 LoginModal: Saving NIP-46 connection:', {
-              signerUrl: connection.signerUrl,
+              relays: client.getRelayUrls(),
               hasToken: !!connection.token,
               tokenLength: connection.token?.length || 0,
               pubkey: connection.pubkey?.slice(0, 16) + '...' || 'N/A',
@@ -928,6 +931,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
                 connectionToken={nip46ConnectionToken}
                 signerUrl={nip46SignerUrl}
                 signerApp="primal"
+                unprovenAnswer={unprovenAnswer}
                 onConnected={() => {
                   setShowNip46Connect(false);
                   handleNip46Connected();
@@ -995,6 +999,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
                 connectionToken={nip46ConnectionToken}
                 signerUrl={nip46SignerUrl}
                 signerApp="amber"
+                unprovenAnswer={unprovenAnswer}
                 onConnected={() => {
                   setShowNip46Connect(false);
                   handleNip46Connected();

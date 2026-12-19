@@ -1,0 +1,87 @@
+# The remote signer (NIP-46): who it is, its relays, and what a relay refuses
+
+Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/signer-sign-in.ts` (`savedSignIn`), `settleOldSignIn` in `contexts/NostrContext.tsx`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
+
+## Who the signer is
+
+- **`readSignerEvent` decides for every relay event, and nothing else reads one.** It takes only content that is
+  sealed (NIP-44) for this app's key and tagged with it. While a `nostrconnect://` pairing is open, only the answer
+  whose `result` is the secret of that link counts; its author is the signer from then on. After that, and for a
+  `bunker://` link (which names the key) and a restored connection, only that key counts. Do not add a second
+  reader, an "also accept" for one signer app, or a wider relay filter.
+- **The secret is good once, and the pairing ends**: with the right answer, when the dialog closes, or after
+  `PAIRING_LIMIT_MS`. An answer WITHOUT the secret does not end it. It changes nothing but the hint in the dialog
+  (`unprovenAnswer`), which tells the user to update the signer or to use its `bunker://` link.
+- **What the signers return** (their source, read 2026-12-19; not run): for a `nostrconnect://` link Amber, Clave,
+  Primal (Android), nak, Aegis and nsec.app all return the secret. Each uses an id of its own, so match on `result`.
+  Clave repeats the answer with a new id until it gets a request; Aegis sends `auth_url` first. Amber returns it
+  since 3.0.0 (November 2024), and answered in NIP-04 until about 3.4.1: this app does not read that, it shows the hint. For a
+  `bunker://` connect request Amber, nak and Aegis say `ack` and Clave returns the secret that was sent: both are
+  fine there. Amber and Primal sign with a key that is not the account's, so ask `get_public_key` after the pairing.
+- **A `bunker://` signer answers with the key of its link.** NIP-46 says so, the request is sealed for that key, and
+  Amber, Clave, nak and Aegis sign with it (for Aegis: `server_nip46_signer.dart` at fb6c099 takes the private key of
+  the `p` tag of the request for both). 3d8d42ca (2026-01) made room for an Aegis of that time that used two keys; the
+  Aegis of today does not need it. A signer that answers the connect request with another key gets its own message at
+  once (`SignerKeyError`).
+- **Answers go to their request by id, and by id only** (`settleRequest`), never by the shape of the result. A signer
+  that changes the id times out.
+- **`proven` goes with the saved connection**, and only an answered pairing or a `bunker://` handshake sets it. A
+  connection from before it was recorded (2026-12-19) has none, and nothing signs through it.
+- **A remote-signer sign-in without `proven` ends at the next page load** (Chad, 2026-12-19), here and in the session
+  cookie, with one line: "Please sign in again with your signer app." `savedSignIn` decides. A `bunker://` sign-in is
+  asked first, for `PROVE_LIMIT_MS`, and stays when its signer answers for the same account. Extension, NIP-55 and
+  NIP-05 sign-ins are not touched, and nothing but the sign-in is removed from the browser. The proof of a SIGN-IN is
+  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days. When the
+  logout request gets no OK, the sign-in is left for the next load, because its cookie could not be ended. A signer
+  that answers after the limit saves nothing: a request to it waits 120 s, and the sign-in has ended by then.
+- **Every restore goes through `restoreSigner`** (`nip46-client.ts`). It refuses a connection without `proven` and
+  closes the client when the restore fails; before, each of five callers had its own copy and left the sockets open.
+- **The wallet backup is for a sign-in in which a signer signed for the account** (`backupAccess`, `SIGNED_LOGINS`: a
+  list of the login types that may, so a new type has none until it is added). It also compares the account of the
+  signer with the account of the backup, and `signAndPublish` checks the author of the signed event before it opens a
+  relay.
+- **Only the signer names the account** (`signedInAs`). `restore(saved, account)` tells the client which account is
+  signed in, and a signer that names another one ends the restore with `SignerAccountError`. A caller never writes the
+  session's account into the connection; after a login it is the author of the event that the signer signed.
+
+## Its relays
+
+- **A request to sign a list is larger than the list, and the relay measures the request.** NIP-46 puts the event to
+  be signed in another event. NIP-44 pads a plaintext above 40,960 bytes to 49,152 and base64 adds a third, so from
+  about 38 KB of list the kind 24133 event is 66 KB. strfry refuses an event above 65,536 bytes by default, and
+  `wss://nos.lol` does: of 15,000 events read there on 2026-12-19 none was larger. The list itself (40.5 KB, 464
+  entries) fits every relay, so a relay probe, a read and a small signature all look healthy. The signer's ANSWER
+  is 273 bytes larger again, so there is a narrow band where the request passes and the answer is refused.
+- **So the pairing link names TWO relays, and one of them must take large events** (`pairingRelays`: nos.lol, then
+  relay.primal.net, where events up to 437 KB were seen). The signer listens and answers on the relays of the link
+  and on no others: publishing a request anywhere else is no success, and adding a relay in the app alone does
+  nothing. **A pairing made before 2026-12-19 has one relay and keeps it until the user signs in again.** Check a
+  replacement relay for size before you use it: read its recent events and look for one above 65,536 bytes. Its
+  NIP-11 document did not settle it.
+- **A relay is up only when its socket AND its subscription are up** (`SignerRelays`). A relay that was reconnected
+  by a publish took the request and nobody heard the answer, which looks like a signer that is silent for 120
+  seconds. `RelayManager.subscribe` skips a relay that is not connected yet, without a word; that is how the
+  "backup relays" of this client never had a subscription.
+- **The pairing link waits for the FIRST relay, a request waits for both** (`listenOnAny`, `listen`). Waiting for a
+  backup before the link was on screen cost 6 s once (df2a3345). A request cannot skip the wait: the late relay
+  may be the only one that takes it.
+- **A sign-in dialog that is closed closes its pairing.** The client used to go on listening until the page was
+  reloaded, and a late answer of the signer finished the pairing.
+- **Every answer arrives once per relay.** The first copy settles its request, and the second finds none to settle.
+- **The list is published only when the signer signed the list** (`signedAsAsked`): same kind, same content, this
+  account, and every tag that was asked for, in order. A publish replaces the event, so a wrong or short answer
+  would be the whole list gone, in every app that reads it.
+- **A failure keeps its reason** (`SignerRequestError.failure`, then `SyncFailure`). Until 2026-12-19 all of them
+  became one flag and the page said "Couldn't reach the relays", while the relays answered the read in 7 ms. "Too
+  large" is said only when EVERY relay of the signer refused for size: then a retry cannot help and a new pairing
+  can. `syncFailureNotice` gives each reason its own words and one action: run the sync again, reach for the signer
+  first, or open the sign-in (`components/favorites/SharedFavoritesNotice.tsx`). A new reason needs both.
+- **The next limit is near 700 entries.** NIP-44 v2 as first published, and nostr-tools before 2.20, refuse a
+  plaintext above 65,535 bytes. No relay choice helps there; a smaller or split list is a change of the shared
+  format, so it starts in PC20-Nostr.
+
+Tests: `lib/nostr/nip46-pairing.test.ts` and `E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay
+and two, a reload, the wallet backup, and the end of an old sign-in); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
+`E2E_ONLY=large npm run e2e:signers` — a stand-in for Amber that pairs from the link, two local relays, one with
+strfry's limit, and a list of 464 entries. It also drives each notice on /favorites and its button
+(`E2E_SCREENS=<folder>` saves screenshots).

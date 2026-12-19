@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { parseRSSFeedWithSegments, calculateTrackOrder, detectTrackMediaType, applyParsedItemFields } from '@/lib/rss-parser-db';
 import { fetchFeed } from '@/lib/feed-fetch';
+import { refusalResponse } from '@/lib/feeds/refusal-response';
 import { syncOldestItemPubdate } from '@/lib/feed-pubdate';
 import { findPublisherFeed } from '@/lib/publisher-detector';
 import { generateAlbumSlug, isValidFeedUrl, normalizeUrl, normalizeArtistName } from '@/lib/url-utils';
@@ -953,6 +954,9 @@ export async function POST(request: NextRequest) {
     } catch (parseError) {
       // If parsing fails, still create the feed but mark it as error
       const errorMessage = parseError instanceof Error ? parseError.message : 'Unknown parsing error';
+      // Unless the host refused us (429/503): the feed is not broken, so no row; ask again later.
+      const refused = refusalResponse(errorMessage, resolvedUrl);
+      if (refused) return refused;
 
       const feed = await prisma.feed.create({
         data: {

@@ -1,11 +1,12 @@
 /**
  * Normalising CSP violation reports into something countable.
  *
- * The policy in `next.config.js` ships as `Content-Security-Policy-Report-Only`
- * and had no `report-uri`, so for its whole life it collected nothing — the
- * instruction it carries ("watch the browser console for violations on every
+ * The policy (`lib/csp-policy.js`) shipped as `Content-Security-Policy-Report-Only`
+ * with no `report-uri` at first, so for its whole life it collected nothing — the
+ * instruction it carried ("watch the browser console for violations on every
  * major surface") needed a human to browse eight pages by hand, which is why it
- * never happened. This module is the parsing half of making those reports land
+ * never happened. It is enforced since 2026-12-15, and every refusal still
+ * reports here. This module is the parsing half of making those reports land
  * somewhere a person will actually look.
  *
  * Everything here is pure so it can be tested without a browser or a database.

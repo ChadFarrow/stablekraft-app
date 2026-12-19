@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Puzzle, Zap, ClipboardPaste, ShieldCheck, RotateCcw } from 'lucide-react';
 import { useNostr } from '@/contexts/NostrContext';
+import { loadBitcoinConnect } from '@/lib/lightning/bitcoin-connect-loader';
 import {
   checkBackupExists,
   getCachedBackupExists,
@@ -12,7 +13,8 @@ import {
   publishNwcBackup,
   getConnectedNwcUri,
   markBackupDeclined,
-  signerSupportsNip44,
+  backupAccess,
+  BACKUP_SIGN_IN_AGAIN,
 } from '@/lib/nostr/nwc-backup';
 
 /**
@@ -25,8 +27,9 @@ import {
  * their boosts fail.
  *
  * This is a UI-only replacement. It drives the same library connectors
- * (`connect()` / `connectNWC()`), which persist to localStorage['bc:config'] and
- * fire the same `onConnected` event BitcoinConnectProvider already listens for.
+ * (`connect()` / `connectNWC()`), which fire the same `onConnected` event
+ * BitcoinConnectProvider already listens for. That listener keeps the connection,
+ * encrypted (`lib/lightning/wallet-store.ts`); the library itself persists nothing.
  * The WebLNProvider that reaches sendKeysend/sendPayment is unchanged.
  */
 
@@ -60,7 +63,8 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   // Nostr-backup state
   const { user, isAuthenticated } = useNostr();
   const pubkey = user?.nostrPubkey || null;
-  const [canBackup, setCanBackup] = useState(false);
+  const [backupUse, setBackupUse] = useState<'ok' | 'unsupported' | 'sign-in-again'>('unsupported');
+  const canBackup = backupUse === 'ok';
   // 'checking' until the relay query answers. The restore row is shown for all
   // of these — see the row itself for why it isn't gated on 'saved'.
   const [backupState, setBackupState] = useState<'checking' | 'saved' | 'none' | 'unknown'>('checking');
@@ -89,13 +93,13 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   // rather than assuming, and hide the feature when the answer is no.
   useEffect(() => {
     if (!isOpen || !isAuthenticated || !pubkey) {
-      setCanBackup(false);
+      setBackupUse('unsupported');
       return;
     }
     let cancelled = false;
     (async () => {
-      const supported = await signerSupportsNip44();
-      if (!cancelled) setCanBackup(supported);
+      const access = await backupAccess(pubkey);
+      if (!cancelled) setBackupUse(access);
     })();
     return () => { cancelled = true; };
   }, [isOpen, isAuthenticated, pubkey]);
@@ -143,7 +147,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
    * accepts a later one.
    */
   const waitForConnection = useCallback(async (): Promise<boolean> => {
-    const { onConnected } = await import('@getalby/bitcoin-connect');
+    const { onConnected } = (await loadBitcoinConnect()).bc;
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let ignoreImmediate = true;
@@ -175,7 +179,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
     setError(null);
     setIsConnecting(true);
     try {
-      const { connect } = await import('@getalby/bitcoin-connect');
+      const { connect } = (await loadBitcoinConnect()).bc;
       const connected = waitForConnection();
       connect({ connectorName: 'Browser Extension', connectorType: 'extension.generic' });
       if (await connected) {
@@ -202,7 +206,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
 
     setIsConnecting(true);
     try {
-      const { connectNWC } = await import('@getalby/bitcoin-connect');
+      const { connectNWC } = (await loadBitcoinConnect()).bc;
       const connected = waitForConnection();
       connectNWC(uri);
       if (await connected) {
@@ -229,10 +233,10 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   /** Save the currently connected NWC string to Nostr, encrypted to the user. */
   const handleSaveBackup = useCallback(async () => {
     if (!pubkey) return;
-    // Read from bc:config rather than component state: it's the source of truth
-    // for what's actually connected, and covers the post-login entry point where
-    // this modal never saw the string typed.
-    const uri = getConnectedNwcUri();
+    // Read the saved connection rather than component state: it's the source of
+    // truth for what's actually connected, and covers the post-login entry point
+    // where this modal never saw the string typed.
+    const uri = await getConnectedNwcUri();
     if (!uri) {
       setError('No NWC wallet is connected, so there is nothing to save.');
       return;
@@ -274,7 +278,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
         setBackupState('none');
         return;
       }
-      const { connectNWC } = await import('@getalby/bitcoin-connect');
+      const { connectNWC } = (await loadBitcoinConnect()).bc;
       const connected = waitForConnection();
       connectNWC(uri);
       if (await connected) {
@@ -388,6 +392,9 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
                 unreachable, so a user with a perfectly good backup saw no way to
                 get it. Tapping re-checks and only decrypts if something is
                 there, so a wasted tap costs a relay query, not a signer prompt. */}
+            {backupUse === 'sign-in-again' && (
+              <p className="p-3 rounded-lg bg-white/5 text-sm text-gray-300">{BACKUP_SIGN_IN_AGAIN}</p>
+            )}
             {canBackup && (
               <button
                 onClick={handleRestoreBackup}
@@ -506,7 +513,14 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
               autoCorrect="off"
               className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent disabled:opacity-50 font-mono text-xs mb-2 resize-none break-all"
               autoFocus
+              aria-describedby="nwc-uri-advice"
             />
+            {/* Security review 2026-12-15 (M7): a connection string is a spending credential, and
+                Disconnect only removes this device's copy. One line, not a lecture. */}
+            <p id="nwc-uri-advice" className="text-xs text-gray-300 mb-3">
+              Give this connection a small budget in your wallet. To revoke it, delete the connection in your
+              wallet: Disconnect here only removes it from this device.
+            </p>
 
             {canPaste && (
               <button

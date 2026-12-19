@@ -3,8 +3,9 @@
 /**
  * Encrypted NWC-connection backup on Nostr.
  *
- * An NWC connection string lives only in localStorage on the device that pasted
- * it (bitcoin-connect keeps it in `bc:config`). New phone, cleared site data, or
+ * An NWC connection string lives only on the device that pasted it (encrypted at
+ * rest by `lib/lightning/wallet-store.ts`; bitcoin-connect used to keep it in plain
+ * `bc:config`). New phone, cleared site data, or
  * a second browser and the user has to mint a fresh connection in Alby Hub or
  * Coinos. This publishes it, encrypted to the user's own key, so signing in
  * elsewhere can pull it back.
@@ -28,10 +29,35 @@
 import { getDefaultRelays } from './relay';
 import { getUserWriteRelays } from './nip65';
 import { NIP44_TIMEOUT_MS, nip44Decrypt, nip44Encrypt, signerSupportsNip44 } from './nip44';
+import { mayHoldWalletBackup } from './nip46-pairing';
 
-// Re-exported: three components import it from here, and the encryption itself
-// moved to ./nip44 so the favorites private half shares one implementation.
-export { signerSupportsNip44 };
+export const BACKUP_SIGN_IN_AGAIN = 'To use the wallet backup, sign out and sign in again with your signer app.';
+
+/** The sign-ins in which a signer signed for the account. A NIP-05 name proves no account, also beside an extension. */
+const SIGNED_LOGINS = ['extension', 'nip46', 'nsecbunker', 'nip55'];
+
+/**
+ * May this session use the backup? `unsupported` is final for the signer (NIP-55, read-only
+ * nip05, an extension with no nip44). `sign-in-again` is a remote signer whose pairing was
+ * never proved (`proven` in nip46-storage.ts), or that holds another account, which a new sign-in settles.
+ */
+export async function backupAccess(pubkey: string): Promise<'ok' | 'unsupported' | 'sign-in-again'> {
+  const login = localStorage.getItem('nostr_login_type');
+  if (!SIGNED_LOGINS.includes(login ?? '') || !(await signerSupportsNip44())) return 'unsupported';
+  const { getUnifiedSigner } = await import('./signer');
+  const signer = getUnifiedSigner();
+  // The stored login type too: the account came in that way, whichever signer is active now.
+  const types = [signer.getSignerType(), login];
+  const connection = signer.getNIP46Client()?.getConnection() ?? null;
+  return types.every((type) => mayHoldWalletBackup(type, connection, pubkey)) ? 'ok' : 'sign-in-again';
+}
+
+/** Every read and write of the backup goes through this, whatever the screen showed. */
+async function requireBackupAccess(pubkey: string): Promise<void> {
+  const access = await backupAccess(pubkey);
+  if (access === 'sign-in-again') throw new Error(BACKUP_SIGN_IN_AGAIN);
+  if (access === 'unsupported') throw new Error('Your signer does not support encryption (NIP-44)');
+}
 
 export const NWC_BACKUP_KIND = 30078;
 export const NWC_BACKUP_D_TAG = 'stablekraft:wallet:nwc';
@@ -97,10 +123,19 @@ export function readNwcUriFromConfig(rawConfig: string | null): string | null {
 
 // ── browser-side operations ───────────────────────────────────────────────
 
-/** The connection string currently in use, or null (not connected / extension). */
-export function getConnectedNwcUri(): string | null {
+/**
+ * The connection string currently in use, or null (not connected / extension).
+ *
+ * Asynchronous because the saved connection is encrypted at rest
+ * (`lib/lightning/wallet-store.ts`); it used to be read straight out of plain
+ * `bc:config`. Waits for a save or a clear in flight, so a caller never sees a
+ * false "no wallet" while the store loads.
+ */
+export async function getConnectedNwcUri(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
-  return readNwcUriFromConfig(localStorage.getItem('bc:config'));
+  const { getSavedWalletConfig } = await import('../lightning/wallet-store');
+  const config = await getSavedWalletConfig();
+  return config?.nwcUrl || null;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -223,6 +258,7 @@ export async function checkBackupExists(
  * call this after the user has explicitly asked to restore.
  */
 export async function fetchNwcBackup(pubkey: string): Promise<string | null> {
+  await requireBackupAccess(pubkey);
   const event = await queryBackupEvent(pubkey);
   if (event.status !== 'found') return null;
 
@@ -250,6 +286,9 @@ async function signAndPublish(pubkey: string, content: string): Promise<void> {
   };
 
   const signed = await signer.signEvent(unsigned as any);
+  if (signed.pubkey !== pubkey) {
+    throw new Error('Your signer now uses another account. Choose the account of this sign-in there.');
+  }
 
   // RelayManager.publish() only reaches relays that were explicitly connected —
   // it iterates `this.relays`, which connect() populates. Skipping this step
@@ -283,6 +322,7 @@ async function signAndPublish(pubkey: string, content: string): Promise<void> {
 
 /** Encrypt-to-self and publish the backup. */
 export async function publishNwcBackup(pubkey: string, uri: string): Promise<void> {
+  await requireBackupAccess(pubkey);
   const ciphertext = await withTimeout(
     nip44Encrypt(pubkey, buildBackupPayload(uri)),
     NIP44_TIMEOUT_MS,

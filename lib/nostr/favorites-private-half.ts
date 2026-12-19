@@ -40,6 +40,8 @@ export interface PrivateHalf {
   list: ParsedSingleList;
   /** `event.content` exactly as it arrived, for putting back. */
   ciphertext: string;
+  /** Why the signer did not decrypt it, for a caller that must tell the user. */
+  error?: unknown;
 }
 
 /** True only when the half is safe to derive a publish from. */
@@ -78,7 +80,7 @@ export async function readPrivateHalf(pubkey: string, content: string): Promise<
     plaintext = await withTimeout(nip44Decrypt(pubkey, content), NIP44_TIMEOUT_MS, 'Decryption');
   } catch (error) {
     console.warn('⚠️ Favorites: could not decrypt the private half —', error);
-    return { status: 'unreadable', list: EMPTY_PARSED, ciphertext: content };
+    return { status: 'unreadable', list: EMPTY_PARSED, ciphertext: content, error };
   }
 
   const tags = decodePrivateFavorites(plaintext);

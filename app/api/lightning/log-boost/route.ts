@@ -71,6 +71,9 @@ async function persistBoostFailure(row: {
   }
 }
 
+type FeeStatus = 'sent' | 'failed' | 'unknown';
+const FEE_STATUSES: readonly unknown[] = ['sent', 'failed', 'unknown'];
+
 // Simple in-memory storage for testing (replace with database in production)
 const boostLog: Array<{
   id: string;
@@ -89,7 +92,8 @@ const boostLog: Array<{
   // Outcome of the 2 sat StableKraft fee, which is a separate LNURL payment made
   // after the recipients are paid. Reported by the client so a failure on a user's
   // machine is visible here instead of only in their browser console.
-  feeStatus?: 'sent' | 'failed';
+  // 'unknown': the wallet had the fee invoice and gave no answer in time, so it is probably paid.
+  feeStatus?: FeeStatus;
   feeError?: string;
   // Recipients that got nothing on a boost that still reported success — a split
   // payment counts as successful as soon as any one recipient is paid.
@@ -152,9 +156,12 @@ export async function POST(req: NextRequest) {
     const preimage = body.preimage;
     const status: 'succeeded' | 'failed' = body.status === 'failed' ? 'failed' : 'succeeded';
     const error = typeof body.error === 'string' ? body.error.slice(0, 500) : undefined;
-    const feeStatus = body.feeStatus === 'failed' || body.feeStatus === 'sent' ? body.feeStatus : undefined;
+    const feeStatus = FEE_STATUSES.includes(body.feeStatus) ? (body.feeStatus as FeeStatus) : undefined;
     const feeError = typeof body.feeError === 'string' ? body.feeError.slice(0, 500) : undefined;
-    const failedRecipients = parseFailedRecipients(body.failedRecipients);
+    // The fee's own report, sent when the fee is settled: the boost was logged before it under this
+    // id, so this request adds the fee's state and is not a second boost.
+    const feeReportFor = body.feeReportFor ? clampField(body.feeReportFor, 60).replace(/[^\w-]/g, '') : undefined;
+    const failedRecipients = feeReportFor ? undefined : parseFailedRecipients(body.failedRecipients);
 
     // Check which required fields are missing
     const missingFields = [];
@@ -182,7 +189,7 @@ export async function POST(req: NextRequest) {
     const safeType = clampField(type, MAX_TYPE);
 
     const boost = {
-      id: `boost_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+      id: feeReportFor ?? `boost_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
       trackId,
       feedId,
       trackTitle,
@@ -200,15 +207,19 @@ export async function POST(req: NextRequest) {
       timestamp: new Date(),
     };
 
-    boostLog.push(boost);
-    if (boostLog.length > MAX_BOOST_LOG) {
-      boostLog.splice(0, boostLog.length - MAX_BOOST_LOG);
+    if (feeReportFor) {
+      const logged = boostLog.find((b) => b.id === feeReportFor);
+      if (logged) Object.assign(logged, { feeStatus, feeError });
+    } else {
+      boostLog.push(boost);
+      if (boostLog.length > MAX_BOOST_LOG) {
+        boostLog.splice(0, boostLog.length - MAX_BOOST_LOG);
+      }
+      console.log(`⚡ Boost logged (${status}):`, boost.id);
     }
 
-    console.log(`⚡ Boost logged (${status}):`, boost.id);
-
     // Logged at error severity so these surface in Railway without trawling the feed.
-    if (status === 'failed') {
+    if (status === 'failed' && !feeReportFor) {
       const verdict = classify(error);
       console.error(
         `❌ ${verdict.tag} Boost failed entirely — ${amount} sats to ${recipient}` +
@@ -266,6 +277,11 @@ export async function POST(req: NextRequest) {
           });
         }
       })();
+    }
+
+    // Not a failure, so no BoostFailure row: the wallet had the invoice.
+    if (feeStatus === 'unknown') {
+      console.warn(`⚠️ StableKraft fee not confirmed on boost ${boost.id}, probably paid: the wallet did not answer in time`);
     }
 
     if (feeStatus === 'failed') {

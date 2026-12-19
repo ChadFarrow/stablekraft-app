@@ -37,7 +37,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
   // none), not signed in, or a signer that can't encrypt (NIP-55 / read-only
   // nip05 / an extension without window.nostr.nip44).
   const [backupStatus, setBackupStatus] = useState<
-    'hidden' | 'checking' | 'saved' | 'none' | 'unknown' | 'saving' | 'removing'
+    'hidden' | 'checking' | 'saved' | 'none' | 'unknown' | 'saving' | 'removing' | 'sign-in-again'
   >('hidden');
   const { setFullscreenMode } = useAudio();
   const [showDropdown, setShowDropdown] = useState(false);
@@ -70,6 +70,11 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
       // Then disconnect
       await disconnect();
       console.log('Wallet disconnected successfully');
+      // Disconnect deletes this device's copy only; the wallet still honours the
+      // connection until it is deleted there (security review 2026-12-15, M7).
+      toast.info('Wallet disconnected. To revoke access, delete the StableKraft connection in your wallet.', {
+        duration: 8000,
+      });
 
       // Force a small delay to ensure state propagates
       await new Promise(resolve => setTimeout(resolve, 200));
@@ -115,13 +120,14 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
         setBackupStatus('hidden');
         return;
       }
-      const { getConnectedNwcUri, signerSupportsNip44, getCachedBackupExists, checkBackupExists } =
+      const { getConnectedNwcUri, backupAccess, getCachedBackupExists, checkBackupExists } =
         await import('@/lib/nostr/nwc-backup');
 
       // An extension connection has no connection string, so there is nothing
       // this row could back up.
-      if (!getConnectedNwcUri() || !(await signerSupportsNip44())) {
-        setBackupStatus('hidden');
+      const access = (await getConnectedNwcUri()) ? await backupAccess(pubkey) : 'unsupported';
+      if (access !== 'ok') {
+        setBackupStatus(access === 'sign-in-again' ? access : 'hidden');
         return;
       }
 
@@ -185,6 +191,11 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
       // so the explanation and the consent are worded identically everywhere.
       setShowDropdown(false);
       openBackupOffer();
+      return;
+    }
+    if (backupStatus === 'sign-in-again') {
+      const { BACKUP_SIGN_IN_AGAIN } = await import('@/lib/nostr/nwc-backup');
+      toast.info(BACKUP_SIGN_IN_AGAIN);
       return;
     }
     if (backupStatus !== 'saved') return;
@@ -385,6 +396,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
                               {backupStatus === 'saved' && 'Saved'}
                               {backupStatus === 'none' && 'Not saved'}
                               {backupStatus === 'unknown' && 'Unavailable'}
+                              {backupStatus === 'sign-in-again' && 'Sign in again'}
                             </span>
                           </button>
                         )}
