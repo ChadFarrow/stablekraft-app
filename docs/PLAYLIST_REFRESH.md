@@ -33,7 +33,7 @@ breaks the whole job at once.
 | 2d | `POST /api/admin/fix-feed-status` | Flip feeds stuck at `status='error'` back to active when they still have tracks. A transient fetch hiccup in step 2 sets `error` and nothing else clears it, so the feed silently vanishes from the grid |
 | 2e | `POST /api/admin/backfill-oldest-pubdate` | Backfill `Feed.oldestItemPubdate`. Read paths resolve the release date as `oldestItemPubdate \|\| createdAt`, so a null column makes a feed report the date it was *added* as its release year (issue #169) |
 | 3 | `GET /api/playlist/{name}?refresh=true` | Refresh each playlist with full RSS parsing, including V4V data |
-| 4 | `POST /api/playlist/parse-feeds` | Parse newly discovered feeds, 50 at a time, looping up to 10 times or until nothing new is parsed |
+| 4 | `POST /api/playlist/parse-feeds` | Parse newly discovered feeds (active, no tracks, never a publisher: `lib/feeds/unparsed-feeds.ts`), looping up to 10 times or until nothing new is parsed. A call starts no feed after 120 s |
 | 5 | `POST /api/parse-feeds?action=parse-publishers` | Parse publisher feeds and link albums |
 | 5b | `POST /api/admin/publishers/import-albums` | Import albums referenced by publisher feeds but missing locally |
 | 5c | `POST /api/admin/feeds/{id}/reparse` | Reparse each feed created in 5b from its real RSS — the PI API misses `podcast:episode`/`podcast:season` ordering, chapters and VTS. Scoped to feeds created this run, so fetch volume stays low |
