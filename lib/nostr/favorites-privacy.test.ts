@@ -830,6 +830,22 @@ test('a private track is held back under whichever feed its row has here', () =>
   assert.equal(same.inBothHalves, 0, 'two tracks, not one in both halves');
 });
 
+test('an item with no feed in the public half does not license a track the private half names', () => {
+  const orphan = ['i', itemId('t1')];
+  const pair = ['i', showId(FOREIGN), itemId('t1')];
+  const local = track('t1', FOREIGN, 'music');
+  const plan = publishPlan({
+    mode: 'public',
+    publicRead: parseSingleList([['alt', LIST_ALT], ['medium', 'music'], orphan]),
+    privateRead: parseSingleList([['medium', 'music'], pair]),
+    local: groupForSingleList([local]),
+    baseline: EMPTY_BASELINE,
+  });
+  const items = plan.tags.filter((t) => t[0] === 'i');
+  assert.deepEqual(items, [orphan], 'the orphan is carried as it was read, and no pair joins it');
+  assert.deepEqual(plan.baseline.public.items, []);
+});
+
 test('a mode switch still moves our own items that name their feed, and then settles', () => {
   // The control: to hold back all that the other half names would pass the tests
   // above and strand the user's own list. What we claim there is not carried.

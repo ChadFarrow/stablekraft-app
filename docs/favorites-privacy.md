@@ -7,8 +7,9 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 Note: "Same exit as a silent relay" names `docs/server-relay-sockets.md`. `strandedInPublicHalf` is gone: `carriedInOtherHalf` of `publishPlan` (`lib/nostr/favorites-privacy.ts`) replaced it.
 
 - **What the carried private half names stays out of the public tags** (`withoutCarried`, through `namedFavoritesIn` in
-  `lib/nostr/favorites-privacy.ts`). It needs the decrypted half. It counts every form of an item that the parser reads: one that names its own feed,
-  one under a feed entry, and an orphan. **Two keys on purpose:** the private half holds a track back by its item guid
+  `lib/nostr/favorites-privacy.ts`). It needs the decrypted half. It counts every form of an item that the parser reads:
+  one that names its own feed, one under a feed entry, and an orphan.
+  **Two keys on purpose:** the private half holds a track back by its item guid
   alone, because the inbound reconcile (`/api/favorites/sync-shared`) matches on that and can adopt a row of another
   feed. The public half keeps a track only when it names the same feed AND item. Feed guids compare without letter case.
   A feed entry counts with or without legacy items under it (`feedEntriesIn`), although the count on screen leaves the
