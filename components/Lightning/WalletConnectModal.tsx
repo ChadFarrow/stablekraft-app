@@ -13,7 +13,8 @@ import {
   publishNwcBackup,
   getConnectedNwcUri,
   markBackupDeclined,
-  signerSupportsNip44,
+  backupAccess,
+  BACKUP_SIGN_IN_AGAIN,
 } from '@/lib/nostr/nwc-backup';
 
 /**
@@ -62,7 +63,8 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   // Nostr-backup state
   const { user, isAuthenticated } = useNostr();
   const pubkey = user?.nostrPubkey || null;
-  const [canBackup, setCanBackup] = useState(false);
+  const [backupUse, setBackupUse] = useState<'ok' | 'unsupported' | 'sign-in-again'>('unsupported');
+  const canBackup = backupUse === 'ok';
   // 'checking' until the relay query answers. The restore row is shown for all
   // of these — see the row itself for why it isn't gated on 'saved'.
   const [backupState, setBackupState] = useState<'checking' | 'saved' | 'none' | 'unknown'>('checking');
@@ -91,13 +93,13 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   // rather than assuming, and hide the feature when the answer is no.
   useEffect(() => {
     if (!isOpen || !isAuthenticated || !pubkey) {
-      setCanBackup(false);
+      setBackupUse('unsupported');
       return;
     }
     let cancelled = false;
     (async () => {
-      const supported = await signerSupportsNip44();
-      if (!cancelled) setCanBackup(supported);
+      const access = await backupAccess(pubkey);
+      if (!cancelled) setBackupUse(access);
     })();
     return () => { cancelled = true; };
   }, [isOpen, isAuthenticated, pubkey]);
@@ -390,6 +392,9 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
                 unreachable, so a user with a perfectly good backup saw no way to
                 get it. Tapping re-checks and only decrypts if something is
                 there, so a wasted tap costs a relay query, not a signer prompt. */}
+            {backupUse === 'sign-in-again' && (
+              <p className="p-3 rounded-lg bg-white/5 text-sm text-gray-300">{BACKUP_SIGN_IN_AGAIN}</p>
+            )}
             {canBackup && (
               <button
                 onClick={handleRestoreBackup}

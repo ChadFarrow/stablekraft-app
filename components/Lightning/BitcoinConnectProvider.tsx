@@ -629,7 +629,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
           hasDeclinedBackup,
           checkBackupExists,
           fetchNwcBackup,
-          signerSupportsNip44,
+          backupAccess,
         } = await import('@/lib/nostr/nwc-backup');
 
         // Wait for the signer to actually be there before asking what it can do.
@@ -661,9 +661,10 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
           return;
         }
 
-        if (!(await signerSupportsNip44())) {
-          // Permanent for this signer (NIP-55, read-only nip05, an extension
-          // with no nip44) — consume the flag, there is nothing to retry.
+        if ((await backupAccess(pubkey)) !== 'ok') {
+          // Permanent for this sign-in (NIP-55, read-only nip05, an extension with no
+          // nip44, a pairing that was never proved) — consume the flag, there is nothing
+          // to retry, and the next sign-in sets it again.
           localStorage.removeItem(PENDING_NWC_BACKUP_OFFER_KEY);
           return;
         }

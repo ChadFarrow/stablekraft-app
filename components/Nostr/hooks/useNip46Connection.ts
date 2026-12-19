@@ -15,6 +15,8 @@ export interface Nip46ConnectionState {
   amberConnectionInitialized: boolean;
   amberConnectionError: string | null;
   isInitializingAmber: boolean;
+  /** A signer answered the link without its secret. The link is still open. */
+  unprovenAnswer: boolean;
 
   // Paste URI state
   pastedConnectionUri: string;
@@ -59,6 +61,8 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
   const [amberConnectionInitialized, setAmberConnectionInitialized] = useState(false);
   const [amberConnectionError, setAmberConnectionError] = useState<string | null>(null);
   const [isInitializingAmber, setIsInitializingAmber] = useState(false);
+  const [unprovenAnswer, setUnprovenAnswer] = useState(false);
+  const closedRef = useRef(false); // The dialog is gone; a pairing that is still starting must not outlive it
 
   // Paste URI state
   const [pastedConnectionUri, setPastedConnectionUri] = useState<string>('');
@@ -130,14 +134,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
         // connection object directly, which left the client with no relay
         // link — signing requests would silently fail.
         const client = new NIP46Client();
-        await client.connect(
-          storedConnection.signerUrl,
-          storedConnection.token,
-          false,
-          storedConnection.pubkey,
-          storedConnection.signerAppPubkey, // Restore signer's actual pubkey for sign_event targeting
-          storedConnection.relays
-        );
+        await client.restore(storedConnection, currentUserPubkey);
         await client.authenticate();
 
         setNip46Client(client);
@@ -205,6 +202,8 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     sessionStorage.setItem('nip46_pending_connection', JSON.stringify(connectionInfo));
 
     // Initialize NIP-46 client
+    if (closedRef.current) return;
+    setUnprovenAnswer(false);
     const client = new NIP46Client();
     nip46ClientRef.current = client;
     setNip46Client(client);
@@ -212,6 +211,13 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     // Set up connection callback
     client.setOnConnection((signerPubkey: string) => {
       console.log('✅ NIP-46: Connection established with signer:', signerPubkey);
+    });
+
+    client.setOnPairingNotice((notice) => {
+      if (notice === 'unproven') return setUnprovenAnswer(true);
+      // The link is closed: show a new one.
+      setShowNip46Connect(false);
+      setAmberConnectionInitialized(false);
     });
 
     // Start listening on relay for connection
@@ -222,6 +228,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
       console.error('❌ initializeAmberConnection: Failed to start relay connection:', errorMessage);
       throw new Error(`Failed to connect to relay: ${errorMessage}`);
     }
+    if (closedRef.current) return client.disconnect();
 
     const nostrconnectUri = nostrConnectUri({ publicKey, relays, secret: token, name: APP_NAME, url: 'https://stablekraft.app/' });
 
@@ -276,7 +283,9 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
   // that still listens could finish it later. The client that signed in belongs to the
   // unified signer by now, and stays.
   useEffect(() => {
+    closedRef.current = false;
     return () => {
+      closedRef.current = true;
       const client = nip46ClientRef.current;
       if (!client) return;
       import('@/lib/nostr/signer')
@@ -337,6 +346,7 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
     amberConnectionInitialized,
     amberConnectionError,
     isInitializingAmber,
+    unprovenAnswer,
     pastedConnectionUri,
     showPasteUri,
 

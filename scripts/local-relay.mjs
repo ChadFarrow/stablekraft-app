@@ -96,6 +96,7 @@ function store(event) {
   const held = events[existing];
   if (event.created_at < held.created_at) return { ok: false, message: 'invalid: older than stored' };
   if (event.created_at === held.created_at && event.id >= held.id) {
+    if (event.id !== held.id) console.log(`kind ${event.kind}: kept ${held.id.slice(0, 12)} over ${event.id.slice(0, 12)}, both of created_at ${event.created_at}`);
     return { ok: true, message: 'duplicate:' };
   }
   events[existing] = event;

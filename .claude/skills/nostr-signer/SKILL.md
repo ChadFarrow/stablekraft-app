@@ -13,6 +13,8 @@ Signing in with Nostr and getting events signed and published. Wallet/Lightning 
 npx tsx --test lib/nostr/nwc-backup.test.ts         # NWC backup pure helpers
 npx tsx --test lib/nostr/nip46-pacing.test.ts       # NIP-46 pacing: a request too soon waits, never throws
 E2E_ONLY=nip46 npm run e2e:signers                  # a real `nak bunker` through the login modal, public + private
+npx tsx --test lib/nostr/nip46-pairing.test.ts      # who counts as the signer
+E2E_ONLY=pairing npm run e2e:signers                # the same in a browser, one relay and two, a reload, the wallet backup
 node lib/nostr/nwc-backup.browser-probe.mjs         # wallet picker + backup flows (needs `npm run dev`)
 ```
 
@@ -26,9 +28,14 @@ Invariants (do not revert):
 - **Reconnect ordering** (`ensureSignerAvailable` in `lib/nostr/signer-reconnect.ts`): try `verifyNIP46Connection()` on the live in-memory client *before* `restoreNIP46Connection()` rebuilds from localStorage. In-memory has session state localStorage can't reproduce; Safari ITP may have cleared storage entirely. `nip46-client.ts:authenticate()` also checks `WebSocket.readyState` and force-reconnects dead sockets.
 - **Multi-relay bunker URIs**: subscribe *and* publish across all listed `relay=` params, not just the first — survives one-relay blocks (e.g. Firefox blocks `relay.primal.net`). Secretless bunker URIs (Aegis) have 25s fail-fast timeout.
 - **Pre-sign ping is boost-scoped** (`BoostButton.tsx` → `pingSigner`, 5s timeout): relay socket alive ≠ signer subscription alive. Do **not** move the ping inside `signEvent` — scoping it to boost keeps the extra round-trip off non-boost callers. Ping failure fails boost fast with a `Reconnect` toast → `reconnectSignerManually()`.
-- **`saveNIP46Connection` three-way pubkey fallback** (`signerAppPubkey || signerPubkey || actualSignerAppPubkey`): `LoginModal` invokes save twice during login; without the fallback the second save wipes the value and post-reload `sign_event` gets encrypted with the wrong pubkey → 120s hang on every Primal boost/favorite.
+- **The signer's key has one name, `signerAppPubkey`**, in the live connection and in the saved one. It comes from
+  the answer that returned the secret of the pairing link, or from the `bunker://` link; requests are sealed for it
+  and only its answers count. `proven` beside it says that this happened, and the wallet backup needs it. Read
+  `docs/remote-signer.md`, *Who the signer is*, before you change any of this.
 - **`NostrProvider` has its own `visibilitychange` handler** (`contexts/NostrContext.tsx`), in addition to `useNip46Connection`'s modal-scoped one. The provider-scoped handler keeps boost/favorite working on `/favorites`, NowPlaying, etc. while the modal is unmounted. Do **not** delete as "redundant".
-- **NIP-44 works over NIP-46 and needs no router changes** (added 2026-07-26 for the NWC backup). `NIP46Client.nip44Encrypt/nip44Decrypt` → `sendRequest('nip44_encrypt'|'nip44_decrypt')`, surfaced as `UnifiedSigner.supportsNip44()`/`nip44Encrypt`/`nip44Decrypt` and confirmed against real Amber. Replies resolve on the **id path** (`pendingRequests.get(content.id)`); the shape-based fallbacks further down only fire when the id does *not* match and are each gated on the pending request's method being `get_public_key` or `sign_event`, so a base64 NIP-44 result can neither be stolen by them nor satisfied by a stray hex reply. A signer that mangles ids fails by timing out, which is correct. **Do not widen those hex heuristics** to "handle" nip44 — add an explicit pending-op type if it ever proves necessary.
+- **NIP-44 works over NIP-46 and needs no router changes** (added 2026-07-26 for the NWC backup). `NIP46Client.nip44Encrypt/nip44Decrypt` → `sendRequest('nip44_encrypt'|'nip44_decrypt')`, surfaced as `UnifiedSigner.supportsNip44()`/`nip44Encrypt`/`nip44Decrypt` and confirmed against real Amber. Replies resolve by request id
+  only (`settleRequest`): a signer that mangles ids fails by timing out, which is correct. **Do not match an answer by
+  the shape of its result.**
 - **`supportsNip44()` is capability, not connectivity — but for NIP-46 it's answered by `isAvailable()`**, i.e. "is the client connected". So it reads `false` for seconds after a post-login reload while the client rebuilds. Callers must go through `ensureSignerAvailable()` and retry before concluding a signer can't encrypt (see the NWC Backup section).
 - **Pacing WAITS, it never throws** (`lib/nostr/nip46-pacing.ts`, 2026-11-17). Requests of one method go at
   least one adaptive window apart (500–2000ms, from the signer's measured response time) so a burst does not

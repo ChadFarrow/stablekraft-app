@@ -29,10 +29,31 @@
 import { getDefaultRelays } from './relay';
 import { getUserWriteRelays } from './nip65';
 import { NIP44_TIMEOUT_MS, nip44Decrypt, nip44Encrypt, signerSupportsNip44 } from './nip44';
+import { mayHoldWalletBackup } from './nip46-pairing';
 
-// Re-exported: three components import it from here, and the encryption itself
-// moved to ./nip44 so the favorites private half shares one implementation.
-export { signerSupportsNip44 };
+export const BACKUP_SIGN_IN_AGAIN = 'To use the wallet backup, sign out and sign in again with your signer app.';
+
+/**
+ * May this session use the backup? `unsupported` is final for the signer (NIP-55, read-only
+ * nip05, an extension with no nip44). `sign-in-again` is a remote signer whose pairing was
+ * never proved (`proven` in nip46-storage.ts), or that holds another account, which a new sign-in settles.
+ */
+export async function backupAccess(pubkey: string): Promise<'ok' | 'unsupported' | 'sign-in-again'> {
+  if (!(await signerSupportsNip44())) return 'unsupported';
+  const { getUnifiedSigner } = await import('./signer');
+  const signer = getUnifiedSigner();
+  // The stored login type too: the account came in that way, whichever signer is active now.
+  const types = [signer.getSignerType(), localStorage.getItem('nostr_login_type')];
+  const connection = signer.getNIP46Client()?.getConnection() ?? null;
+  return types.every((type) => mayHoldWalletBackup(type, connection, pubkey)) ? 'ok' : 'sign-in-again';
+}
+
+/** Every read and write of the backup goes through this, whatever the screen showed. */
+async function requireBackupAccess(pubkey: string): Promise<void> {
+  const access = await backupAccess(pubkey);
+  if (access === 'sign-in-again') throw new Error(BACKUP_SIGN_IN_AGAIN);
+  if (access === 'unsupported') throw new Error('Your signer does not support encryption (NIP-44)');
+}
 
 export const NWC_BACKUP_KIND = 30078;
 export const NWC_BACKUP_D_TAG = 'stablekraft:wallet:nwc';
@@ -233,6 +254,7 @@ export async function checkBackupExists(
  * call this after the user has explicitly asked to restore.
  */
 export async function fetchNwcBackup(pubkey: string): Promise<string | null> {
+  await requireBackupAccess(pubkey);
   const event = await queryBackupEvent(pubkey);
   if (event.status !== 'found') return null;
 
@@ -293,6 +315,7 @@ async function signAndPublish(pubkey: string, content: string): Promise<void> {
 
 /** Encrypt-to-self and publish the backup. */
 export async function publishNwcBackup(pubkey: string, uri: string): Promise<void> {
+  await requireBackupAccess(pubkey);
   const ciphertext = await withTimeout(
     nip44Encrypt(pubkey, buildBackupPayload(uri)),
     NIP44_TIMEOUT_MS,
