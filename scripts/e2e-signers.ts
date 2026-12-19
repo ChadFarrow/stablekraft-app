@@ -516,27 +516,18 @@ function startTlsProxy(listenPort: number, upstreamPort: number): Promise<void> 
 }
 
 /** (Re)start both relays. They keep nothing, so a restart is also an empty relay. */
-let relayProcs: ChildProcess[] = [];
 function startRelays(env: Record<string, string> = {}) {
   const script = path.join(ROOT, 'scripts', 'local-relay.mjs');
-  relayProcs = [
-    start('local relay', 'node', [script], {
-      env: { PORT: String(RELAY_PORT), MAX_EVENT_BYTES: String(STRFRY_MAX_EVENT), ...env },
-      log: path.join(RUN, 'relay.log'),
-    }),
-    start('local relay without a limit', 'node', [script], { env: { PORT: String(BIG_PORT), ...env }, log: path.join(RUN, 'relay-big.log') }),
-  ];
+  start('local relay', 'node', [script], {
+    env: { PORT: String(RELAY_PORT), MAX_EVENT_BYTES: String(STRFRY_MAX_EVENT), ...env },
+    log: path.join(RUN, 'relay.log'),
+  });
+  start('local relay without a limit', 'node', [script], { env: { PORT: String(BIG_PORT), ...env }, log: path.join(RUN, 'relay-big.log') });
 }
 const relaysUp = () =>
   Promise.all(
     [RELAY_WS, BIG_WS].map((url) => until(() => relayRequest({ kinds: [0], limit: 1 }, url).then(() => true), 15000, `the local relay ${url}`)),
   );
-async function stopRelays() {
-  for (const proc of relayProcs) {
-    proc.kill('SIGTERM');
-    if (!(await exited(proc, 5000))) proc.kill('SIGKILL');
-  }
-}
 
 function relayRequest(filter: Record<string, unknown>, relay = RELAY_WS): Promise<Event[]> {
   return new Promise((resolve, reject) => {
@@ -1412,6 +1403,8 @@ async function largeList(album: Album) {
   };
   await openOnPhone();
   await tapAlbum(true);
+  const saved = await p.evaluate<string[]>(`JSON.parse(localStorage.getItem('nostr_nip46_connection')).relays ?? []`);
+  check(saved.join() === [RELAY_WSS, BIG_WSS].join(), `after the sign-in and two page loads the saved pairing still names both relays (${saved.length})`);
   const published = await listWith(feedTag(album.guid), 45000);
   check(!!published, 'a heart tap reaches the shared list');
   check(keepsTheirs(published ?? (await newestList(pk))), `all ${theirs.length} entries of the other app are still on the list`);

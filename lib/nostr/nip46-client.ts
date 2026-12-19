@@ -3135,41 +3135,11 @@ export class NIP46Client {
             throw new Error(`Invalid primaryRelay URL: ${primaryRelay}. Expected wss:// or ws:// URL.`);
           }
           
-          // For 'connect' requests, only use primary relay (Amber is listening here)
-          // Publishing to multiple relays causes rate limits and doesn't help
-          // For other requests, we can use backup relays for redundancy
-          // wss://relay.nsec.app dropped 2026-07-26 — returning 502; see the
-          // note in lib/nostr/relay.ts getDefaultRelays().
-          const backupRelays = [
-            'wss://nos.lol',              // Popular and stable
-            'wss://relay.snort.social',   // Snort's relay
-            'wss://nostr.oxtr.dev',       // Alternative relay
-            'wss://relay.primal.net',     // Primal relay
-            'wss://theforest.nostr1.com', // Forest relay
-            'wss://relay.damus.io',       // Damus relay (moved to end due to frequent rate limiting)
-          ].filter(r => r !== primaryRelay); // Remove primary if it's in the backup list
-          
-          // Check if this is a bunker:// connection (has signerPubkey)
-          const isBunkerConnection = !!(this.connection as any).signerPubkey;
-          // The signer listens on these relays and on no others
-          const signerRelays: string[] = this.connection.relays || [];
+          // The signer listens on these relays and on no others, so a relay outside them
+          // that takes the request proves nothing: do not add public backups here.
+          const signerRelays = this.signerRelays?.urls ?? [primaryRelay];
+          let publishRelays = signerRelays;
 
-          let publishRelays: string[];
-          if (signerRelays.length > 0) {
-            // Publish to ALL of them for redundancy
-            // If the first relay is blocked (e.g. Firefox blocks relay.primal.net),
-            // the signer will still get the request via another relay.
-            publishRelays = signerRelays;
-            this.debugLog('📤 NIP-46: Publishing to ALL relays of the signer:', signerRelays);
-          } else if (method === 'connect' || isBunkerConnection) {
-            // Connect requests or bunker fallback: primary relay only
-            publishRelays = [primaryRelay];
-            this.debugLog('📤 NIP-46: Publishing to primary relay only:', primaryRelay);
-          } else {
-            // Other requests (nostrconnect://): primary + backups for redundancy
-            publishRelays = [primaryRelay, ...backupRelays];
-          }
-          
           // Remove duplicates
           publishRelays = Array.from(new Set(publishRelays));
           
@@ -3220,15 +3190,7 @@ export class NIP46Client {
           if (publishRelays.length === 0) {
             // All relays are rate-limited, use them anyway but log a warning
             console.warn('⚠️ NIP-46: All relays are rate-limited, attempting anyway...');
-            // For connect requests, only use primary relay even if rate-limited
-            // For other requests, use primary + backups
-            if (signerRelays.length > 0) {
-              publishRelays = signerRelays;
-            } else if (method === 'connect') {
-              publishRelays = [primaryRelay];
-            } else {
-              publishRelays = [primaryRelay, ...backupRelays];
-            }
+            publishRelays = signerRelays;
           }
           
           // CRITICAL SAFETY CHECK: Ensure all relay URLs are valid wss:// URLs, not bunker:// URIs
@@ -3263,12 +3225,9 @@ export class NIP46Client {
             primaryRelay: primaryRelay,
             totalRelays: publishRelays.length,
             relays: publishRelays,
-            note: `Primary relay (${primaryRelay}) is the one in the QR code - Amber will listen here. Backup relays are for redundancy.`,
+            note: `Primary relay (${primaryRelay}) is the one in the QR code - Amber will listen here.`,
           });
           
-          // The relays of the signer are up by now (`listen` above); only the backups are not.
-          const others = publishRelays.filter((relay) => !this.signerRelays?.urls.includes(relay));
-          if (others.length > 0) await this.relayClient!.connectToRelays(others);
           const results = await this.relayClient!.publishTo(requestEvent, publishRelays);
           
           // Log which relays successfully received the event
@@ -3414,8 +3373,7 @@ export class NIP46Client {
             clearTimeout(timeout);
             clearInterval(statusInterval);
             this.pendingRequests.delete(id);
-            const bySignerRelays = failedRelays.filter(({ relay }) => this.signerRelays?.urls.includes(relay));
-            reject(refusedRequestError(bySignerRelays.map(({ error }) => error), this.signerRelays?.urls.length ?? 1));
+            reject(refusedRequestError(failedRelays.map(({ error }) => error), signerRelays.length));
             return;
           }
         } catch (err) {
