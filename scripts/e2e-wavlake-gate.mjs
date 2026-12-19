@@ -126,6 +126,8 @@ async function main() {
   cleanups.push(['stop other server', () => other.close()]);
 
   // --- app ----------------------------------------------------------------------
+  // Another dev server on this port would get the test's writes, and it can use the production database.
+  if (await fetch(APP).then(() => true, () => false)) throw new Error(`${APP} is in use: stop that server first`);
   const log = fs.openSync(path.join(SCRATCH, 'next.log'), 'w');
   const next = spawn(path.join(ROOT, 'node_modules/.bin/next'), ['dev', '-p', '3002', '-H', '127.0.0.1'], {
     cwd: ROOT,
@@ -136,6 +138,8 @@ async function main() {
       DATABASE_URL: DB_URL,
       ADMIN_SECRET: ADMIN,
       NEXT_PUBLIC_NOSTR_RELAYS: 'ws://127.0.0.1:7777',
+      // No socket beyond this machine but wavlake.com, for the one real read.
+      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-or-wavlake.cjs')}`,
       FEED_FETCH_ALLOW_LOOPBACK: '1',
       WAVLAKE_GATE_TEST_HOST: STUB_HOST,
     },
@@ -145,6 +149,8 @@ async function main() {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
     await sleep(1000);
   }
+  if (!fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
+  ok('the server runs with the network guard');
   const api = async (method, p, body, admin = false) => {
     const r = await fetch(`${APP}${p}`, {
       method,
