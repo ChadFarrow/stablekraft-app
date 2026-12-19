@@ -42,15 +42,21 @@ async function callStep4(rows: Row[], readMs = 0) {
     return rows.filter((r) => r.status === where.status && (!where.type || r.type !== where.type.not)).slice(0, take);
   };
   const read: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    read.push(new URL(String(input instanceof Request ? input.url : input)).pathname);
+  const noTimeout: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    if (!init?.signal) noTimeout.push(url.pathname);
+    read.push(url.pathname);
     now += readMs;
+    if (url.pathname.endsWith('/podcasts/byguid')) {
+      return Response.json({ status: 'true', feed: { id: 7, url: 'https://feeds.example-label.com/pi.xml' } });
+    }
     return new Response('', { status: 404 });
   }) as typeof fetch;
   try {
     const res = await POST(new Request('http://127.0.0.1/api/playlist/parse-feeds', { method: 'POST' }));
     assert.equal(res.status, 200);
-    return { read, body: await res.json() };
+    return { read, noTimeout, body: await res.json() };
   } finally {
     (prisma.feed as any).findMany = realFindMany;
   }
@@ -68,6 +74,13 @@ test('Step 4 starts no feed after its budget, and says how many are left', async
   const { read, body } = await callStep4(['a1', 'a2', 'a3', 'a4', 'a5'].map((id) => row(id)), readMs);
   assert.deepEqual([...new Set(read)], ['/a1.xml', '/a2.xml']);
   assert.equal(body.remaining, 3);
+});
+
+test('each read of a pass has a timeout, or one silent host holds the pass past its budget', async () => {
+  // An id longer than 10 characters is looked up in Podcast Index first.
+  const { read, noTimeout } = await callStep4([row('a-long-feed-guid')]);
+  assert.deepEqual(read.map((p) => p.split('/').pop()), ['byguid', 'byfeedid', 'pi.xml']);
+  assert.deepEqual(noTimeout, []);
 });
 
 test('the admin "Parse Missing Tracks" uses the same query', () => {

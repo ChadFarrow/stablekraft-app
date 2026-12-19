@@ -90,7 +90,8 @@ export async function parseFeedXML(feedUrl: string): Promise<ParseFeedResult | n
     const response = await fetch(feedUrl, {
       headers: {
         'User-Agent': USER_AGENT
-      }
+      },
+      signal: AbortSignal.timeout(20000)
     });
 
     if (!response.ok) {
