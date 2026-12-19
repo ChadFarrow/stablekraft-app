@@ -516,13 +516,22 @@ function startTlsProxy(listenPort: number, upstreamPort: number): Promise<void> 
 }
 
 /** (Re)start both relays. They keep nothing, so a restart is also an empty relay. */
+let relayProcs: ChildProcess[] = [];
 function startRelays(env: Record<string, string> = {}) {
   const script = path.join(ROOT, 'scripts', 'local-relay.mjs');
-  start('local relay', 'node', [script], {
-    env: { PORT: String(RELAY_PORT), MAX_EVENT_BYTES: String(STRFRY_MAX_EVENT), ...env },
-    log: path.join(RUN, 'relay.log'),
-  });
-  start('local relay without a limit', 'node', [script], { env: { PORT: String(BIG_PORT), ...env }, log: path.join(RUN, 'relay-big.log') });
+  relayProcs = [
+    start('local relay', 'node', [script], {
+      env: { PORT: String(RELAY_PORT), MAX_EVENT_BYTES: String(STRFRY_MAX_EVENT), ...env },
+      log: path.join(RUN, 'relay.log'),
+    }),
+    start('local relay without a limit', 'node', [script], { env: { PORT: String(BIG_PORT), ...env }, log: path.join(RUN, 'relay-big.log') }),
+  ];
+}
+async function stopRelays() {
+  for (const proc of relayProcs) {
+    proc.kill('SIGTERM');
+    if (!(await exited(proc, 5000))) proc.kill('SIGKILL');
+  }
 }
 const relaysUp = () =>
   Promise.all(
@@ -1443,21 +1452,94 @@ async function largeList(album: Album) {
   check((await newestList(pk))?.id === before?.id, 'and the list on the relays is untouched');
   if (!named) diag();
 
+  // /favorites names the reason, and its button must be able to fix it.
+  const noticeText = `(document.querySelector('[role="status"].text-yellow-200')?.innerText ?? '')`;
+  const openFavorites = async () => {
+    await p.goto(`${APP}/favorites`);
+    await p.waitFor(`!!__sk.find('^User Menu$')`, 60000, 'the User Menu');
+  };
+  const noticeSays = async (text: string, name: string) => {
+    const shown = await p.waitFor(`${noticeText}.includes(${JSON.stringify(text)})`, 60000, name).then(() => true).catch(() => false);
+    const seen = await p.evaluate<string>(noticeText);
+    check(shown, `${name}: "${seen.replace(/\s+/g, ' ')}"`);
+    const box = await p.evaluate<{ over: number; h: number; w: number }>(`(() => {
+      const b = document.querySelector('[role="status"].text-yellow-200 button')?.getBoundingClientRect();
+      const d = document.documentElement;
+      return { over: d.scrollWidth - d.clientWidth, h: b?.height ?? 0, w: b?.width ?? 0 };
+    })()`);
+    check(box.over <= 0 && box.h >= 24 && box.w >= 24, `${name}: no overflow at phone width, the button is ${Math.round(box.w)} by ${Math.round(box.h)} px`);
+    if (!shown) diag();
+  };
+  const pressNotice = () => p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
+  const noticeGone = (name: string) =>
+    p.waitFor(`${noticeText} === ''`, 60000, name).then(() => true).catch(() => false).then((gone) => check(gone, name));
+  const shot = async (name: string) => {
+    const dir = process.env.E2E_SCREENS;
+    if (!dir) return;
+    for (const [kind, width, height, mobile] of [['desktop', 1280, 800, false], ['phone', 390, 844, true]] as const) {
+      await p.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+      await sleep(400);
+      const { data } = await p.s('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(dir, `${name}-${kind}.png`), Buffer.from(data, 'base64'));
+    }
+  };
+
+  await openFavorites();
+  await noticeSays('too large for the connection to your signer', 'the notice for a small relay');
+  await shot('favorites-too-large');
+  await pressNotice();
+  await amberSignIn(p, signer, pk);
+  const repaired = await listWith(feedTag(album.guid), 60000);
+  check(!!repaired && keepsTheirs(repaired), '"Sign in again" pairs over both relays, and the favorite that waited is published with every other entry');
+  if (!repaired) diag();
+  await openFavorites();
+  await sleep(4000);
+  await noticeGone('the notice is gone after the new pairing');
+
   // A publish replaces the list, so an answer that is not the list that was asked for must go nowhere.
+  const whole = await newestList(pk);
   signer.mood = 'half-the-list';
-  await setRelays([RELAY_WSS, BIG_WSS]);
-  await signer.listenOn([RELAY_WSS, BIG_WSS]);
   await openOnPhone();
+  await tapAlbum(false);
   const stopped = await said('The signer answered with a different event', 60000);
   check(stopped, 'a signer that answers with half of the list is not believed');
-  check((await newestList(pk))?.id === before?.id, 'and the list on the relays is untouched');
+  check((await newestList(pk))?.id === whole?.id, 'and the list on the relays is untouched');
   if (!stopped) diag();
-
+  signer.mood = 'reject';
+  await openFavorites();
+  await noticeSays("Your signer didn't sign the favorites list", 'the notice for a signer that says no');
+  await shot('favorites-signer');
   signer.mood = 'answer';
+  await pressNotice();
+  const removed = await until(async () => { const e = await newestList(pk); return has(entriesOf(e), feedTag(album.guid)) ? null : e; }, 45000, 'the removal').catch(() => null);
+  check(!!removed && keepsTheirs(removed), 'Retry publishes the change that waited, with every other entry');
+  await noticeGone('and the notice is gone');
+
+  // Relays that answer and take everything but the list. A restart also empties them.
+  const restart = async (env: Record<string, string>) => {
+    await stopRelays();
+    startRelays(env);
+    await relaysUp();
+    await signer.listenOn([RELAY_WSS, BIG_WSS]);
+  };
+  await restart({ REFUSE_KINDS: String(SINGLE_LIST_KIND) });
   await openOnPhone();
-  const caughtUp = await listWith(feedTag(album.guid), 45000);
-  check(!!caughtUp && keepsTheirs(caughtUp), 'the next page load publishes the favorite that waited, with every other entry');
-  if (!caughtUp) diag();
+  await tapAlbum(true);
+  await said('every relay refused the event', 45000);
+  await openFavorites();
+  await noticeSays('none of them accepted your favorites list', 'the notice for relays that refuse the list');
+  await shot('favorites-refused');
+  await stopRelays();
+  await pressNotice();
+  await noticeSays("Couldn't reach the relays", 'the notice for relays that are away');
+  await shot('favorites-relays');
+  await restart({});
+  await Promise.all([relayPublish(removed ?? seed, RELAY_WS), relayPublish(removed ?? seed, BIG_WS)]);
+  await pressNotice();
+  const back = await listWith(feedTag(album.guid), 60000);
+  check(!!back && keepsTheirs(back), 'Retry after the relays are back publishes the favorite, with every other entry');
+  await noticeGone('and the notice is gone again');
+  if (!back) diag();
   await browser.close();
 }
 
@@ -1521,9 +1603,6 @@ async function main() {
       ['i', `podcast:publisher:guid:${crypto.randomUUID()}`],
     ],
   };
-  await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
-  ok("another app's list seeded under the throwaway key");
-
   const appLog = path.join(RUN, 'app.log');
   start('next dev', path.join(ROOT, 'node_modules', '.bin', 'next'), ['dev', '-p', String(APP_PORT)], {
     env: {
@@ -1547,9 +1626,12 @@ async function main() {
   await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
   ok(`app on ${APP} (next dev, DATABASE_URL on loopback, only the two local relays)`);
 
-  // The large list first, in a Chrome that can reach loopback and nothing else.
+  // The large list first, in a Chrome that can reach loopback and nothing else. It restarts
+  // the relays, which empties them, so the list of the other parts is seeded after it.
   if (runs('large')) await largeList(albums[0]);
   if (ONLY === 'large') return;
+  await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
+  ok("another app's list seeded under the throwaway key");
 
   const browser = await Browser.launch();
   const { prompts } = await setUpNos2x(browser, nos2xDir, nip19.nsecEncode(sk));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { signedAsAsked, syncFailureFrom } from './favorites-sync-failure';
+import { signedAsAsked, syncFailureFrom, syncFailureNotice, type SyncFailure } from './favorites-sync-failure';
 import { SignerRequestError } from './nip46-relays';
 
 const template = { kind: 10333, created_at: 100, content: '', tags: [['alt', 'list'], ['i', 'podcast:guid:a'], ['i', 'podcast:guid:b']] };
@@ -29,4 +29,14 @@ test('what went wrong at the signer is named for what it is', () => {
   assert.equal(syncFailureFrom(new SignerRequestError('no-answer', 'm')), 'signer');
   assert.equal(syncFailureFrom(new SignerRequestError('unreachable', 'm')), 'signer');
   assert.equal(syncFailureFrom(new Error('NIP-46 error: user rejected')), 'signer');
+});
+
+test('each failure has its own words, and an action that can help', () => {
+  const all: SyncFailure[] = ['relays', 'signer', 'private-half', 'too-large-for-signer', 'too-large-to-encrypt', 'refused', 'app'];
+  assert.equal(new Set(all.map((f) => syncFailureNotice(f).text)).size, all.length);
+  // Only one of them may blame the relays for being away.
+  assert.deepEqual(all.filter((f) => /Couldn't reach the relays/.test(syncFailureNotice(f).text)), ['relays']);
+  // A retry over the same pairing is refused again for the same size.
+  assert.equal(syncFailureNotice('too-large-for-signer').action, 'sign-in');
+  assert.equal(syncFailureNotice('signer').action, 'reconnect');
 });

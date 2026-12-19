@@ -45,3 +45,31 @@ export function signedAsAsked(signed: Event | null | undefined, asked: EventTemp
   }
   return next === asked.tags.length;
 }
+
+export type SyncFailureNotice = {
+  text: string;
+  /** `retry` runs the sync again, `reconnect` reaches for the signer first, `sign-in` makes a new pairing. */
+  action: 'retry' | 'reconnect' | 'sign-in';
+  label: string;
+};
+
+/** What /favorites says about a stopped sync, and the one action that can help. */
+export function syncFailureNotice(failure: SyncFailure | null): SyncFailureNotice {
+  const safe = 'Your favorites are safe on this device, but sync with your other apps is paused.';
+  switch (failure) {
+    case 'signer':
+      return { text: `Your signer didn't sign the favorites list. Open your signer app, then retry. ${safe}`, action: 'reconnect', label: 'Retry' };
+    case 'private-half':
+      return { text: `This sign-in can't open the private part of your favorites list. Sign in with a signer that can decrypt it. ${safe}`, action: 'sign-in', label: 'Sign in again' };
+    case 'too-large-for-signer':
+      return { text: `Your favorites list is now too large for the connection to your signer. Sign in again to set up one that can carry it. ${safe}`, action: 'sign-in', label: 'Sign in again' };
+    case 'too-large-to-encrypt':
+      return { text: `Your private favorites list is too large to encrypt. Remove some favorites, then retry. ${safe}`, action: 'retry', label: 'Retry' };
+    case 'refused':
+      return { text: `The relays answered, but none of them accepted your favorites list. ${safe}`, action: 'retry', label: 'Retry' };
+    case 'app':
+      return { text: `StableKraft couldn't load or save your favorites for the sync. Sync with your other apps is paused.`, action: 'retry', label: 'Retry' };
+    default:
+      return { text: `Couldn't reach the relays. ${safe}`, action: 'retry', label: 'Retry' };
+  }
+}

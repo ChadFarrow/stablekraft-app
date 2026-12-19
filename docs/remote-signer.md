@@ -1,6 +1,6 @@
 # The remote signer (NIP-46): its relays, and what a relay refuses
 
-Read before you edit `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), the relay part of `lib/nostr/nip46-client.ts` (`startRelayConnection`, `sendRelayRequest`), `components/Nostr/hooks/useNip46Connection.ts`, the `relays` of a stored connection in `lib/nostr/nip46-storage.ts`, or `lib/nostr/favorites-sync-failure.ts`. The rest of the signer is in the skill `nostr-signer`.
+Read before you edit `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), the relay part of `lib/nostr/nip46-client.ts` (`startRelayConnection`, `sendRelayRequest`), `components/Nostr/hooks/useNip46Connection.ts`, the `relays` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
 
 - **A request to sign a list is larger than the list, and the relay measures the request.** NIP-46 puts the event to
   be signed in another event. NIP-44 pads a plaintext above 40,960 bytes to 49,152 and base64 adds a third, so from
@@ -27,11 +27,13 @@ Read before you edit `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays
 - **A failure keeps its reason** (`SignerRequestError.failure`, then `SyncFailure`). Until 2026-12-19 all of them
   became one flag and the page said "Couldn't reach the relays", while the relays answered the read in 7 ms. "Too
   large" is said only when EVERY relay of the signer refused for size: then a retry cannot help and a new pairing
-  can.
+  can. `syncFailureNotice` gives each reason its own words and one action: run the sync again, reach for the signer
+  first, or open the sign-in (`components/favorites/SharedFavoritesNotice.tsx`). A new reason needs both.
 - **The next limit is near 700 entries.** NIP-44 v2 as first published, and nostr-tools before 2.20, refuse a
   plaintext above 65,535 bytes. No relay choice helps there; a smaller or split list is a change of the shared
   format, so it starts in PC20-Nostr.
 
 Tests: `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
 `E2E_ONLY=large npm run e2e:signers` — a stand-in for Amber that pairs from the link, two local relays, one with
-strfry's limit, and a list of 464 entries.
+strfry's limit, and a list of 464 entries. It also drives each notice on /favorites and its button
+(`E2E_SCREENS=<folder>` saves screenshots).
