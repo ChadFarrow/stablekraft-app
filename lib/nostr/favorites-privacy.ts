@@ -61,6 +61,7 @@ import {
   tagsFromNodes,
   withVisibility,
 } from './favorites-single-list';
+import { parseItemGuid } from './pc20-identifiers';
 
 /**
  * Where this device puts new favorites.
@@ -410,6 +411,17 @@ function mergeMovedNodes(here: ListNode[], moving: ListNode[]): ListNode[] {
   return out;
 }
 
+interface NamedFavorites {
+  /** Feed guids in lower case. */
+  feeds: Set<string>;
+  /** `itemKey` per item: its feed and its own guid, or no feed for an orphan. */
+  items: Set<string>;
+}
+
+/** An item guid is unique only inside its feed, so the key is both. A feed guid
+ *  is a UUID and compares without letter case; an item guid compares exactly. */
+const itemKey = (itemGuid: string, feedGuid = ''): string => `${feedGuid.toLowerCase()}|${itemGuid}`;
+
 /**
  * The favorites a half actually names, as opposed to the identifiers in it.
  *
@@ -422,23 +434,44 @@ function mergeMovedNodes(here: ListNode[], moving: ListNode[]): ListNode[] {
  * can legitimately be a placement group in one half and a favorite in the
  * other, and counting that as "in both halves" would report a defect that is
  * not there.
+ *
+ * EVERY FORM OF AN ITEM COUNTS, because `withoutCarried` decides from this what
+ * stays out of the public tags: an item that names its own feed (an `item`
+ * node), an item under a group, and an orphan. A new form the parser learns has
+ * to be counted here too.
  */
-function namedFavoritesIn(nodes: ListNode[]): { feeds: Set<string>; items: Set<string> } {
+function namedFavoritesIn(nodes: ListNode[]): NamedFavorites {
   const feeds = new Set<string>();
   const items = new Set<string>();
   for (const node of nodes) {
-    if (node.t !== 'group') continue;
-    if (node.group.itemGuids.length === 0) feeds.add(node.group.feedGuid);
-    for (const guid of node.group.itemGuids) items.add(guid);
+    if (node.t === 'item') {
+      items.add(itemKey(node.item.itemGuid, node.item.feedGuid));
+    } else if (node.t === 'group') {
+      const { feedGuid, itemGuids } = node.group;
+      if (itemGuids.length === 0) feeds.add(feedGuid.toLowerCase());
+      for (const guid of itemGuids) items.add(itemKey(guid, feedGuid));
+    } else {
+      // An item with no feed: a legacy orphan, whatever follows its guid.
+      const guid = node.loose.tag[0] === 'i' ? parseItemGuid(node.loose.tag[1] ?? '') : null;
+      if (guid) items.add(itemKey(guid));
+    }
   }
   return { feeds, items };
 }
 
-/** The same, for a parse — which also knows about items above the first group. */
-function namedFavorites(list: ParsedSingleList): { feeds: Set<string>; items: Set<string> } {
-  const named = namedFavoritesIn(list.nodes);
-  for (const guid of list.orphanItemGuids) named.items.add(guid);
-  return named;
+/**
+ * Every feed entry on a half, also one with legacy items under it.
+ *
+ * The count above leaves that one out, because it can be only a placement. The
+ * guard may not: the entry goes back out as a feed entry either way, and an
+ * album withheld for nothing can be published later, while a disclosure stays.
+ */
+function feedEntriesIn(nodes: ListNode[]): Set<string> {
+  const feeds = new Set<string>();
+  for (const node of nodes) {
+    if (node.t === 'group' && node.group.favorited) feeds.add(node.group.feedGuid.toLowerCase());
+  }
+  return feeds;
 }
 
 /**
@@ -447,7 +480,7 @@ function namedFavorites(list: ParsedSingleList): { feeds: Set<string>; items: Se
  * are comparable: itemless groups plus items, placements excluded.
  */
 export function countNamedFavorites(list: ParsedSingleList): number {
-  const named = namedFavorites(list);
+  const named = namedFavoritesIn(list.nodes);
   return named.feeds.size + named.items.size;
 }
 
@@ -491,17 +524,24 @@ function withoutCarried(
   carried: ParsedSingleList,
   activeRead: ParsedSingleList
 ): SingleListGroup[] {
-  const theirs = namedFavorites(carried);
-  if (theirs.feeds.size === 0 && theirs.items.size === 0) return local;
-  const ours = namedFavorites(activeRead);
+  if (carried.nodes.length === 0) return local;
+  const theirs = namedFavoritesIn(carried.nodes);
+  const ours = namedFavoritesIn(activeRead.nodes);
+  const theirFeeds = feedEntriesIn(carried.nodes);
+  const ourFeeds = feedEntriesIn(activeRead.nodes);
 
   const out: SingleListGroup[] = [];
   for (const group of local) {
-    const dropFeed =
-      group.favorited && theirs.feeds.has(group.feedGuid) && !ours.feeds.has(group.feedGuid);
-    const itemGuids = group.itemGuids.filter(
-      (guid) => !theirs.items.has(guid) || ours.items.has(guid)
-    );
+    const feed = group.feedGuid.toLowerCase();
+    const dropFeed = group.favorited && theirFeeds.has(feed) && !ourFeeds.has(feed);
+    const itemGuids = group.itemGuids.filter((guid) => {
+      const pair = itemKey(guid, group.feedGuid);
+      if (ours.items.has(pair)) return true;
+      // An orphan names no feed, so it may be this track. In the carried half
+      // that withholds it; in the active half it answers only for an orphan.
+      if (theirs.items.has(pair)) return false;
+      return !theirs.items.has(itemKey(guid)) || ours.items.has(itemKey(guid));
+    });
     if (dropFeed && itemGuids.length === 0) continue;
     if (!dropFeed && itemGuids.length === group.itemGuids.length) {
       out.push(group);

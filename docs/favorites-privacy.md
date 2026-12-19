@@ -6,6 +6,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 
 Note: "Same exit as a silent relay" names `docs/server-relay-sockets.md`. `strandedInPublicHalf` is gone: `carriedInOtherHalf` of `publishPlan` (`lib/nostr/favorites-privacy.ts`) replaced it.
 
+- **What the carried private half names stays out of the public tags** (`withoutCarried`, through `namedFavoritesIn` in
+  `lib/nostr/favorites-privacy.ts`). It counts every form of an item that the parser reads: one that names its own feed,
+  one under a feed entry, and an orphan. The compare is feed AND item, with no letter case on the feed guid, because an
+  item guid is unique only in its feed; an orphan compares by its item guid alone. A feed entry counts with or without
+  legacy items under it (`feedEntriesIn`), although the count on screen leaves the second kind out. A new item form needs
+  a line there and in the test "a track the private half names stays out of the public tags". A favorite that both halves
+  already name keeps its public tag: the settings panel reports it, and a choice of Private moves the whole list.
 - **Favorites have a public/private/off choice, and the private half is a SECOND list in `content`.**
   Public entries are `i` tags; private ones are a NIP-44 encrypt-to-self of a tag array. Three rules
   only work together, and each shipped as a production bug in the sibling app: the digest compares
