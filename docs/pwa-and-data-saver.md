@@ -54,3 +54,12 @@ Note: "The N-places bug this file keeps describing" names `docs/catalog-data.md`
   before the app, so a host added to one alone is a missing cover on whichever feed uses it.
   `lib/data-saver.test.ts` compares them and fails on a seeded drift. This is the same hand-mirroring hazard as
   the three external-host lists above → `catalog-display`, `auth-and-security`.
+- **An `onError` on a next/image must keep one identity between renders, and it must remove the `srcset`.** next/image
+  puts `onError` in the dependencies of its ref callback, and that callback runs `img.src = img.src`. An inline
+  handler is new at each render, so each render sets every image again, and Safari can request it again: on 2026-12-18
+  one iPhone asked for one 1,397-byte thumbnail 752 times in 5 minutes, on an album page with a song playing. That page
+  called `useAudioTime()` and used nothing from it, so it rendered about 4 times a second (119 renders in 38 s; now 0). And
+  the handler set only `src`, which loses to the `srcset`: a track image that really failed loaded again without end.
+  The cover had a loop of its own: the placeholder's `onLoad` cleared the error flag, which put the dead cover back.
+  Use a module-level function or `useCallback`, and `showNextImage` (`lib/image-fallback.ts`). Test:
+  `lib/image-fallback.test.ts`. The player bar and Now Playing read the clock too, but with a plain `<img>`.
