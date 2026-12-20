@@ -7,7 +7,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { parsePublisherFeedFromXML, parsePodcastMediumFromXML } from '@/lib/rss-parser-db';
-import { isListMedium } from '@/lib/playlist/musicl-feed';
+import { LIST_MEDIUMS, isListMedium } from '@/lib/playlist/musicl-feed';
 import { USER_AGENT } from './user-agent';
 import { fetchFeed } from './feed-fetch';
 import { recordRefreshFailure, isWavlakeRefusalFor } from './feeds/refresh-failure';
@@ -64,6 +64,20 @@ function extractRemoteItemsFromXML(xml: string): RemoteItem[] {
   }
 
   return items;
+}
+
+/**
+ * Is this feed a publisher feed? Its own `<podcast:medium>publisher</podcast:medium>` says so. Without
+ * it, the shape must: no items and at least one album reference, the rule `POST /api/feeds` uses too.
+ * A list medium (musicL) is a playlist.
+ */
+export function isPublisherFeedXml(xml: string): boolean {
+  const medium = parsePodcastMediumFromXML(xml);
+  if (medium === 'publisher') return true;
+  // `medium` is lower case here, and `isListMedium` compares the spec's own spelling (musicL).
+  const isList = [...LIST_MEDIUMS].some((list) => list.toLowerCase() === medium);
+  if (isList || /<item[\s>]/i.test(xml)) return false;
+  return extractRemoteItemsFromXML(xml).length > 0;
 }
 
 /**
@@ -192,6 +206,15 @@ export async function discoverAndStorePublisher(publisherRef: PublisherReference
     }
 
     const xml = await response.text();
+
+    // The Podcast Index search in lib/feed-discovery.ts can answer with the artist's biggest ALBUM.
+    // Stored as a publisher, that album leaves the artist page and collects the artist's other
+    // albums as its own (five rows, February to April 2026).
+    if (!isPublisherFeedXml(xml)) {
+      console.warn(`⚠️ Not a publisher feed, so not stored as one: ${publisherRef.feedUrl}`);
+      return false;
+    }
+
     const metadata = extractPublisherMetadata(xml);
 
     if (!metadata.title) {

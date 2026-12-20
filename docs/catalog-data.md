@@ -181,3 +181,10 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   the Wavlake gate from it. Two lessons: before a job gets more rows, look for every query that selects them, and give
   a nightly call a time budget of its own, because a 502 does not stop the work. Test:
   `lib/feeds/unparsed-feeds.test.ts`, which calls the route.
+- **Only a publisher feed is stored as a publisher** (`isPublisherFeedXml` in `lib/publisher-discovery.ts`,
+  2026-12-20). For a new album that names no publisher, `lib/feed-discovery.ts` asks Podcast Index by artist name, and
+  `findPublisherFeed` keeps only music feeds with more than one episode: it answers with the artist's biggest album, not
+  a publisher. `discoverAndStorePublisher` stored that album with `type: 'publisher'`, and the artist's other albums
+  then got its id as `publisherId`. Five rows with tracks were made that way between February and April 2026 (Let Em
+  Riot's "Graffiti" is one); the check stops new ones and changes no row. To find them: `type = 'publisher'` with
+  tracks. Test: `lib/publisher-discovery.test.ts`.
