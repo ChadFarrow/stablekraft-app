@@ -197,10 +197,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   equal only without "(Single)", "EP" and punctuation needs the same number of songs and half of the song titles in
   common, because the single "X" of an album "X" is its own release. The other copy must have songs with audio, a
   value block that can be paid, and not fewer songs; otherwise the Wavlake copy stays the shown one.
+  **Only for a confirmed artist** (`SELF_HOSTED_ARTISTS` in `lib/catalog/self-hosted-artists.ts`: the artist, the place
+  of the feeds, and on a shared host such as Fountain the address with the main share). A name and a title do not prove
+  who published a feed, so a person looks at the new host and adds the artist. A pair that is not on the list hides
+  nothing, also in the grid, and the server log names it: `[superseded-copies] both copies are shown`. When an artist
+  moves to a new host, add an entry.
   **Hidden means "not in a list".** `/api/albums/[slug]`, favorites, playlists, boosts, the OPML and the admin lists do
   not ask the rule, so a link to the hidden copy opens it and a boost there pays that copy's own splits. A list drops
   the hidden copy only when the shown one is in the same list (`visibleCopies`); a search in SQL excludes by id, so
-  its pages keep their size. On 2026-12-21 it covered 63 copies of 13 artists.
+  its pages keep their size. On 2026-12-21 it covered 63 copies of 13 artists, and no pair was unconfirmed.
   It is no platform filter (`catalog-display`): an album with no second copy always stays. On the artist page the rule
   runs over the official releases and the artist matches together, because the shown copy can be in either list.
   Two lessons from the browser test. A feed that no list shows (blacklisted, a Henrik Flyman mirror) must leave BEFORE

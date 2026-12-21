@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { supersededCopies, visibleCopies, type AlbumCopy, type CopySong } from './self-hosted-first';
+import { isConfirmedCopy, SELF_HOSTED_ARTISTS } from './self-hosted-artists';
+import { isWavlakeFeedUrl } from '../feeds/reparse-plan';
 
 const WAVLAKE_BLOCK = { recipients: [{ address: 'artist@wavlake.com', type: 'lnaddress', split: 100 }] };
 const OWN_BLOCK = { recipients: [{ address: 'artist@example.com', type: 'lnaddress', split: 100 }] };
@@ -18,14 +20,16 @@ function copy(id: string, title: string, over: Partial<AlbumCopy> = {}): AlbumCo
     artist: 'Longy',
     originalUrl: `https://headstarts.uk/msp/longy/${id}.xml`,
     v4vValue: OWN_BLOCK,
+    createdAt: new Date('2026-06-01'),
     songs: songs('One', 'Two'),
     ...over,
   };
 }
 const wavlake = (id: string, title: string, over: Partial<AlbumCopy> = {}): AlbumCopy =>
-  copy(id, title, { originalUrl: `https://wavlake.com/feed/music/${id}`, v4vValue: WAVLAKE_BLOCK, ...over });
+  copy(id, title, { originalUrl: `https://wavlake.com/feed/music/${id}`, v4vValue: WAVLAKE_BLOCK, createdAt: new Date('2026-01-01'), ...over });
 
-const pairs = (rows: AlbumCopy[]) => Object.fromEntries(supersededCopies(rows));
+// Longy at headstarts.uk is on the confirmed list (./self-hosted-artists.ts), so these pairs count.
+const pairs = (rows: AlbumCopy[]) => Object.fromEntries(supersededCopies(rows).hidden);
 
 test('both copies: the copy on the other host is shown, in either order', () => {
   const w = wavlake('w', 'Tape Up');
@@ -156,7 +160,7 @@ test('two albums with one GUID in the new list stay two albums', () => {
     wavlake('w', 'Substitute'),
   ];
   assert.deepEqual(pairs(rows), { w: 'substitute' });
-  assert.deepEqual(visibleCopies(rows, supersededCopies(rows)).map((r) => r.id), ['substitute', 'if-your-love']);
+  assert.deepEqual(visibleCopies(rows, supersededCopies(rows).hidden).map((r) => r.id), ['substitute', 'if-your-love']);
 });
 
 test("Longy's real catalog of 2026-12-21: nine copies hidden, no title twice, nothing else lost", () => {
@@ -165,7 +169,8 @@ test("Longy's real catalog of 2026-12-21: nine copies hidden, no title twice, no
     JSON.parse(readFileSync(join(process.cwd(), 'scripts/fixtures/longy-catalog.json'), 'utf8'));
   const rows = fixture.map(({ id, title, artist, url, songs: titles }) =>
     copy(id, title, { artist, originalUrl: url, songs: songs(...titles) }));
-  const hidden = supersededCopies(rows);
+  const { hidden, unconfirmed } = supersededCopies(rows);
+  assert.deepEqual(unconfirmed, []);
   const url = (id: string) => new URL(fixture.find((f) => f.id === id)!.url).hostname;
   assert.equal(hidden.size, 9);
   for (const [gone, shown] of hidden) {
@@ -183,10 +188,11 @@ test("Longy's real catalog of 2026-12-21: nine copies hidden, no title twice, no
   );
 });
 
-test('more than one Wavlake copy: the longest decides for the title, and one copy is shown', () => {
+test('more than one Wavlake copy: each is compared on its own, and one copy is shown', () => {
   const w1 = wavlake('w1', 'Tape Up', { songs: songs('One') });
   const w2 = wavlake('w2', 'Tape Up', { songs: songs('One', 'Two', 'Three') });
-  assert.deepEqual(pairs([w1, w2, copy('s', 'Tape Up')]), { s: 'w2' });
+  const shorter = [w1, w2, copy('s', 'Tape Up')];
+  assert.deepEqual(visibleCopies(shorter, supersededCopies(shorter).hidden).map((r) => r.id), ['w2']);
   assert.deepEqual(pairs([w1, w2, copy('s', 'Tape Up', { songs: songs('1', '2', '3') })]), { w1: 's', w2: 's' });
 });
 
@@ -208,6 +214,75 @@ test("Henrik Flyman stays as he is: a Wavlake mirror never replaces, hides or co
 
 test('a blacklisted feed never takes the place of a Wavlake copy', () => {
   assert.deepEqual(pairs([wavlake('w', 'Tape Up'), copy('podtards-test', 'Tape Up')]), {});
+  assert.deepEqual(supersededCopies([wavlake('w', 'Tape Up'), copy('podtards-test', 'Tape Up')]).unconfirmed, []);
+});
+
+// --- who may take the place of a Wavlake copy ------------------------------------
+
+test('a pair that nobody confirmed hides nothing, in either direction, and is reported', () => {
+  const w = wavlake('w', 'Tape Up');
+  const elsewhere = 'https://feeds.example.net/tape-up.xml';
+  for (const over of [
+    { originalUrl: elsewhere },
+    { originalUrl: elsewhere, songs: w.songs },
+    { originalUrl: elsewhere, songs: songs('1', '2', '3', '4') },
+    { originalUrl: elsewhere, songs: songs('One') },
+    { originalUrl: elsewhere, v4vValue: null },
+    { originalUrl: 'https://headstarts.uk.example.net/msp/longy/tape-up.xml' },
+    { originalUrl: 'https://headstarts.uk/msp/longy/../someone-else/tape-up.xml' },
+    { originalUrl: 'https://headstarts.uk/msp/someone-else/tape-up.xml' },
+  ]) {
+    const { hidden, unconfirmed } = supersededCopies([w, copy('x', 'Tape Up', over)]);
+    assert.deepEqual([...hidden], [], JSON.stringify(over));
+    assert.deepEqual(unconfirmed, [['w', 'x']], JSON.stringify(over));
+  }
+});
+
+test('a confirmed copy beside an unconfirmed one is the shown one', () => {
+  const rows = [
+    wavlake('w', 'Tape Up'),
+    copy('s', 'Tape Up'),
+    copy('x', 'Tape Up', { originalUrl: 'https://feeds.example.net/x.xml', songs: songs('1', '2', '3', '4') }),
+  ];
+  assert.deepEqual(pairs(rows), { w: 's' });
+});
+
+test('on a host that anyone can use, the copy must also pay the confirmed address', () => {
+  const block = (...rows: Array<[string, number]>) =>
+    ({ recipients: rows.map(([address, split]) => ({ address, split, type: 'lnaddress' })) });
+  const haleen = (v4vValue: unknown, over: Partial<AlbumCopy> = {}) =>
+    copy('s', 'Healing', { artist: 'Haleen', originalUrl: 'https://feeds.fountain.fm/LMMk', v4vValue, ...over });
+  const w = wavlake('w', 'Healing', { artist: 'Haleen' });
+  const real = block(['haleen@fountain.fm', 90], ['boostbot@fountain.fm', 10]);
+  assert.deepEqual(pairs([w, haleen(real)]), { w: 's' });
+  assert.deepEqual(pairs([w, haleen(JSON.stringify(real))]), { w: 's' });
+  assert.deepEqual(pairs([w, haleen(block(['someone@fountain.fm', 90], ['haleen@fountain.fm', 10]))]), {});
+  assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 50], ['someone@fountain.fm', 50]))]), {}, 'half is not the main share');
+  assert.deepEqual(pairs([w, haleen(null, { v4vRecipient: 'someone@fountain.fm' })]), {});
+  const songPaysAnother = [{ ...songs('One')[0], v4vValue: block(['someone@fountain.fm', 100]) }, songs('Two')[0]];
+  assert.deepEqual(pairs([w, haleen(real, { songs: songPaysAnother })]), {}, 'a song that pays someone else');
+});
+
+test('a Wavlake copy that came later hides no usable copy, however many songs it has', () => {
+  const later = wavlake('w', 'Tape Up', { createdAt: new Date('2026-12-01'), songs: songs('1', '2', '3') });
+  assert.deepEqual(pairs([later, copy('s', 'Tape Up')]), {});
+  assert.deepEqual(pairs([later, copy('s', 'Tape Up', { v4vValue: null })]), { s: 'w' }, 'an unfinished copy waits');
+  const real = wavlake('real', 'Tape Up');
+  assert.deepEqual(pairs([later, real, copy('s', 'Tape Up')]), { real: 's' }, 'and it keeps no other copy in the list');
+});
+
+test('the confirmed list: https, a folder or a host that ends in a slash, never Wavlake; a shared host names the payee', () => {
+  const shared = new Set(['feeds.fountain.fm']);
+  for (const { artist, from, pays } of SELF_HOSTED_ARTISTS) {
+    const url = new URL(from);
+    assert.equal(url.protocol, 'https:', artist);
+    assert.equal(url.href, from, artist);
+    assert.ok(from.endsWith('/'), artist);
+    assert.equal(isWavlakeFeedUrl(from), false, artist);
+    if (shared.has(url.hostname)) assert.ok(pays, `${artist}: anyone can publish on ${url.hostname}, so name who is paid`);
+    if (url.hostname.endsWith('amazonaws.com')) assert.ok(url.pathname.length > 1, `${artist}: name the bucket`);
+  }
+  assert.equal(isConfirmedCopy({ artist: 'Longy', title: 'x', originalUrl: 'not a url', songs: [] }), false);
 });
 
 test('a list drops a hidden copy only when the shown copy is in that same list', () => {
@@ -237,8 +312,10 @@ test('every list of albums asks the shared rule', () => {
   assert.equal(read('app/api/tracks/search/route.ts').split('await hiddenCopyIds()').length - 1, 2, 'both track searches');
 });
 
-test('no list keeps a Wavlake preference of its own', () => {
-  assert.ok(!read('app/api/albums-fast/route.ts').includes("includes('wavlake.com')"));
+test('the grid keeps no Wavlake preference of its own, and drops no copy across the two sides', () => {
+  const grid = read('app/api/albums-fast/route.ts');
+  assert.ok(!grid.includes("includes('wavlake.com')"));
+  assert.match(grid, /const key = `\$\{isWavlakeFeedUrl\(album\.feedUrl/);
 });
 
 test('a direct link, a favorite, a playlist and a boost never ask the rule', () => {

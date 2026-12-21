@@ -1,6 +1,9 @@
 import { isBlacklistedFeedId, isBlacklistedFeedUrl, isHenrikFlymanWavlakeMirror } from '../feed-exclusions';
 import { isWavlakeFeedUrl } from '../feeds/reparse-plan';
-import { payableRecipients } from '../lightning/fee-recipients';
+import { artistKey, looseTitleKey, titleKey, valueRecipients, type AlbumCopy, type CopySong } from './copy-keys';
+import { isConfirmedCopy, SELF_HOSTED_ARTISTS, type SelfHostedArtist } from './self-hosted-artists';
+
+export type { AlbumCopy, CopySong };
 
 /**
  * One album, two copies: which one do the lists show?
@@ -15,9 +18,14 @@ import { payableRecipients } from '../lightning/fee-recipients';
  * counts too, but only for two copies with the same number of songs and at least half of the song
  * titles in common: the single "X" of an album "X" is a release of its own.
  *
- * The other host's copy takes the place only when it is usable: at least one song with audio, a
- * value block that can be paid, and not fewer songs than the Wavlake copy. Otherwise the Wavlake
- * copy stays the shown one, and the unfinished copy waits out of the lists until it is ready.
+ * A name and a title do not prove who published a feed. So the other host's copy counts only when
+ * it is confirmed: the artist and the place of the feed are on the list in
+ * ./self-hosted-artists.ts. A pair that is not confirmed hides nothing, in either direction, and is
+ * reported.
+ *
+ * The confirmed copy takes the place only when it is usable: at least one song with audio, a value
+ * block that can be paid, and not fewer songs than the Wavlake copy. If not, the Wavlake copy stays
+ * the shown one, and the unfinished copy waits out of the lists until it is ready.
  *
  * Hidden means "not in a list". A direct link, a favorite, a playlist, a boost and a Nostr
  * reference to the hidden copy work as before, with that copy's own value block: nothing here
@@ -26,70 +34,27 @@ import { payableRecipients } from '../lightning/fee-recipients';
  * Pure: the rows come from `getSupersededCopies` (./superseded-copies.ts), which caches the answer.
  */
 
-export interface CopySong {
-  title: string | null;
-  audioUrl: string | null;
-  v4vRecipient?: string | null;
-  v4vValue?: unknown;
-}
-
-export interface AlbumCopy {
-  id: string;
-  title: string;
-  artist: string | null;
-  originalUrl: string;
-  v4vRecipient?: string | null;
-  v4vValue?: unknown;
-  songs: CopySong[];
-}
-
 /** Hidden copy's Feed.id -> the Feed.id of the copy that is shown in its place. */
 export type SupersededCopies = ReadonlyMap<string, string>;
 
-/** The grid's own key, unchanged: a row without an artist counts under its title (`feedToAlbum`). */
-export function artistKey(row: { artist: string | null; title: string }): string {
-  return (row.artist || row.title || '').toLowerCase().trim();
-}
-
-export function titleKey(title: string): string {
-  return (title || '').toLowerCase().trim();
-}
-
-/** The title without punctuation and without the words "single" and "EP"; '' when nothing is left. */
-export function looseTitleKey(title: string): string {
-  return (title || '')
-    .toLowerCase()
-    .replace(/['’‘`´]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .replace(/\b(?:single|ep)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function canBePaid(item: { v4vRecipient?: string | null; v4vValue?: unknown }): boolean {
-  if (item.v4vRecipient) return true;
-  let value = item.v4vValue as any;
-  if (typeof value === 'string') {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return false;
-    }
-  }
-  const rows = value?.recipients || value?.destinations;
-  return Array.isArray(rows) && payableRecipients(rows as { address?: string }[]).some((r) => Boolean(r.address));
+export interface CopyAnswer {
+  hidden: SupersededCopies;
+  /** [Wavlake copy, other copy] that look like one album, with nobody who confirmed it. Both are shown. */
+  unconfirmed: Array<[string, string]>;
 }
 
 interface Copy {
   id: string;
+  createdAt: Date;
   songCount: number;
   songKeys: Set<string>;
   usable: boolean;
+  confirmed: boolean;
   title: string;
   looseTitle: string;
 }
 
-function toCopy(row: AlbumCopy): Copy {
+function toCopy(row: AlbumCopy, artists: readonly SelfHostedArtist[]): Copy {
   const songs = new Map<string, CopySong>();
   for (const song of row.songs) {
     // The catalog holds duplicate Track rows; the grid drops them by the same pair.
@@ -103,11 +68,14 @@ function toCopy(row: AlbumCopy): Copy {
     const key = looseTitleKey(song.title || '');
     return isLive ? key.replace(/\s*\blive\b/g, '').trim() : key;
   };
+  const canBePaid = (item: AlbumCopy | CopySong) => valueRecipients(item).length > 0;
   return {
     id: row.id,
+    createdAt: row.createdAt,
     songCount: list.length,
     songKeys: new Set(list.map(songKey).filter(Boolean)),
     usable: list.length > 0 && (canBePaid(row) || list.every(canBePaid)),
+    confirmed: isConfirmedCopy(row, artists),
     title: titleKey(row.title),
     looseTitle,
   };
@@ -122,9 +90,16 @@ function sameSongs(a: Copy, b: Copy): boolean {
   return shared * 2 >= a.songKeys.size && shared > 0;
 }
 
+const sameAlbum = (a: Copy, b: Copy) =>
+  a.title === b.title || (a.looseTitle !== '' && a.looseTitle === b.looseTitle && sameSongs(a, b));
+
 /** Every hidden copy among `rows`, with the copy that is shown in its place. */
-export function supersededCopies(rows: readonly AlbumCopy[]): SupersededCopies {
+export function supersededCopies(
+  rows: readonly AlbumCopy[],
+  artists: readonly SelfHostedArtist[] = SELF_HOSTED_ARTISTS
+): CopyAnswer {
   const hidden = new Map<string, string>();
+  const unconfirmed: Array<[string, string]> = [];
   const byArtist = new Map<string, { wavlake: Copy[]; other: Copy[] }>();
   for (const row of rows) {
     const key = artistKey(row);
@@ -133,36 +108,29 @@ export function supersededCopies(rows: readonly AlbumCopy[]): SupersededCopies {
     if (isBlacklistedFeedId(row.id) || isBlacklistedFeedUrl(row.originalUrl)) continue;
     // Henrik Flyman's Wavlake mirrors are out of every list already (lib/feed-exclusions.ts).
     if (isHenrikFlymanWavlakeMirror({ artist: row.artist, feedUrl: row.originalUrl })) continue;
-    const artist = byArtist.get(key) ?? { wavlake: [], other: [] };
-    (isWavlakeFeedUrl(row.originalUrl) ? artist.wavlake : artist.other).push(toCopy(row));
-    byArtist.set(key, artist);
+    const group = byArtist.get(key) ?? { wavlake: [], other: [] };
+    (isWavlakeFeedUrl(row.originalUrl) ? group.wavlake : group.other).push(toCopy(row, artists));
+    byArtist.set(key, group);
   }
 
   for (const { wavlake, other } of byArtist.values()) {
-    if (wavlake.length === 0 || other.length === 0) continue;
+    for (const w of wavlake.sort(mostSongsFirst)) {
+      const copies = other.filter((s) => sameAlbum(w, s)).sort(mostSongsFirst);
+      for (const s of copies) if (!s.confirmed) unconfirmed.push([w.id, s.id]);
 
-    for (const title of new Set(wavlake.map((w) => w.title))) {
-      const onWavlake = wavlake.filter((w) => w.title === title).sort(mostSongsFirst);
-      const elsewhere = other.filter((s) => s.title === title);
-      if (elsewhere.length === 0) continue;
-      const longest = onWavlake[0];
-      const shown = elsewhere.filter((s) => s.usable && s.songCount >= longest.songCount).sort(mostSongsFirst)[0];
-      if (shown) for (const w of onWavlake) hidden.set(w.id, shown.id);
-      else if (longest.songCount > 0) for (const s of elsewhere) hidden.set(s.id, longest.id);
-    }
-
-    const shownIds = new Set(hidden.values());
-    for (const w of wavlake) {
-      if (!w.looseTitle || hidden.has(w.id) || shownIds.has(w.id)) continue;
-      const alike = other
-        .filter((s) => !hidden.has(s.id) && s.looseTitle === w.looseTitle && sameSongs(w, s))
-        .sort(mostSongsFirst);
-      const shown = alike.find((s) => s.usable);
-      if (shown) hidden.set(w.id, shown.id);
-      else for (const s of alike) hidden.set(s.id, w.id);
+      const confirmed = copies.filter((s) => s.confirmed);
+      const shown = confirmed.find((s) => s.usable && s.songCount >= w.songCount);
+      if (shown) {
+        hidden.set(w.id, shown.id);
+      } else if (w.songCount > 0) {
+        for (const s of confirmed) {
+          // Nothing confirms the Wavlake side, so one that came later never hides a usable copy.
+          if (!hidden.has(s.id) && (!s.usable || w.createdAt < s.createdAt)) hidden.set(s.id, w.id);
+        }
+      }
     }
   }
-  return hidden;
+  return { hidden, unconfirmed };
 }
 
 /**

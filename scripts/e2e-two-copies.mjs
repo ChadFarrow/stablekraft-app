@@ -7,8 +7,9 @@
  * feed that is not on Wavlake (lib/feeds/publisher-handover.ts).
  *
  * The catalog is Longy's real one of that day (scripts/fixtures/longy-catalog.json: public titles,
- * ids and feed URLs) plus a made-up artist with one copy of each album, one whose new copy is not
- * ready, and one Henrik Flyman mirror. Songs and Lightning addresses are made up.
+ * ids and feed URLs) plus made-up albums: an artist with one copy of each album, a new copy that is
+ * not ready, a pair that nobody confirmed (lib/catalog/self-hosted-artists.ts), and one Henrik
+ * Flyman mirror. Songs and Lightning addresses are made up.
  *
  * It runs the standalone server of a PRODUCTION build. Build first, and again after a code change:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
@@ -91,9 +92,14 @@ const others = [
     ['stay-3', 'Potential', 'https://wavlake.com/feed/music/stay-3', ['Potential']],
   ]),
   // The new copy has one song of two: the Wavlake copy stays the shown one.
-  ...byArtist('Half Moved', null, [
+  ...byArtist('Angels Junk', null, [
     ['half-old', 'Shadow Test', 'https://wavlake.com/feed/music/half-old', ['One', 'Two']],
-    ['half-new', 'Shadow Test', 'https://half-moved.example.com/shadow.xml', ['One']],
+    ['half-new', 'Shadow Test', 'https://angelsjunkmusic.com/music/media/shadow-test/feed.xml', ['One']],
+  ]),
+  // Nobody confirmed this artist's other host: both copies stay in every list.
+  ...byArtist('Two Places', null, [
+    ['places-wavlake', 'Unlisted Test', 'https://wavlake.com/feed/music/places-wavlake', ['Up', 'Down']],
+    ['places-other', 'Unlisted Test', 'https://two-places.example.com/unlisted.xml', ['Up', 'Down', 'Left']],
   ]),
   ...byArtist('Henrik Flyman', null, [
     ['henrik-own', 'Unbreakable Test', 'https://henrikflyman.com/unbreakable-test.xml', ['Alpha']],
@@ -367,6 +373,8 @@ async function main() {
   check(trackSearch.total > 0 && !trackSearch.all.some((t) => isHidden(t.feedId)), `track search: ${trackSearch.total} songs, none from a hidden copy`);
   const half = (await get('/api/search?q=shadow%20test&type=albums')).results.albums.map((a) => a.id);
   check(same(half, ['half-old']), 'a new copy with fewer songs: the Wavlake copy is the shown one', half);
+  const unlisted = (await get('/api/search?q=unlisted%20test&type=albums')).results.albums.map((a) => a.id).sort();
+  check(same(unlisted, ['places-other', 'places-wavlake']), 'a pair that nobody confirmed: both copies are found', unlisted);
 
   console.log('\n4. The other lists');
   const lists = {
@@ -383,6 +391,11 @@ async function main() {
     const albumsOnly = name === 'New' ? wavlakeOnly.filter((a) => a.type === 'album') : wavlakeOnly;
     check(albumsOnly.every((a) => list.includes(a.id)), `${name}: the Wavlake-only albums are there`, albumsOnly.filter((a) => !list.includes(a.id)).map((a) => a.id));
   }
+  for (const [name, list] of Object.entries(lists)) {
+    if (name === 'publisher API') continue; // Longy's own list.
+    check(['places-other', 'places-wavlake'].every((id) => list.includes(id)), `${name}: a pair that nobody confirmed stays, both copies`);
+  }
+  check(/\[superseded-copies\].*nobody confirmed.*\["places-wavlake","places-other"\]/.test(serverLog()), 'the server log names that pair');
   for (const name of ['home grid', 'albums']) {
     check(lists[name].includes('henrik-own') && lists[name].includes('stay-3') && lists[name].includes('longy-potential'), `${name}: Henrik's own album, and one title by two artists, stay`);
   }

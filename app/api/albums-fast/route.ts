@@ -3,6 +3,7 @@ import { isForceRefresh } from '@/lib/admin-route-policy';
 import { compressedJson } from '@/lib/compressed-json';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import { albumFeedSelect, feedToAlbum } from '@/lib/catalog/album-shape';
+import { isWavlakeFeedUrl } from '@/lib/feeds/reparse-plan';
 import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
 import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
@@ -290,13 +291,14 @@ export async function GET(request: Request) {
     // An album on Wavlake and on another host: one copy, by the shared rule (lib/catalog/self-hosted-first.ts).
     const oneCopyAlbums = visibleCopies(showableAlbums, await supersededPromise);
 
-    // Any other albums with the same title and artist (two copies on one host): the one with more tracks.
+    // Any other albums with the same title and artist: the one with more tracks. Wavlake and the other
+    // hosts apart, because a copy of the other side takes the place only by the rule above.
     const deduplicatedAlbums = (() => {
       const seen = new Map<string, typeof oneCopyAlbums[0]>();
 
       for (const album of oneCopyAlbums) {
         // Create a key from normalized title + artist
-        const key = `${album.title?.toLowerCase().trim()}|${album.artist?.toLowerCase().trim()}`;
+        const key = `${isWavlakeFeedUrl(album.feedUrl || '')}|${album.title?.toLowerCase().trim()}|${album.artist?.toLowerCase().trim()}`;
         const existing = seen.get(key);
 
         if (!existing) {

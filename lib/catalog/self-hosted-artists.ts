@@ -1,0 +1,66 @@
+import { artistKey, titleKey, valueRecipients, type AlbumCopy } from './copy-keys';
+
+/**
+ * The artists whose copy on another host may take the place of their Wavlake copy, and where that
+ * copy stands. A person checks an artist before the entry is made.
+ *
+ * It is a list, as `PUBLISHER_HANDOVERS` is one: a name and a title do not prove who published a
+ * feed. A pair that is not covered here changes nothing: both copies are shown, and the server log
+ * names them (`[superseded-copies]`).
+ *
+ * The 13 artists of 2026-12-21 are the ones that had both copies in the catalog on the day the
+ * rule was made. To add one, look at the feed on the new host, and add the artist here.
+ */
+export interface SelfHostedArtist {
+  /** As the feed writes it; case and outer spaces do not matter. */
+  artist: string;
+  /** The start of the feed's URL, with the slash at the end: the artist's own host, or their folder. */
+  from: string;
+  /**
+   * The address with the main share. Needed on a shared host (Fountain): the location does not name
+   * the artist there, and the address does.
+   */
+  pays?: string;
+}
+
+const FOUNTAIN = 'https://feeds.fountain.fm/';
+
+export const SELF_HOSTED_ARTISTS: readonly SelfHostedArtist[] = [
+  { artist: 'Angels Junk', from: 'https://angelsjunkmusic.com/' },
+  { artist: 'Anxious Observers', from: 'https://hoverstone.com/PC2/' },
+  { artist: 'Ben Kai', from: FOUNTAIN, pays: 'lorenzodemedici@fountain.fm' },
+  { artist: 'Haleen', from: FOUNTAIN, pays: 'haleen@fountain.fm' },
+  { artist: 'Let Em Riot', from: 'https://s3.us-east-1.amazonaws.com/rss.letemriot.com/' },
+  { artist: 'Longy', from: 'https://headstarts.uk/msp/longy/' },
+  { artist: 'Lucas Maddy', from: FOUNTAIN, pays: 'user18659677@fountain.fm' },
+  { artist: 'Perceptronik', from: FOUNTAIN, pays: 'user69955399@fountain.fm' },
+  { artist: 'Prosperous Soul', from: FOUNTAIN, pays: 'prosperous7soul@fountain.fm' },
+  { artist: 'Rampage Boys', from: FOUNTAIN, pays: 'rampageboys@fountain.fm' },
+  { artist: "Rock'n'Roll Breakheart", from: 'https://rocknrollbreakheart.com/' },
+  { artist: "Rock'n'Roll Submarines", from: 'https://rocknrollbreakheart.com/' },
+  { artist: 'Steered', from: FOUNTAIN, pays: 'user60552216@fountain.fm' },
+];
+
+/** Does this address hold more than half of the block? */
+function isMainPayee(block: { address?: string; split?: unknown }[], address: string): boolean {
+  const total = block.reduce((sum, r) => sum + (Number(r.split) || 0), 0);
+  const own = block.reduce((sum, r) => sum + (r.address?.trim().toLowerCase() === address ? Number(r.split) || 0 : 0), 0);
+  return own * 2 > total;
+}
+
+/** Is this copy one that a confirmed artist publishes at the confirmed place? */
+export function isConfirmedCopy(
+  row: Pick<AlbumCopy, 'artist' | 'title' | 'originalUrl' | 'v4vRecipient' | 'v4vValue' | 'songs'>,
+  artists: readonly SelfHostedArtist[] = SELF_HOSTED_ARTISTS
+): boolean {
+  if (!URL.canParse(row.originalUrl)) return false;
+  const url = new URL(row.originalUrl).href; // `..` and an upper-case host are resolved here.
+  const key = artistKey(row);
+  return artists.some(({ artist, from, pays }) => {
+    if (titleKey(artist) !== key || !url.startsWith(from)) return false;
+    if (!pays) return true;
+    // Every value block in the feed: a boost can pay a song's own block.
+    const blocks = [row, ...row.songs].map(valueRecipients).filter((block) => block.length > 0);
+    return blocks.length > 0 && blocks.every((block) => isMainPayee(block, pays));
+  });
+}

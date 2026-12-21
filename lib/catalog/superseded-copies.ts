@@ -5,7 +5,7 @@ import { supersededCopies, type SupersededCopies } from './self-hosted-first';
 
 /**
  * The rows the rule (./self-hosted-first.ts) can have an answer for: the visible albums of each
- * artist who has one on Wavlake and one on another host. The artist key in SQL is `artistKey`.
+ * artist who has one on Wavlake and one on another host. The artist key in SQL is `artistKey` (./copy-keys.ts).
  * Two small reads: about 13 of ~1,500 artists have such albums (2026-12-21).
  */
 async function loadSupersededCopies(): Promise<SupersededCopies> {
@@ -31,6 +31,7 @@ async function loadSupersededCopies(): Promise<SupersededCopies> {
       title: true,
       artist: true,
       originalUrl: true,
+      createdAt: true,
       v4vRecipient: true,
       v4vValue: true,
       Track: {
@@ -39,7 +40,14 @@ async function loadSupersededCopies(): Promise<SupersededCopies> {
       },
     },
   });
-  return supersededCopies(rows.map(({ Track, ...feed }) => ({ ...feed, songs: Track })));
+  const { hidden, unconfirmed } = supersededCopies(rows.map(({ Track, ...feed }) => ({ ...feed, songs: Track })));
+  if (unconfirmed.length > 0) {
+    console.warn(
+      `[superseded-copies] both copies are shown, because nobody confirmed the other host ` +
+        `(lib/catalog/self-hosted-artists.ts), ${unconfirmed.length} in all: ${JSON.stringify(unconfirmed.slice(0, 20))}`
+    );
+  }
+  return hidden;
 }
 
 /**
