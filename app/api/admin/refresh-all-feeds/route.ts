@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { declaredGuidFields } from '@/lib/feeds/declared-guid';
 import { prisma } from '@/lib/prisma';
 import { parseRSSFeedWithSegments } from '@/lib/rss-parser-db';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
@@ -22,6 +23,7 @@ export async function POST(request: NextRequest) {
     const feeds = await prisma.feed.findMany({
       select: {
         id: true,
+        type: true,
         originalUrl: true,
         title: true,
         image: true,
@@ -66,7 +68,7 @@ export async function POST(request: NextRequest) {
               category: parsedFeed.category,
               podcastCategories: parsedFeed.podcastCategories || [],
               explicit: parsedFeed.explicit,
-              ...(parsedFeed.podcastGuid && { guid: parsedFeed.podcastGuid }),
+              ...(await declaredGuidFields(prisma, feed, parsedFeed.podcastGuid)),
               // Channel-level like the guid above, and backfilled the same way: a feed
               // that never declared a medium keeps NULL rather than being defaulted.
               ...(parsedFeed.medium && { medium: parsedFeed.medium.toLowerCase() }),

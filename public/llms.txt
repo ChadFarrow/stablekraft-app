@@ -26,6 +26,7 @@ Base URL: https://stablekraft.app. Use the API to find an id; never build a slug
 
 - [Home grid](https://stablekraft.app/): all releases. Filters: `/?filter=albums`, `eps`, `singles`, `new`, `publishers`, `playlist`, `podcasts`, `videos`.
 - [Album page](https://stablekraft.app/album/ariel-powell-all-that-s-haunting-me): `/album/<feedId>`. Use the `feedId` from the API. The feed's `<podcast:guid>` also works: `/album/<feedGuid>`.
+- An album that is on Wavlake and also on the artist's own confirmed host is listed once, as the copy on that host. The `/album/<feedId>` link of the Wavlake copy still opens that copy.
 - [Podcast page](https://stablekraft.app/podcast/upbeats): `/podcast/<slug>`, for music podcasts.
 - [Publisher page](https://stablekraft.app/publisher/2-holla): `/publisher/<slug>`. Use the `publisherUrl` that `/api/publishers` returns.
 - [Playlists](https://stablekraft.app/playlist/index): the list of curated musicL playlists, each at `/playlist/<name>`.

@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { corsHeaders } from '@/lib/cors';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
 import { generateAlbumSlug } from '@/lib/url-utils';
 
@@ -94,7 +96,7 @@ export async function GET(
     
     // If publisher feed found, find albums by matching artist
     // Only match album/music feeds, not publisher feeds
-    const matchingFeeds = feeds.filter(feed => {
+    const matchingFeeds = visibleCopies(feeds.filter(feed => {
       // Skip publisher feeds - we only want albums/music feeds
       if (feed.type === 'publisher') {
         return false;
@@ -130,7 +132,7 @@ export async function GET(
       }
       
       return false;
-    });
+    }), await getSupersededCopies());
     
     if (matchingFeeds.length === 0) {
       console.log(`❌ Publisher not found: ${publisherId}`);

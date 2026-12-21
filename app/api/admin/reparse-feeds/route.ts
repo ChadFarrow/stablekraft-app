@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
+import { declaredGuidFields } from '@/lib/feeds/declared-guid';
 import { prisma } from '@/lib/prisma';
 import { parseRSSFeedWithSegments, calculateTrackOrder, ParsedItem, detectTrackMediaType, applyParsedItemFields, staleValueResetFor } from '@/lib/rss-parser-db';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
@@ -416,7 +417,7 @@ async function reparseSingleFeed(feed: {
         category: parsedFeed.category,
         podcastCategories: parsedFeed.podcastCategories || [],
         explicit: parsedFeed.explicit,
-        ...(parsedFeed.podcastGuid && { guid: parsedFeed.podcastGuid }),
+        ...(await declaredGuidFields(prisma, feed, parsedFeed.podcastGuid)),
         ...(parsedFeed.medium && { medium: parsedFeed.medium.toLowerCase() }),
         ...(parsedFeed.podcastImages && { podcastImages: parsedFeed.podcastImages as any }),
         ...channelPersonsFields(parsedFeed),

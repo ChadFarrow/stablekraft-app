@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { corsHeaders } from '@/lib/cors';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
 import { generateAlbumSlug, normalizeArtistName } from '@/lib/url-utils';
 import { apiAlbumsFeeds } from '@/lib/caches/albums-fast-cache';
@@ -363,6 +365,9 @@ export async function GET(request: Request) {
       }, {} as Record<string, any[]>);
     }
     
+    // One copy of an album that is on two hosts. `feedId` names one feed, so it is no list.
+    if (!feedId) feeds = visibleCopies(feeds, await getSupersededCopies());
+
     // Transform feeds into album format
     let albums = feeds.map(feed => {
       const feedTracks = tracksByFeed[feed.id] || [];

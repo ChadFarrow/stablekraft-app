@@ -14,6 +14,7 @@ import { recordRefreshFailure, isWavlakeRefusalFor } from './feeds/refresh-failu
 import { wavlakeGateRefusesNow } from './wavlake-gate';
 import { BUDGET_SECONDS_DEFAULT } from './feeds/reparse-plan';
 import { runPublisherParse, type PublisherParseResult } from './feeds/publisher-parse-run';
+import { applyPublisherHandovers } from './feeds/publisher-handover';
 
 export interface PublisherReference {
   feedGuid: string;
@@ -346,6 +347,20 @@ export async function discoverAllPublishers(): Promise<{
  * Budgeted and stopped at the first refusal; the rules are in lib/feeds/publisher-parse-run.ts.
  */
 export async function parseExistingPublishers(opts: { budgetMs?: number } = {}): Promise<PublisherParseResult> {
+  // Through fetchFeed: the SSRF guard, the size cap, the User-Agent and (for Wavlake) the gate.
+  const fetchXml = async (url: string) => {
+    const response = await fetchFeed(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+    return response.text();
+  };
+
+  // First, so this run reads both feeds of an artist who moved.
+  await applyPublisherHandovers({
+    db: prisma,
+    fetchXml,
+    countAlbums: (xml) => (isPublisherFeedXml(xml) ? extractRemoteItemsFromXML(xml).length : 0),
+  });
+
   const publishers = await prisma.feed.findMany({
     where: { type: 'publisher', status: 'active' },
     select: { id: true, title: true, originalUrl: true, lastFetched: true },
@@ -353,12 +368,7 @@ export async function parseExistingPublishers(opts: { budgetMs?: number } = {}):
   console.log(`📊 Found ${publishers.length} publisher feeds to process`);
 
   const result = await runPublisherParse(publishers, { budgetMs: opts.budgetMs ?? BUDGET_SECONDS_DEFAULT * 1000 }, {
-    // Through fetchFeed: the SSRF guard, the size cap, the User-Agent and (for Wavlake) the gate.
-    fetchXml: async (url) => {
-      const response = await fetchFeed(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
-      return response.text();
-    },
+    fetchXml,
     link: async (publisher, xml) => {
       const remoteItems = extractRemoteItemsFromXML(xml);
       if (remoteItems.length === 0) return 0;

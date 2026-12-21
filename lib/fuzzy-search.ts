@@ -2,6 +2,16 @@ import { prisma } from './prisma';
 import { Prisma } from '@prisma/client';
 import { getPlaylistUrls, getAllPlaylistIds } from './playlist/configs';
 import { getBlacklistedFeedIds, BLACKLISTED_FEED_URLS } from './feed-exclusions';
+import { getSupersededCopies } from './catalog/superseded-copies';
+
+/**
+ * Feeds whose album, songs and artist count search leaves out: the hidden copy of an album that is
+ * on Wavlake and on another host (lib/catalog/self-hosted-first.ts). In SQL, not after it, so a
+ * page keeps its size. The shown copy has the same artist and title, so the same search finds it.
+ */
+export async function hiddenCopyIds(): Promise<string[]> {
+  return [...(await getSupersededCopies()).keys()];
+}
 
 export interface FuzzySearchOptions {
   query: string;
@@ -72,6 +82,8 @@ export async function fuzzySearchTracks(options: FuzzySearchOptions): Promise<Fu
     offset = 0
   } = options;
 
+  const excludedIds = ['lnurl-testing-podcast', 'lnurl-test-feed', 'podtards-test', ...(await hiddenCopyIds())];
+
   const results = await prisma.$queryRaw<FuzzyTrackResult[]>`
     SELECT
       t.id,
@@ -98,7 +110,7 @@ export async function fuzzySearchTracks(options: FuzzySearchOptions): Promise<Fu
     WHERE t."audioUrl" IS NOT NULL
       -- <podcast:block>: the feed keeps StableKraft from showing it, tracks included.
       AND (f.id IS NULL OR f."blocked" = false)
-      AND t."feedId" NOT IN ('lnurl-testing-podcast', 'lnurl-test-feed', 'podtards-test')
+      AND t."feedId" NOT IN (${Prisma.join(excludedIds)})
       AND (
         similarity(t.title, ${query}) > ${threshold}
         OR similarity(t.artist, ${query}) > ${threshold}
@@ -126,7 +138,7 @@ export async function fuzzySearchAlbums(options: FuzzySearchOptions): Promise<Fu
   const playlistUrls = getPlaylistUrls();
   const playlistIds = getAllPlaylistIds();
   const blacklistedIds = getBlacklistedFeedIds();
-  const excludedIds = [...playlistIds, ...blacklistedIds];
+  const excludedIds = [...playlistIds, ...blacklistedIds, ...(await hiddenCopyIds())];
 
   const results = await prisma.$queryRaw<FuzzyAlbumResult[]>`
     SELECT
@@ -173,6 +185,9 @@ export async function fuzzySearchArtists(options: FuzzySearchOptions): Promise<F
     offset = 0
   } = options;
 
+  const hiddenIds = await hiddenCopyIds();
+  const notHidden = hiddenIds.length > 0 ? Prisma.sql`AND f.id NOT IN (${Prisma.join(hiddenIds)})` : Prisma.empty;
+
   const results = await prisma.$queryRaw<FuzzyArtistResult[]>`
     SELECT
       MAX(f.artist) as name,
@@ -190,6 +205,7 @@ export async function fuzzySearchArtists(options: FuzzySearchOptions): Promise<F
     WHERE f.status = 'active'
       AND f."markedDead" = false
       AND f."blocked" = false
+      ${notHidden}
       AND f.artist IS NOT NULL
       AND similarity(f.artist, ${query}) > ${threshold}
     GROUP BY LOWER(f.artist)
