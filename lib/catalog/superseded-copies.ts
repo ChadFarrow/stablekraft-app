@@ -6,7 +6,7 @@ import { supersededCopies, type SupersededCopies } from './self-hosted-first';
 /**
  * The rows the rule (./self-hosted-first.ts) can have an answer for: the visible albums of each
  * artist who has one on Wavlake and one on another host. The artist key in SQL is `artistKey` (./copy-keys.ts).
- * Two small reads: about 13 of ~1,500 artists have such albums (2026-12-21).
+ * Two small reads: 13 of ~1,500 artists had such albums on 2026-12-21.
  */
 async function loadSupersededCopies(): Promise<SupersededCopies> {
   const candidates = await prisma.$queryRaw<Array<{ id: string }>>`
@@ -36,7 +36,7 @@ async function loadSupersededCopies(): Promise<SupersededCopies> {
       v4vValue: true,
       Track: {
         where: PLAYABLE_TRACK_WHERE,
-        select: { title: true, audioUrl: true, v4vRecipient: true, v4vValue: true },
+        select: { title: true, audioUrl: true, v4vRecipient: true, v4vValue: true, valueTimeSplits: true },
       },
     },
   });

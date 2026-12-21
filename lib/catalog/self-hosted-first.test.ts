@@ -264,6 +264,27 @@ test('on a shared host, the copy must also pay the confirmed addresses and nobod
   assert.deepEqual(pairs([w, haleen(null, { v4vRecipient: 'someone@fountain.fm' })]), {});
   const songPaysAnother = [{ ...songs('One')[0], v4vValue: block(['someone@fountain.fm', 100]) }, songs('Two')[0]];
   assert.deepEqual(pairs([w, haleen(real, { songs: songPaysAnother })]), {}, 'a song that pays someone else');
+  const split = [{ startTime: 0, duration: 60, remotePercentage: 100, remoteItem: { feedGuid: 'x', itemGuid: 'y' } }];
+  const withSplits = (valueTimeSplits: unknown) => [{ ...songs('One')[0], valueTimeSplits }, songs('Two')[0]];
+  assert.deepEqual(pairs([w, haleen(real, { songs: withSplits(split) })]), {}, 'a time split pays another feed');
+  assert.deepEqual(pairs([w, haleen(real, { songs: withSplits([]) })]), { w: 's' });
+  const node = { recipients: [{ name: 'someone@fountain.fm', address: 'haleen@fountain.fm', split: 100, type: 'node' }] };
+  assert.deepEqual(pairs([w, haleen(node)]), {}, 'only a Lightning Address is compared as one');
+});
+
+test('a copy that pays only closed nodes is not usable, so the Wavlake copy is the shown one', () => {
+  const ALBY = '030a58b8653d32b99200a2334cfe913e51dc7d155aa0116c176657a4f1722677a3';
+  const OPEN = '03394631bc4732c86241e8f5748f2c9bf901f1a287384212d65c73ebd5c0820e2a';
+  const block = (...rows: Array<[string, number]>) =>
+    ({ recipients: rows.map(([address, split]) => ({ address, split, type: 'node' })) });
+  const w = wavlake('w', 'Simpletons and Charlatans', { artist: 'Anxious Observers', songs: songs('Impossible') });
+  const own = (v4vValue: unknown) =>
+    copy('s', 'Simpletons and Charlatans', {
+      artist: 'Anxious Observers', originalUrl: 'https://hoverstone.com/PC2/simpletons%20and%20charlatans.xml', v4vValue,
+      songs: [{ ...songs('Impossible')[0], v4vValue }],
+    });
+  assert.deepEqual(pairs([w, own(block([ALBY, 5], [ALBY, 95]))]), { s: 'w' });
+  assert.deepEqual(pairs([w, own(block([ALBY, 5], [OPEN, 95]))]), { w: 's' }, 'one open node is enough');
 });
 
 test('a Wavlake copy that came later hides no usable copy, however many songs it has', () => {
@@ -295,6 +316,11 @@ test('a list drops a hidden copy only when the shown copy is in that same list',
 });
 
 // --- one rule, every list ------------------------------------------------------
+
+test('the database read asks for every field that the rule reads', () => {
+  const source = read('lib/catalog/superseded-copies.ts');
+  assert.match(source, /select: \{ title: true, audioUrl: true, v4vRecipient: true, v4vValue: true, valueTimeSplits: true \}/);
+});
 
 const read = (file: string) => readFileSync(join(process.cwd(), file), 'utf8');
 

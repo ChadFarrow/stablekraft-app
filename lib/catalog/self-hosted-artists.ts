@@ -9,7 +9,10 @@ import { artistKey, titleKey, valueRecipients, type AlbumCopy } from './copy-key
  * names them (`[superseded-copies]`).
  *
  * The 13 artists of 2026-12-21 are the ones that had both copies in the catalog on the day the
- * rule was made. To add one, look at the feed on the new host, and add the artist here.
+ * rule was made. For each of them the song lengths and the sound of at least one song were compared
+ * (the same recording on both hosts), and the address or the account on the new host pays this
+ * artist only; Haleen's also pays the band Damn Your Idols. #380 has the table. To add an artist,
+ * check the same things first.
  */
 export interface SelfHostedArtist {
   /** As the feed writes it; case and outer spaces do not matter. */
@@ -44,9 +47,9 @@ export const SELF_HOSTED_ARTISTS: readonly SelfHostedArtist[] = [
   { artist: 'Steered', from: FOUNTAIN, pays: ['user60552216@fountain.fm', FOUNTAIN_FEE] },
 ];
 
-/** Is every row of the block paid to a confirmed address, with the artist among them? */
-function paysOnly(block: { address?: string }[], [artist, ...others]: readonly string[]): boolean {
-  const paid = block.map((r) => r.address?.trim().toLowerCase() ?? '');
+/** Is every row of the block paid to a confirmed Lightning Address, with the artist among them? */
+function paysOnly(block: ReturnType<typeof valueRecipients>, [artist, ...others]: readonly string[]): boolean {
+  const paid = block.map((r) => (r.type === 'lnaddress' && r.address?.trim().toLowerCase()) || '');
   return paid.includes(artist) && paid.every((address) => address === artist || others.includes(address));
 }
 
@@ -62,6 +65,8 @@ export function isConfirmedCopy(
   return artists.some(({ artist, from, pays }) => {
     if (titleKey(artist) !== key || !url.startsWith(from)) return false;
     if (!pays) return true;
+    // A time split pays the feed that it names, and this check does not read that feed.
+    if (row.songs.some((song) => Array.isArray(song.valueTimeSplits) && song.valueTimeSplits.length > 0)) return false;
     // Every value block in the feed: a boost can pay a song's own block.
     const blocks = [row, ...row.songs].map(valueRecipients).filter((block) => block.length > 0);
     return blocks.length > 0 && blocks.every((block) => paysOnly(block, pays));

@@ -6,6 +6,7 @@ export interface CopySong {
   audioUrl: string | null;
   v4vRecipient?: string | null;
   v4vValue?: unknown;
+  valueTimeSplits?: unknown;
 }
 
 export interface AlbumCopy {
@@ -39,8 +40,10 @@ export function looseTitleKey(title: string): string {
     .trim();
 }
 
-/** The rows of a value block that are paid and have an address; empty when nobody can be paid. */
-export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?: unknown }): { address?: string }[] {
+type PaidRow = { address?: string; type?: string };
+
+/** The rows of a value block that are paid and have an address. */
+export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?: unknown }): PaidRow[] {
   let value = item.v4vValue as any;
   if (typeof value === 'string') {
     try {
@@ -51,8 +54,19 @@ export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?:
   }
   const rows = value?.recipients || value?.destinations;
   const paid = Array.isArray(rows)
-    ? payableRecipients(rows as { address?: string }[]).filter((r) => Boolean(r.address))
+    ? payableRecipients(rows as PaidRow[]).filter((r) => Boolean(r.address))
     : [];
   if (paid.length > 0) return paid;
   return item.v4vRecipient ? [{ address: item.v4vRecipient }] : [];
+}
+
+/** Nodes that closed all their channels: a keysend to one finds no route. Read on 2026-12-21. */
+const CLOSED_NODES = new Set([
+  '030a58b8653d32b99200a2334cfe913e51dc7d155aa0116c176657a4f1722677a3', // getalby.com, since 2026-06
+  '036057de949c308f3f0116a3b993d4cf3de35dc312f11c961ac4f81ac78512fd7e', // WavlakeA, Wavlake's first node
+]);
+
+/** Can at least one row of the item's value block receive a payment? */
+export function canBePaid(item: { v4vRecipient?: string | null; v4vValue?: unknown }): boolean {
+  return valueRecipients(item).some((r) => !CLOSED_NODES.has(r.address!.trim().toLowerCase()));
 }

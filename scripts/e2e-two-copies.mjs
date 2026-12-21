@@ -8,8 +8,9 @@
  *
  * The catalog is Longy's real one of that day (scripts/fixtures/longy-catalog.json: public titles,
  * ids and feed URLs) plus made-up albums: an artist with one copy of each album, a new copy that is
- * not ready, a pair that nobody confirmed (lib/catalog/self-hosted-artists.ts), and one Henrik
- * Flyman mirror. Songs and Lightning addresses are made up.
+ * not ready, one that pays only a closed node, two on Fountain (one with a time split), a pair that
+ * nobody confirmed (lib/catalog/self-hosted-artists.ts), and one Henrik Flyman mirror. Songs and
+ * Lightning addresses are made up.
  *
  * It runs the standalone server of a PRODUCTION build. Build first, and again after a code change:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
@@ -96,6 +97,18 @@ const others = [
     ['half-old', 'Shadow Test', 'https://wavlake.com/feed/music/half-old', ['One', 'Two']],
     ['half-new', 'Shadow Test', 'https://angelsjunkmusic.com/music/media/shadow-test/feed.xml', ['One']],
   ]),
+  // The new copy pays only the closed getalby.com node: the Wavlake copy stays the shown one.
+  ...byArtist('Anxious Observers', null, [
+    ['closed-old', 'No Route Home', 'https://wavlake.com/feed/music/closed-old', ['One']],
+    ['closed-new', 'No Route Home', 'https://hoverstone.com/PC2/closed-test.xml', ['One']],
+  ]),
+  // Fountain is a shared host: the copy pays the confirmed addresses only, and has no time split.
+  ...byArtist('Haleen', null, [
+    ['fountain-old', 'Waterfall', 'https://wavlake.com/feed/music/fountain-old', ['One']],
+    ['fountain-new', 'Waterfall', 'https://feeds.fountain.fm/fountain-new', ['One']],
+    ['split-old', 'Quarter Past', 'https://wavlake.com/feed/music/split-old', ['One']],
+    ['split-new', 'Quarter Past', 'https://feeds.fountain.fm/split-new', ['One']],
+  ]),
   // Nobody confirmed this artist's other host: both copies stay in every list.
   ...byArtist('Two Places', null, [
     ['places-wavlake', 'Unlisted Test', 'https://wavlake.com/feed/music/places-wavlake', ['Up', 'Down']],
@@ -119,12 +132,28 @@ const HIDDEN = {
   'f43057de-21aa-5e9e-a40f-555bbd1a29f6': 'longy-whos-your-boss',
   '6518226': '6a84b997-271a-520f-a782-1ce68d312c4f',
   'half-new': 'half-old',
+  'closed-new': 'closed-old',
+  'fountain-old': 'fountain-new',
 };
+const BOTH_STAY = ['places-other', 'places-wavlake', 'split-new', 'split-old'];
 const isHidden = (id) => id in HIDDEN || id === 'henrik-mirror';
 const longyShown = longy.filter((a) => !isHidden(a.id)).map((a) => a.id).sort();
 const wavlakeOnly = longy.filter((a) => !isHidden(a.id) && onWavlake(a.url));
 
 const payTo = (id) => ({ type: 'lightning', method: 'keysend', recipients: [{ name: id, type: 'lnaddress', address: `${id}@pay.example.com`, split: 100 }] });
+const haleen = {
+  type: 'lightning', method: 'lnaddress',
+  recipients: [['haleen@fountain.fm', 90], ['boostbot@fountain.fm', 10]].map(([address, split]) => ({ name: address, type: 'lnaddress', address, split })),
+};
+const PAYS = {
+  'fountain-new': haleen,
+  'split-new': haleen,
+  'closed-new': {
+    type: 'lightning', method: 'keysend',
+    recipients: [{ name: 'closed', type: 'node', address: '030a58b8653d32b99200a2334cfe913e51dc7d155aa0116c176657a4f1722677a3', split: 100 }],
+  },
+};
+const TIME_SPLITS = { 'split-new': [{ startTime: 0, duration: 60, remotePercentage: 100, remoteItem: { feedGuid: 'elsewhere', itemGuid: 'song' } }] };
 
 async function seed() {
   const db = new PrismaClient({ datasourceUrl: DB_URL });
@@ -145,7 +174,7 @@ async function seed() {
   await db.feed.createMany({
     data: catalog.map((a, i) => ({
       id: a.id, title: a.title, artist: a.artist, type: a.type, guid: a.guid, publisherId: a.publisher, originalUrl: a.url,
-      cdnUrl: a.url, status: 'active', medium: 'music', v4vValue: payTo(a.id), createdAt: at(100 + i), updatedAt: at(100 + i),
+      cdnUrl: a.url, status: 'active', medium: 'music', v4vValue: PAYS[a.id] ?? payTo(a.id), createdAt: at(100 + i), updatedAt: at(100 + i),
       oldestItemPubdate: at(i), lastFetched: at(100 + i),
     })),
   });
@@ -154,6 +183,7 @@ async function seed() {
       a.songs.map((title, n) => ({
         id: `${a.id}-song-${n}`, guid: `${a.id}-song-${n}`, title, artist: a.artist, album: a.title, feedId: a.id, duration: 200 + n,
         audioUrl: `https://songs.example.com/${a.id}/${n}.wav`, trackOrder: n + 1, publishedAt: at(n), createdAt: at(n), updatedAt: at(n),
+        valueTimeSplits: TIME_SPLITS[a.id],
       }))
     ),
   });
@@ -395,9 +425,10 @@ async function main() {
   }
   for (const [name, list] of Object.entries(lists)) {
     if (name === 'publisher API') continue; // Longy's own list.
-    check(['places-other', 'places-wavlake'].every((id) => list.includes(id)), `${name}: a pair that nobody confirmed stays, both copies`);
+    check(BOTH_STAY.every((id) => list.includes(id)), `${name}: a pair that nobody confirmed stays, both copies, also a Fountain copy with a time split`, BOTH_STAY.filter((id) => !list.includes(id)));
+    check(['closed-old', 'fountain-new'].every((id) => list.includes(id)), `${name}: the Wavlake copy when the new one pays a closed node, and the confirmed Fountain copy`);
   }
-  check(/\[superseded-copies\].*nobody confirmed.*\["places-wavlake","places-other"\]/.test(serverLog()), 'the server log names that pair');
+  check(/\[superseded-copies\].*nobody confirmed.*2 in all/.test(serverLog()) && ['["places-wavlake","places-other"]', '["split-old","split-new"]'].every((pair) => serverLog().includes(pair)), 'the server log names those two pairs');
   for (const name of ['home grid', 'albums']) {
     check(lists[name].includes('henrik-own') && lists[name].includes('stay-3') && lists[name].includes('longy-potential'), `${name}: Henrik's own album, and one title by two artists, stay`);
   }

@@ -1,6 +1,6 @@
 import { isBlacklistedFeedId, isBlacklistedFeedUrl, isHenrikFlymanWavlakeMirror } from '../feed-exclusions';
 import { isWavlakeFeedUrl } from '../feeds/reparse-plan';
-import { artistKey, looseTitleKey, titleKey, valueRecipients, type AlbumCopy, type CopySong } from './copy-keys';
+import { artistKey, canBePaid, looseTitleKey, titleKey, type AlbumCopy, type CopySong } from './copy-keys';
 import { isConfirmedCopy, SELF_HOSTED_ARTISTS, type SelfHostedArtist } from './self-hosted-artists';
 
 export type { AlbumCopy, CopySong };
@@ -24,7 +24,7 @@ export type { AlbumCopy, CopySong };
  * reported.
  *
  * The confirmed copy takes the place only when it is usable: at least one song with audio, a value
- * block that can be paid, and not fewer songs than the Wavlake copy. If not, the Wavlake copy stays
+ * block that can be paid (not only closed nodes), and not fewer songs than the Wavlake copy. If not, the Wavlake copy stays
  * the shown one, and the unfinished copy waits out of the lists until it is ready.
  *
  * Hidden means "not in a list". A direct link, a favorite, a playlist, a boost and a Nostr
@@ -68,7 +68,6 @@ function toCopy(row: AlbumCopy, artists: readonly SelfHostedArtist[]): Copy {
     const key = looseTitleKey(song.title || '');
     return isLive ? key.replace(/\s*\blive\b/g, '').trim() : key;
   };
-  const canBePaid = (item: AlbumCopy | CopySong) => valueRecipients(item).length > 0;
   return {
     id: row.id,
     createdAt: row.createdAt,
