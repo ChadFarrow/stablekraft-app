@@ -32,6 +32,21 @@ export const PUBLISHER_HANDOVERS: readonly PublisherHandover[] = [
   },
 ];
 
+const HANDOVER_FEEDS = new Set(PUBLISHER_HANDOVERS.map((entry) => entry.feedUrl));
+
+/**
+ * Which publisher row stands for an artist who has more than one (the artist card): the row that
+ * follows a handover, then the oldest row. The host decides nothing by itself: a publisher feed on
+ * another host is confirmed by the list above, and not by the artist's name in it.
+ */
+export function byHandoverThenAge(
+  a: { originalUrl: string; createdAt: Date },
+  b: { originalUrl: string; createdAt: Date }
+): number {
+  const handedOver = (row: { originalUrl: string }) => Number(HANDOVER_FEEDS.has(row.originalUrl));
+  return handedOver(b) - handedOver(a) || a.createdAt.getTime() - b.createdAt.getTime();
+}
+
 export interface HandoverDeps {
   db: Pick<PrismaClient, 'feed' | '$transaction'>;
   /** The feed's text; throws when the host does not answer 200. */

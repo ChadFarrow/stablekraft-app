@@ -40,7 +40,7 @@ export function looseTitleKey(title: string): string {
 }
 
 /** The rows of a value block that are paid and have an address; empty when nobody can be paid. */
-export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?: unknown }): { address?: string; split?: unknown }[] {
+export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?: unknown }): { address?: string }[] {
   let value = item.v4vValue as any;
   if (typeof value === 'string') {
     try {
@@ -51,8 +51,8 @@ export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?:
   }
   const rows = value?.recipients || value?.destinations;
   const paid = Array.isArray(rows)
-    ? payableRecipients(rows as { address?: string; split?: unknown }[]).filter((r) => Boolean(r.address))
+    ? payableRecipients(rows as { address?: string }[]).filter((r) => Boolean(r.address))
     : [];
   if (paid.length > 0) return paid;
-  return item.v4vRecipient ? [{ address: item.v4vRecipient, split: 100 }] : [];
+  return item.v4vRecipient ? [{ address: item.v4vRecipient }] : [];
 }

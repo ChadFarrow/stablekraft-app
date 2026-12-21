@@ -198,10 +198,10 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   common, because the single "X" of an album "X" is its own release. The other copy must have songs with audio, a
   value block that can be paid, and not fewer songs; otherwise the Wavlake copy stays the shown one.
   **Only for a confirmed artist** (`SELF_HOSTED_ARTISTS` in `lib/catalog/self-hosted-artists.ts`: the artist, the place
-  of the feeds, and on a shared host such as Fountain the address with the main share). A name and a title do not prove
-  who published a feed, so a person looks at the new host and adds the artist. A pair that is not on the list hides
-  nothing, also in the grid, and the server log names it: `[superseded-copies] both copies are shown`. When an artist
-  moves to a new host, add an entry.
+  of the feeds, and on a shared host such as Fountain every address that is paid; another address in any share, and the
+  copy is not confirmed). A name and a title do not prove who published a feed, so a person looks at the new host and
+  adds the artist. A pair that is not on the list hides nothing, also in the grid, and the server log names it:
+  `[superseded-copies] both copies are shown`. When an artist moves to a new host, add an entry.
   **Hidden means "not in a list".** `/api/albums/[slug]`, favorites, playlists, boosts, the OPML and the admin lists do
   not ask the rule, so a link to the hidden copy opens it and a boost there pays that copy's own splits. A list drops
   the hidden copy only when the shown one is in the same list (`visibleCopies`); a search in SQL excludes by id, so
@@ -219,5 +219,7 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   in `lib/feeds/declared-guid.ts`). No automatic takeover: any feed can declare any GUID, and Podcast Index takes a
   new URL for one from anyone. Nightly Step 5 applies the list first: the two rows change URLs, so ids, GUIDs,
   favorites and Nostr references stay, and the second row keeps reading the Wavlake list. New Wavlake albums also come
-  in through Step 5b, which searches by artist name. The artist page's heading is the row's `artist`, as on the artist
-  card, and only then the feed's title: Longy's row is titled "Longy - Everything" after its first reparse.
+  in through Step 5b, which searches by artist name. For the artist card, a row that follows a handover goes before the
+  others, and then the oldest row (`byHandoverThenAge`); the host alone decides nothing. The artist
+  page's heading is the row's `artist`, as on the artist card, and only then the feed's title: Longy's row is titled
+  "Longy - Everything" after its first reparse.

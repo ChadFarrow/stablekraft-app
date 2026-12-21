@@ -17,35 +17,37 @@ export interface SelfHostedArtist {
   /** The start of the feed's URL, with the slash at the end: the artist's own host, or their folder. */
   from: string;
   /**
-   * The address with the main share. Needed on a shared host (Fountain): the location does not name
-   * the artist there, and the address does.
+   * Needed on a shared host (Fountain): the location does not name the artist there, and the
+   * addresses do. The artist's own address first, then any other one that the artist pays. A copy
+   * that pays an address outside this list, in any share, is not confirmed.
    */
-  pays?: string;
+  pays?: readonly string[];
 }
 
 const FOUNTAIN = 'https://feeds.fountain.fm/';
+/** Fountain's own share, which it adds to every block. */
+const FOUNTAIN_FEE = 'boostbot@fountain.fm';
 
 export const SELF_HOSTED_ARTISTS: readonly SelfHostedArtist[] = [
   { artist: 'Angels Junk', from: 'https://angelsjunkmusic.com/' },
   { artist: 'Anxious Observers', from: 'https://hoverstone.com/PC2/' },
-  { artist: 'Ben Kai', from: FOUNTAIN, pays: 'lorenzodemedici@fountain.fm' },
-  { artist: 'Haleen', from: FOUNTAIN, pays: 'haleen@fountain.fm' },
+  { artist: 'Ben Kai', from: FOUNTAIN, pays: ['lorenzodemedici@fountain.fm', FOUNTAIN_FEE] },
+  { artist: 'Haleen', from: FOUNTAIN, pays: ['haleen@fountain.fm', FOUNTAIN_FEE] },
   { artist: 'Let Em Riot', from: 'https://s3.us-east-1.amazonaws.com/rss.letemriot.com/' },
   { artist: 'Longy', from: 'https://headstarts.uk/msp/longy/' },
-  { artist: 'Lucas Maddy', from: FOUNTAIN, pays: 'user18659677@fountain.fm' },
-  { artist: 'Perceptronik', from: FOUNTAIN, pays: 'user69955399@fountain.fm' },
-  { artist: 'Prosperous Soul', from: FOUNTAIN, pays: 'prosperous7soul@fountain.fm' },
-  { artist: 'Rampage Boys', from: FOUNTAIN, pays: 'rampageboys@fountain.fm' },
+  { artist: 'Lucas Maddy', from: FOUNTAIN, pays: ['user18659677@fountain.fm', FOUNTAIN_FEE] },
+  { artist: 'Perceptronik', from: FOUNTAIN, pays: ['user69955399@fountain.fm', FOUNTAIN_FEE] },
+  { artist: 'Prosperous Soul', from: FOUNTAIN, pays: ['prosperous7soul@fountain.fm', 'phantompower@strike.me', FOUNTAIN_FEE] },
+  { artist: 'Rampage Boys', from: FOUNTAIN, pays: ['rampageboys@fountain.fm', FOUNTAIN_FEE] },
   { artist: "Rock'n'Roll Breakheart", from: 'https://rocknrollbreakheart.com/' },
   { artist: "Rock'n'Roll Submarines", from: 'https://rocknrollbreakheart.com/' },
-  { artist: 'Steered', from: FOUNTAIN, pays: 'user60552216@fountain.fm' },
+  { artist: 'Steered', from: FOUNTAIN, pays: ['user60552216@fountain.fm', FOUNTAIN_FEE] },
 ];
 
-/** Does this address hold more than half of the block? */
-function isMainPayee(block: { address?: string; split?: unknown }[], address: string): boolean {
-  const total = block.reduce((sum, r) => sum + (Number(r.split) || 0), 0);
-  const own = block.reduce((sum, r) => sum + (r.address?.trim().toLowerCase() === address ? Number(r.split) || 0 : 0), 0);
-  return own * 2 > total;
+/** Is every row of the block paid to a confirmed address, with the artist among them? */
+function paysOnly(block: { address?: string }[], [artist, ...others]: readonly string[]): boolean {
+  const paid = block.map((r) => r.address?.trim().toLowerCase() ?? '');
+  return paid.includes(artist) && paid.every((address) => address === artist || others.includes(address));
 }
 
 /** Is this copy one that a confirmed artist publishes at the confirmed place? */
@@ -54,13 +56,14 @@ export function isConfirmedCopy(
   artists: readonly SelfHostedArtist[] = SELF_HOSTED_ARTISTS
 ): boolean {
   if (!URL.canParse(row.originalUrl)) return false;
-  const url = new URL(row.originalUrl).href; // `..` and an upper-case host are resolved here.
+  const { href: url, pathname } = new URL(row.originalUrl); // `..` and an upper-case host are resolved here.
+  if (/%(?:2f|5c)/i.test(pathname)) return false; // An encoded slash is not.
   const key = artistKey(row);
   return artists.some(({ artist, from, pays }) => {
     if (titleKey(artist) !== key || !url.startsWith(from)) return false;
     if (!pays) return true;
     // Every value block in the feed: a boost can pay a song's own block.
     const blocks = [row, ...row.songs].map(valueRecipients).filter((block) => block.length > 0);
-    return blocks.length > 0 && blocks.every((block) => isMainPayee(block, pays));
+    return blocks.length > 0 && blocks.every((block) => paysOnly(block, pays));
   });
 }

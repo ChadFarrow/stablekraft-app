@@ -3,7 +3,7 @@ import { test, mock, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyPublisherHandovers, PUBLISHER_HANDOVERS, type HandoverDeps } from './publisher-handover';
+import { applyPublisherHandovers, byHandoverThenAge, PUBLISHER_HANDOVERS, type HandoverDeps } from './publisher-handover';
 import { declaredGuidFields } from './declared-guid';
 import { isWavlakeFeedUrl } from './reparse-plan';
 
@@ -198,4 +198,16 @@ test('every reparse that writes a declared GUID goes through the guard', () => {
     assert.ok(source.includes('await declaredGuidFields('), file);
     assert.ok(!source.includes('{ guid: parsedFeed.podcastGuid }'), file);
   }
+});
+
+test('the artist card: the row that follows a handover, then the oldest row, never a host by itself', () => {
+  const row = (id: string, originalUrl: string, day: number) => ({ id, originalUrl, createdAt: new Date(Date.UTC(2026, 1, day)) });
+  const first = (...list: ReturnType<typeof row>[]) => [...list].sort(byHandoverThenAge)[0].id;
+  const wavlake = row('wavlake', WAVLAKE, 11);
+  const newer = row('newer', 'https://feeds.example.net/longy.xml', 20);
+  const handedOver = row('handed-over', PUBLISHER_HANDOVERS[0].feedUrl, 12);
+  assert.equal(first(newer, wavlake), 'wavlake');
+  assert.equal(first(newer, wavlake, handedOver), 'handed-over');
+  assert.equal(first(handedOver, wavlake), first(wavlake, handedOver));
+  assert.match(readFileSync(join(process.cwd(), 'app/api/publishers/route.ts'), 'utf8'), /publisherFeeds\.sort\(byHandoverThenAge\)/);
 });

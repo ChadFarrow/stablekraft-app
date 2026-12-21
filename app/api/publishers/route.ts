@@ -3,7 +3,7 @@ import { corsHeaders } from '@/lib/cors';
 import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
 import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
-import { isWavlakeFeedUrl } from '@/lib/feeds/reparse-plan';
+import { byHandoverThenAge } from '@/lib/feeds/publisher-handover';
 import { generateAlbumSlug } from '@/lib/url-utils';
 
 export async function GET(request: NextRequest) {
@@ -35,9 +35,8 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    // An artist with a publisher feed on Wavlake and one on another host gets one card, and the
-    // card is the other host's row: the same choice as for an album (lib/catalog/self-hosted-first.ts).
-    publisherFeeds.sort((a, b) => Number(isWavlakeFeedUrl(a.originalUrl)) - Number(isWavlakeFeedUrl(b.originalUrl)));
+    // An artist with more than one publisher feed gets one card: the first row below.
+    publisherFeeds.sort(byHandoverThenAge);
 
     console.log(`📊 Found ${publisherFeeds.length} publisher feeds`);
 

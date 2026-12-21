@@ -138,6 +138,8 @@ async function seed() {
         lastError: 'Unique constraint failed on the fields: (`guid`)',
       },
       { id: 'stay-putters', title: 'Stay Putters', artist: null, guid: 'stay-putters', originalUrl: 'https://wavlake.com/feed/artist/stay-putters', status: 'active' },
+      // A second feed with that artist's name, on a host that no handover names.
+      { id: 'stay-other', title: 'Stay Putters', artist: 'Stay Putters', guid: 'stay-other', originalUrl: 'https://stay-other.example.com/publisher.xml', status: 'active' },
     ].map((f, i) => ({ ...f, type: 'publisher', medium: 'publisher', createdAt: at(i), updatedAt: at(i), lastFetched: at(i) })),
   });
   await db.feed.createMany({
@@ -408,6 +410,8 @@ async function main() {
     check(cards.length === 1 && cards[0].id === id && cards[0].itemCount === longyByName.length, `one artist card, ${cards[0]?.itemCount} releases, row "${cards[0]?.id}"`, cards);
   };
   await artistCard('longy');
+  const stay = (await get('/api/publishers?limit=200')).publishers.filter((p) => p.title === 'Stay Putters').map((p) => p.id);
+  check(same(stay, ['stay-putters']), 'an artist with a second publisher feed that nobody confirmed keeps the first one on the card', stay);
 
   console.log('\n5. The hidden copy still opens and plays, with its own splits');
   for (const [hidden, shown] of [['53bf88e3-486c-537f-b531-c03e28e8bd71', 'longy-tape-up'], ['6518226', HIDDEN['6518226']]]) {

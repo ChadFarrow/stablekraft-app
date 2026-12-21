@@ -231,6 +231,7 @@ test('a pair that nobody confirmed hides nothing, in either direction, and is re
     { originalUrl: 'https://headstarts.uk.example.net/msp/longy/tape-up.xml' },
     { originalUrl: 'https://headstarts.uk/msp/longy/../someone-else/tape-up.xml' },
     { originalUrl: 'https://headstarts.uk/msp/someone-else/tape-up.xml' },
+    { originalUrl: 'https://headstarts.uk/msp/longy/..%2Fsomeone-else/tape-up.xml' },
   ]) {
     const { hidden, unconfirmed } = supersededCopies([w, copy('x', 'Tape Up', over)]);
     assert.deepEqual([...hidden], [], JSON.stringify(over));
@@ -247,7 +248,7 @@ test('a confirmed copy beside an unconfirmed one is the shown one', () => {
   assert.deepEqual(pairs(rows), { w: 's' });
 });
 
-test('on a host that anyone can use, the copy must also pay the confirmed address', () => {
+test('on a shared host, the copy must also pay the confirmed addresses and nobody else', () => {
   const block = (...rows: Array<[string, number]>) =>
     ({ recipients: rows.map(([address, split]) => ({ address, split, type: 'lnaddress' })) });
   const haleen = (v4vValue: unknown, over: Partial<AlbumCopy> = {}) =>
@@ -257,7 +258,9 @@ test('on a host that anyone can use, the copy must also pay the confirmed addres
   assert.deepEqual(pairs([w, haleen(real)]), { w: 's' });
   assert.deepEqual(pairs([w, haleen(JSON.stringify(real))]), { w: 's' });
   assert.deepEqual(pairs([w, haleen(block(['someone@fountain.fm', 90], ['haleen@fountain.fm', 10]))]), {});
-  assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 50], ['someone@fountain.fm', 50]))]), {}, 'half is not the main share');
+  assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 90], ['someone@fountain.fm', 10]))]), {}, 'any share of someone else');
+  assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 100], ['someone@fountain.fm', 0]))]), {}, 'a split of 0 is paid as 100');
+  assert.deepEqual(pairs([w, haleen(block(['boostbot@fountain.fm', 100]))]), {}, 'the artist is not paid');
   assert.deepEqual(pairs([w, haleen(null, { v4vRecipient: 'someone@fountain.fm' })]), {});
   const songPaysAnother = [{ ...songs('One')[0], v4vValue: block(['someone@fountain.fm', 100]) }, songs('Two')[0]];
   assert.deepEqual(pairs([w, haleen(real, { songs: songPaysAnother })]), {}, 'a song that pays someone else');
