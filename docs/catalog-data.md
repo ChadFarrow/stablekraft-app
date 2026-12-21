@@ -199,12 +199,14 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   value block that can be paid, and not fewer songs; otherwise the Wavlake copy stays the shown one. A block that pays
   only closed nodes (`CLOSED_NODES` in `copy-keys.ts`) cannot be paid: Anxious Observers' own copy paid only the old
   getalby.com node.
-  **Only for a confirmed artist** (`SELF_HOSTED_ARTISTS` in `lib/catalog/self-hosted-artists.ts`: the artist, the place
-  of the feeds, and on a shared host such as Fountain every address that is paid; with another address in any share, or a
-  time split, the copy is not confirmed). A name and a title do not prove who published a feed. A pair that is not on the
-  list hides nothing, also in the grid, and the server log names it: `[superseded-copies] both copies are shown`. Before
-  you add an artist, compare the song lengths and the sound of one song on both hosts, and look in the catalog if the new
-  address pays this artist only. The first 13 were checked so on 2026-12-21 (#380).
+  **Only for a confirmed artist** (`SELF_HOSTED_ARTISTS` in `lib/catalog/self-hosted-artists.ts`: the artist, the
+  place of the feeds, and on a shared host such as Fountain every address that is paid; with another address in any
+  share, a time split, or half or less for the artist, the copy is not confirmed). A name and a title do not prove who
+  published a feed. An unconfirmed copy never takes the place of a Wavlake copy, and the server log names the pair:
+  `[superseded-copies] both copies are shown`. The grid shows one tile for several copies that are all on Wavlake or
+  all elsewhere: the copy that the rule chose, else the one with more songs. Before you add an artist, compare the
+  song lengths and the sound of one song on both hosts, and look in the catalog if the new address pays this artist
+  only. The first 13 were checked so on 2026-12-21 (#380).
   **Hidden means "not in a list".** `/api/albums/[slug]`, favorites, playlists, boosts, the OPML and the admin lists do
   not ask the rule, so a link to the hidden copy opens it and a boost there pays that copy's own splits. A list drops
   the hidden copy only when the shown one is in the same list (`visibleCopies`); a search in SQL excludes by id, so

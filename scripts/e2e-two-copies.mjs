@@ -106,6 +106,8 @@ const others = [
   ...byArtist('Haleen', null, [
     ['fountain-old', 'Waterfall', 'https://wavlake.com/feed/music/fountain-old', ['One']],
     ['fountain-new', 'Waterfall', 'https://feeds.fountain.fm/fountain-new', ['One']],
+    // Nobody confirmed this one, and it has more songs: the grid still shows the confirmed copy.
+    ['fountain-other', 'Waterfall', 'https://two-places.example.com/waterfall.xml', ['One', 'Two']],
     ['split-old', 'Quarter Past', 'https://wavlake.com/feed/music/split-old', ['One']],
     ['split-new', 'Quarter Past', 'https://feeds.fountain.fm/split-new', ['One']],
   ]),
@@ -428,7 +430,8 @@ async function main() {
     check(BOTH_STAY.every((id) => list.includes(id)), `${name}: a pair that nobody confirmed stays, both copies, also a Fountain copy with a time split`, BOTH_STAY.filter((id) => !list.includes(id)));
     check(['closed-old', 'fountain-new'].every((id) => list.includes(id)), `${name}: the Wavlake copy when the new one pays a closed node, and the confirmed Fountain copy`);
   }
-  check(/\[superseded-copies\].*nobody confirmed.*2 in all/.test(serverLog()) && ['["places-wavlake","places-other"]', '["split-old","split-new"]'].every((pair) => serverLog().includes(pair)), 'the server log names those two pairs');
+  check(/\[superseded-copies\].*nobody confirmed.*3 in all/.test(serverLog()) && ['["places-wavlake","places-other"]', '["split-old","split-new"]', '["fountain-old","fountain-other"]'].every((pair) => serverLog().includes(pair)), 'the server log names those three pairs');
+  check(!lists['home grid'].includes('fountain-other') && lists.albums.includes('fountain-other'), 'home grid: one tile per host side, and the confirmed copy wins over one with more songs');
   for (const name of ['home grid', 'albums']) {
     check(lists[name].includes('henrik-own') && lists[name].includes('stay-3') && lists[name].includes('longy-potential'), `${name}: Henrik's own album, and one title by two artists, stay`);
   }

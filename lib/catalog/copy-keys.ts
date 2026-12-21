@@ -40,7 +40,7 @@ export function looseTitleKey(title: string): string {
     .trim();
 }
 
-type PaidRow = { address?: string; type?: string };
+type PaidRow = { address: string; type?: string; split?: unknown };
 
 /** The rows of a value block that are paid and have an address. */
 export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?: unknown }): PaidRow[] {
@@ -54,7 +54,7 @@ export function valueRecipients(item: { v4vRecipient?: string | null; v4vValue?:
   }
   const rows = value?.recipients || value?.destinations;
   const paid = Array.isArray(rows)
-    ? payableRecipients(rows as PaidRow[]).filter((r) => Boolean(r.address))
+    ? payableRecipients(rows as PaidRow[]).filter((r) => typeof r.address === 'string' && r.address !== '')
     : [];
   if (paid.length > 0) return paid;
   return item.v4vRecipient ? [{ address: item.v4vRecipient }] : [];
@@ -68,5 +68,5 @@ const CLOSED_NODES = new Set([
 
 /** Can at least one row of the item's value block receive a payment? */
 export function canBePaid(item: { v4vRecipient?: string | null; v4vValue?: unknown }): boolean {
-  return valueRecipients(item).some((r) => !CLOSED_NODES.has(r.address!.trim().toLowerCase()));
+  return valueRecipients(item).some((r) => !CLOSED_NODES.has(r.address.trim().toLowerCase()));
 }

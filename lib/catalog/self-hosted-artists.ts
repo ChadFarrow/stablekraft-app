@@ -1,3 +1,4 @@
+import { paidSplit } from '../lightning/fee-recipients';
 import { artistKey, titleKey, valueRecipients, type AlbumCopy } from './copy-keys';
 
 /**
@@ -22,7 +23,8 @@ export interface SelfHostedArtist {
   /**
    * Needed on a shared host (Fountain): the location does not name the artist there, and the
    * addresses do. The artist's own address first, then any other one that the artist pays. A copy
-   * that pays an address outside this list, in any share, is not confirmed.
+   * that pays an address outside this list, in any share, or the artist half or less, is not
+   * confirmed.
    */
   pays?: readonly string[];
 }
@@ -47,10 +49,18 @@ export const SELF_HOSTED_ARTISTS: readonly SelfHostedArtist[] = [
   { artist: 'Steered', from: FOUNTAIN, pays: ['user60552216@fountain.fm', FOUNTAIN_FEE] },
 ];
 
-/** Is every row of the block paid to a confirmed Lightning Address, with the artist among them? */
-function paysOnly(block: ReturnType<typeof valueRecipients>, [artist, ...others]: readonly string[]): boolean {
-  const paid = block.map((r) => (r.type === 'lnaddress' && r.address?.trim().toLowerCase()) || '');
-  return paid.includes(artist) && paid.every((address) => address === artist || others.includes(address));
+/** Is every row of the block paid to a confirmed Lightning Address, and more than half to the artist? */
+function paysOnly(block: ReturnType<typeof valueRecipients>, confirmed: readonly string[]): boolean {
+  let total = 0;
+  let toArtist = 0;
+  for (const row of block) {
+    const address = row.address.trim().toLowerCase();
+    if (row.type !== 'lnaddress' || !confirmed.includes(address)) return false;
+    const split = paidSplit(row.split);
+    total += split;
+    if (address === confirmed[0]) toArtist += split;
+  }
+  return toArtist * 2 > total;
 }
 
 /** Is this copy one that a confirmed artist publishes at the confirmed place? */

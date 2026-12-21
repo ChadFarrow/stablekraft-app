@@ -289,10 +289,13 @@ export async function GET(request: Request) {
     );
 
     // An album on Wavlake and on another host: one copy, by the shared rule (lib/catalog/self-hosted-first.ts).
-    const oneCopyAlbums = visibleCopies(showableAlbums, await supersededPromise);
+    const superseded = await supersededPromise;
+    const oneCopyAlbums = visibleCopies(showableAlbums, superseded);
+    const chosenCopies = new Set(superseded.values());
 
-    // Any other albums with the same title and artist: the one with more tracks. Wavlake and the other
-    // hosts apart, because a copy of the other side takes the place only by the rule above.
+    // Any other albums with the same title and artist: the copy that the rule above chose, else the one
+    // with more tracks. Wavlake and the other hosts apart, because a copy of the other side takes the
+    // place only by that rule.
     const deduplicatedAlbums = (() => {
       const seen = new Map<string, typeof oneCopyAlbums[0]>();
 
@@ -307,7 +310,8 @@ export async function GET(request: Request) {
           const existingTrackCount = existing.tracks?.length || 0;
           const newTrackCount = album.tracks?.length || 0;
 
-          if (newTrackCount > existingTrackCount) {
+          const chosen = Number(chosenCopies.has(album.id)) - Number(chosenCopies.has(existing.id));
+          if (chosen > 0 || (chosen === 0 && newTrackCount > existingTrackCount)) {
             if (process.env.NODE_ENV === 'development') {
               console.log(`🔄 Dedup: Replacing "${existing.title}" (${existingTrackCount} tracks) with (${newTrackCount} tracks)`);
             }

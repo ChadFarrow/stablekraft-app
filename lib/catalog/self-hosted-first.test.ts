@@ -260,6 +260,8 @@ test('on a shared host, the copy must also pay the confirmed addresses and nobod
   assert.deepEqual(pairs([w, haleen(block(['someone@fountain.fm', 90], ['haleen@fountain.fm', 10]))]), {});
   assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 90], ['someone@fountain.fm', 10]))]), {}, 'any share of someone else');
   assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 100], ['someone@fountain.fm', 0]))]), {}, 'a split of 0 is paid as 100');
+  assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 10], ['boostbot@fountain.fm', 90]))]), {}, 'the artist has the main share');
+  assert.deepEqual(pairs([w, haleen(block(['haleen@fountain.fm', 50], ['boostbot@fountain.fm', 0]))]), {}, 'counted with the split that is paid');
   assert.deepEqual(pairs([w, haleen(block(['boostbot@fountain.fm', 100]))]), {}, 'the artist is not paid');
   assert.deepEqual(pairs([w, haleen(null, { v4vRecipient: 'someone@fountain.fm' })]), {});
   const songPaysAnother = [{ ...songs('One')[0], v4vValue: block(['someone@fountain.fm', 100]) }, songs('Two')[0]];
@@ -285,6 +287,7 @@ test('a copy that pays only closed nodes is not usable, so the Wavlake copy is t
     });
   assert.deepEqual(pairs([w, own(block([ALBY, 5], [ALBY, 95]))]), { s: 'w' });
   assert.deepEqual(pairs([w, own(block([ALBY, 5], [OPEN, 95]))]), { w: 's' }, 'one open node is enough');
+  assert.deepEqual(pairs([w, own({ recipients: [{ address: 12345, split: 100, type: 'node' }] })]), { s: 'w' }, 'an address that is not text');
 });
 
 test('a Wavlake copy that came later hides no usable copy, however many songs it has', () => {
