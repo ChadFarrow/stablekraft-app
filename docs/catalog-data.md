@@ -188,3 +188,31 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   then got its id as `publisherId`. Five rows with tracks were made that way between February and April 2026 (Let Em
   Riot's "Graffiti" is one); the check stops new ones and changes no row. To find them: `type = 'publisher'` with
   tracks. Test: `lib/publisher-discovery.test.ts`.
+- **An album on Wavlake and on another host is shown once: the copy on the other host** (Chad, 2026-12-21). ONE rule,
+  `lib/catalog/self-hosted-first.ts`, answered by `getSupersededCopies()` (`superseded-copies.ts`, cached with the
+  catalog) and asked by every list: `albums-fast`, `albums`, `feeds/recent`, `search`, `tracks/search`,
+  `fuzzy-search`, `publishers`, `publishers/[id]`, `publishers-by-id`, `parsed-feeds` and the artist page. Until then
+  only `albums-fast` had it, and nine of Longy's albums stood twice on the artist page and in search. A new list of
+  albums asks it too. The match is the artist and the title (case and outer spaces do not matter); a title that is
+  equal only without "(Single)", "EP" and punctuation needs the same number of songs and half of the song titles in
+  common, because the single "X" of an album "X" is its own release. The other copy must have songs with audio, a
+  value block that can be paid, and not fewer songs; otherwise the Wavlake copy stays the shown one.
+  **Hidden means "not in a list".** `/api/albums/[slug]`, favorites, playlists, boosts, the OPML and the admin lists do
+  not ask the rule, so a link to the hidden copy opens it and a boost there pays that copy's own splits. A list drops
+  the hidden copy only when the shown one is in the same list (`visibleCopies`); a search in SQL excludes by id, so
+  its pages keep their size. On 2026-12-21 it covered 63 copies of 13 artists.
+  It is no platform filter (`catalog-display`): an album with no second copy always stays. On the artist page the rule
+  runs over the official releases and the artist matches together, because the shown copy can be in either list.
+  Two lessons from the browser test. A feed that no list shows (blacklisted, a Henrik Flyman mirror) must leave BEFORE
+  copies are compared: in `albums-fast` it could win and be dropped afterwards, and then the album was gone. And a list
+  of one `Feed.type` misses the copy to show when the two rows have different types: "New" lists `album` rows, and
+  the new copy of "Live at the 606 club" is `music`. Tests: `self-hosted-first.test.ts`, `npm run e2e:two-copies`.
+- **Two publisher feeds with one GUID: the row with the GUID follows the new host only by a hand-kept list**
+  (`PUBLISHER_HANDOVERS` in `lib/feeds/publisher-handover.ts`, 2026-12-21). `Feed.guid` is unique, so the second row's
+  whole nightly update failed ("Unique constraint failed on the fields: (`guid`)") and it stayed in error for eight
+  months. A reparse now keeps a publisher row's own GUID when another row holds the declared one (`declaredGuidFields`
+  in `lib/feeds/declared-guid.ts`). No automatic takeover: any feed can declare any GUID, and Podcast Index takes a
+  new URL for one from anyone. Nightly Step 5 applies the list first: the two rows change URLs, so ids, GUIDs,
+  favorites and Nostr references stay, and the second row keeps reading the Wavlake list. New Wavlake albums also come
+  in through Step 5b, which searches by artist name. The artist page's heading is the row's `artist`, as on the artist
+  card, and only then the feed's title: Longy's row is titled "Longy - Everything" after its first reparse.

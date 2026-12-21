@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { declaredGuidFields } from '@/lib/feeds/declared-guid';
 import { prisma } from '@/lib/prisma';
 import { parseRSSFeedWithSegments, calculateTrackOrder, detectTrackMediaType } from '@/lib/rss-parser-db';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
@@ -162,7 +163,7 @@ export async function POST(request: NextRequest) {
           category: parsedFeed.category,
           podcastCategories: parsedFeed.podcastCategories || [],
           explicit: parsedFeed.explicit,
-          ...(parsedFeed.podcastGuid && { guid: parsedFeed.podcastGuid }),
+          ...(await declaredGuidFields(prisma, { id, type }, parsedFeed.podcastGuid)),
           ...(parsedFeed.medium && { medium: parsedFeed.medium.toLowerCase() }),
           v4vRecipient: parsedFeed.v4vRecipient,
           v4vValue: parsedFeed.v4vValue,

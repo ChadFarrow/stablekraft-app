@@ -1,6 +1,7 @@
 import type { Feed, Track } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { createFingerprintedCache, type RebuildReason } from './fingerprinted-cache';
+import type { SupersededCopies } from '@/lib/catalog/self-hosted-first';
 
 export interface FeedWithTracks extends Feed {
   Track: Track[];
@@ -83,6 +84,9 @@ export const apiAlbumsFeeds = createFingerprintedCache<Array<Feed & { Track: Tra
   cacheOptions('api-albums')
 );
 
+/** Which album copies the lists leave out (`getSupersededCopies`, lib/catalog/superseded-copies.ts). */
+export const supersededCopiesCache = createFingerprintedCache<SupersededCopies>(cacheOptions('superseded-copies'));
+
 interface PlaylistCacheState {
   playlistData: any[] | null;
   playlistTimestamp: number;
@@ -101,6 +105,7 @@ export function invalidateAlbumsFastCache(): void {
   albumsFastCatalog.invalidate();
   albumsFastPodcasts.invalidate();
   apiAlbumsFeeds.invalidate();
+  supersededCopiesCache.invalidate();
   playlistState.playlistData = null;
   playlistState.playlistTimestamp = 0;
 }

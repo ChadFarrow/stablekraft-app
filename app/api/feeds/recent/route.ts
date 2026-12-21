@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { compressedJson } from '@/lib/compressed-json';
 import { albumFeedSelect, feedToAlbum } from '@/lib/catalog/album-shape';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
 import { getPlaylistUrls, getAllPlaylistIds } from '@/lib/playlist/configs';
 import {
@@ -20,7 +22,7 @@ import {
 // podcasts like Homegrown Hits, Two For Tunestr, MMM, BAB) — users browse those
 // via the Podcasts filter or playlist pages.
 //
-// Four exclusion layers:
+// Five exclusion layers:
 //   1. type='album' query filter — drops correctly-typed podcasts.
 //   2. PLAYLIST_SOURCE_FEED_URLS — drops curated-playlist source podcasts (HGH,
 //      MMM, etc.) still mis-typed as 'album' in the DB.
@@ -30,6 +32,8 @@ import {
 //      any publisher row flagged musicShowOnly. Without this, curated-playlist
 //      refreshes that auto-mint album feeds for remoteItem references push
 //      MSO-flagged artists back to the top of "New" with a fresh createdAt.
+//   5. One copy of an album that is on Wavlake and on another host
+//      (lib/catalog/self-hosted-first.ts).
 //
 // Pagination via `offset` so the client can infinite-scroll like other filters.
 // We fetch all eligible feeds' metadata once (cheap — id/createdAt/url/title/
@@ -43,13 +47,21 @@ export async function GET(request: Request) {
     const limit = Math.min(parseInt(searchParams.get('limit') || '50'), 200);
     const offset = Math.max(parseInt(searchParams.get('offset') || '0'), 0);
 
+    // The other host's copy of a hidden Wavlake album can be `music` where the Wavlake one is `album`
+    // (Longy's "Live at the 606 club"), and it is the copy to show.
+    const superseded = await getSupersededCopies();
+    const listed = {
+      status: 'active', markedDead: false, blocked: false,
+      OR: [{ type: 'album' }, { id: { in: [...superseded.values()] } }],
+    };
+
     // Fetch with lastNewTrackAt; fall back gracefully if the migration hasn't
     // been applied yet (column missing → Prisma errors → catch uses createdAt only).
     type LightFeed = { id: string; createdAt: Date; lastNewTrackAt: Date | null; originalUrl: string | null; title: string; artist: string | null };
     let lightFeeds: LightFeed[];
     try {
       lightFeeds = await prisma.feed.findMany({
-        where: { status: 'active', type: 'album', markedDead: false, blocked: false },
+        where: listed,
         select: {
           id: true,
           createdAt: true,
@@ -63,7 +75,7 @@ export async function GET(request: Request) {
     } catch (e) {
       console.warn('[lastNewTrackAt] read failed — migration may be pending, falling back to createdAt-only sort:', e instanceof Error ? e.message : e);
       const feeds = await prisma.feed.findMany({
-        where: { status: 'active', type: 'album', markedDead: false, blocked: false },
+        where: listed,
         select: { id: true, createdAt: true, originalUrl: true, title: true, artist: true },
         orderBy: { createdAt: 'desc' },
       });
@@ -98,7 +110,7 @@ export async function GET(request: Request) {
     // exclusion uses the normalized helper because curated podcast URLs were
     // imported through varying paths and string-equality misses casing/trailing
     // differences (caught Mutton, Mead & Music slipping through).
-    const eligible = lightFeeds.filter(
+    const allowed = lightFeeds.filter(
       (f) =>
         !playlistIds.has(f.id) &&
         !blacklistedIds.has(f.id) &&
@@ -116,6 +128,7 @@ export async function GET(request: Request) {
         !isHenrikFlymanWavlakeMirror({ artist: f.artist, feedUrl: f.originalUrl }) &&
         !msoArtistKeys.has((f.artist || '').trim().toLowerCase())
     );
+    const eligible = visibleCopies(allowed, superseded);
 
     // Sort by most recent activity: new-track additions float existing albums to the top
     // alongside newly minted feeds. lastNewTrackAt is only set when a genuinely new

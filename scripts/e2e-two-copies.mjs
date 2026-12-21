@@ -1,0 +1,468 @@
+/**
+ * npm run e2e:two-copies
+ *
+ * Browser test for lib/catalog/self-hosted-first.ts (2026-12-21): an album on Wavlake and on another
+ * host is shown once, as the copy on the other host, in every list, and the hidden copy still opens
+ * and plays with its own splits. Also nightly Step 5, which hands Longy's publisher row over to the
+ * feed that is not on Wavlake (lib/feeds/publisher-handover.ts).
+ *
+ * The catalog is Longy's real one of that day (scripts/fixtures/longy-catalog.json: public titles,
+ * ids and feed URLs) plus a made-up artist with one copy of each album, one whose new copy is not
+ * ready, and one Henrik Flyman mirror. Songs and Lightning addresses are made up.
+ *
+ * It runs the standalone server of a PRODUCTION build. Build first, and again after a code change:
+ *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
+ * Everything is on loopback: a throwaway Postgres database, and the server has no socket and no DNS beyond this
+ * machine. The two real publisher feed URLs are answered here: a preload sends a `fetch` for
+ * headstarts.uk or wavlake.com to the local feed server. The browser reaches the app only; its song
+ * requests are answered in the test, and any other request is aborted and fails the test.
+ *
+ * E2E_SHOTS=<folder> saves screenshots of the artist page and the search.
+ *
+ * Needs: a local Postgres (Homebrew's is started and stopped if none answers; set E2E_PGDATA for
+ * another data directory), Google Chrome (CHROME_PATH), and ports 3001 and 8768 free.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { findChrome } from '../lib/probe-chrome.mjs';
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-two-copies-'));
+const require = createRequire(path.join(ROOT, 'package.json'));
+const puppeteer = require('puppeteer-core');
+const { PrismaClient } = require('@prisma/client');
+
+const DB = 'sk_two_copies_e2e';
+// Loopback only: never production.
+const DB_URL = (() => {
+  const u = new URL(process.env.E2E_DATABASE_URL || `postgresql://${os.userInfo().username}@localhost:5432/postgres`);
+  if (!['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error(`refusing ${u.hostname}: loopback only`);
+  u.pathname = `/${DB}`;
+  return u.toString();
+})();
+const PGUSER = decodeURIComponent(new URL(DB_URL).username);
+const PGDATA =
+  process.env.E2E_PGDATA ||
+  ['/opt/homebrew/var/postgresql@14', '/opt/homebrew/var/postgresql@16', '/usr/local/var/postgresql@14'].find((d) =>
+    fs.existsSync(path.join(d, 'PG_VERSION'))
+  );
+const CHROME = process.env.CHROME_PATH || findChrome();
+if (!CHROME) {
+  console.error('No Chrome found. Set CHROME_PATH.');
+  process.exit(2);
+}
+const APP = 'http://127.0.0.1:3001';
+const FEED_PORT = 8768;
+const DIST = path.join(ROOT, '.next-build');
+const ADMIN = crypto.randomBytes(24).toString('hex');
+const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION_ID || 'e2e'}-two-copies`);
+const SHOTS = process.env.E2E_SHOTS;
+
+const cleanups = [];
+let failures = 0;
+const check = (cond, m, detail) => {
+  if (!cond) failures++;
+  console.log(`  ${cond ? '✔' : '✖'} ${m}${cond || detail === undefined ? '' : `\n      ${JSON.stringify(detail).slice(0, 600)}`}`);
+};
+const run = (cmd, args, env = {}, stdio) => {
+  const r = spawnSync(cmd, args, { cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8', stdio });
+  return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || '') };
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// --- the catalog ---------------------------------------------------------------
+const GUID = '4d25f0dd-9270-4fb7-8aeb-ddd4a5213585';
+const WAVLAKE_LIST = `https://wavlake.com/feed/artist/${GUID}`;
+const NEW_LIST = 'https://headstarts.uk/msp/publisher-feeds/longy-everything-publisher-feed.xml';
+const onWavlake = (url) => /^https:\/\/(www\.)?wavlake\.com\//.test(url);
+const longy = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/fixtures/longy-catalog.json'), 'utf8'));
+const byArtist = (artist, publisher, albums) =>
+  albums.map(([id, title, url, songs]) => ({ id, title, artist, type: 'album', guid: id, publisher, url, songs }));
+const others = [
+  // Did not move: three albums, one copy of each.
+  ...byArtist('Stay Putters', 'stay-putters', [
+    ['stay-1', 'First Light', 'https://wavlake.com/feed/music/stay-1', ['Dawn', 'Noon']],
+    ['stay-2', 'Second Light', 'https://wavlake.com/feed/music/stay-2', ['Dusk']],
+    ['stay-3', 'Potential', 'https://wavlake.com/feed/music/stay-3', ['Potential']],
+  ]),
+  // The new copy has one song of two: the Wavlake copy stays the shown one.
+  ...byArtist('Half Moved', null, [
+    ['half-old', 'Shadow Test', 'https://wavlake.com/feed/music/half-old', ['One', 'Two']],
+    ['half-new', 'Shadow Test', 'https://half-moved.example.com/shadow.xml', ['One']],
+  ]),
+  ...byArtist('Henrik Flyman', null, [
+    ['henrik-own', 'Unbreakable Test', 'https://henrikflyman.com/unbreakable-test.xml', ['Alpha']],
+    ['henrik-mirror', 'Unbreakable Test', 'https://wavlake.com/feed/music/henrik-mirror', ['Alpha', 'Beta']],
+  ]),
+];
+const catalog = [...longy, ...others];
+/** Hidden copy -> shown copy, written out by hand: the answer the rule must give. */
+const HIDDEN = {
+  '93e3c7fe-a851-5c4c-8955-6a04f0f44edc': 'longy-bringing-it-all-back-home-to-you-now',
+  '6b111f5d-3cc8-5af7-8640-152ca2f5c031': 'longy-katherines-wheel',
+  'bdb18396-bb6d-50a8-8250-4d0814153eac': 'longy-live-at-the-606-club',
+  '6420990': 'longy-love-schizophrenia',
+  '53bf88e3-486c-537f-b531-c03e28e8bd71': 'longy-tape-up',
+  'b8619983-c00a-5161-9fe6-6028530e1bda': 'longy-the-underclass',
+  'trust-in-life-single-1768077942419': 'longy-trust-in-life',
+  'f43057de-21aa-5e9e-a40f-555bbd1a29f6': 'longy-whos-your-boss',
+  '6518226': '6a84b997-271a-520f-a782-1ce68d312c4f',
+  'half-new': 'half-old',
+};
+const isHidden = (id) => id in HIDDEN || id === 'henrik-mirror';
+const longyShown = longy.filter((a) => !isHidden(a.id)).map((a) => a.id).sort();
+const wavlakeOnly = longy.filter((a) => !isHidden(a.id) && onWavlake(a.url));
+
+const payTo = (id) => ({ type: 'lightning', method: 'keysend', recipients: [{ name: id, type: 'lnaddress', address: `${id}@pay.example.com`, split: 100 }] });
+
+async function seed() {
+  const db = new PrismaClient({ datasourceUrl: DB_URL });
+  const at = (i) => new Date(Date.UTC(2026, 5, 1, 0, i));
+  await db.feed.createMany({
+    data: [
+      { id: 'longy', title: 'Longy', artist: null, guid: GUID, originalUrl: WAVLAKE_LIST, cdnUrl: WAVLAKE_LIST, status: 'active' },
+      {
+        id: 'longy-longy-everything', title: 'Longy - Everything', artist: 'Longy', originalUrl: NEW_LIST, cdnUrl: NEW_LIST,
+        guid: '9483051f-7532-493f-b582-950b412f596d', status: 'error',
+        lastError: 'Unique constraint failed on the fields: (`guid`)',
+      },
+      { id: 'stay-putters', title: 'Stay Putters', artist: null, guid: 'stay-putters', originalUrl: 'https://wavlake.com/feed/artist/stay-putters', status: 'active' },
+    ].map((f, i) => ({ ...f, type: 'publisher', medium: 'publisher', createdAt: at(i), updatedAt: at(i), lastFetched: at(i) })),
+  });
+  await db.feed.createMany({
+    data: catalog.map((a, i) => ({
+      id: a.id, title: a.title, artist: a.artist, type: a.type, guid: a.guid, publisherId: a.publisher, originalUrl: a.url,
+      cdnUrl: a.url, status: 'active', medium: 'music', v4vValue: payTo(a.id), createdAt: at(100 + i), updatedAt: at(100 + i),
+      oldestItemPubdate: at(i), lastFetched: at(100 + i),
+    })),
+  });
+  await db.track.createMany({
+    data: catalog.flatMap((a) =>
+      a.songs.map((title, n) => ({
+        id: `${a.id}-song-${n}`, guid: `${a.id}-song-${n}`, title, artist: a.artist, album: a.title, feedId: a.id, duration: 200 + n,
+        audioUrl: `https://songs.example.com/${a.id}/${n}.wav`, trackOrder: n + 1, publishedAt: at(n), createdAt: at(n), updatedAt: at(n),
+      }))
+    ),
+  });
+  return db;
+}
+
+// --- the two publisher feeds, at their real URLs ---------------------------------
+const listXml = (title, items) => `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>${title}</title>
+    <itunes:author>Longy</itunes:author>
+    <podcast:guid>${GUID}</podcast:guid>
+    <podcast:medium>publisher</podcast:medium>
+${items.map((a) => `    <podcast:remoteItem medium="music" feedGuid="${a.guid}" feedUrl="${a.url.replace(/&/g, '&amp;')}"/>`).join('\n')}
+  </channel>
+</rss>`;
+const newItems = longy.filter((a) => !onWavlake(a.url));
+// As on 2026-12-21: another album carries the GUID of "Substitute" in the new list.
+const substitute = newItems.find((a) => a.id === 'longy-substitute');
+const FEEDS = {
+  [WAVLAKE_LIST]: listXml('Longy', longy.filter((a) => onWavlake(a.url))),
+  [NEW_LIST]: listXml('Longy - Everything', [...newItems, { ...substitute, url: 'https://headstarts.uk/msp/longy/if-your-love/if-your-love.xml' }]),
+};
+const FEED_HOSTS_ON_LOOPBACK = `
+const hosts = new Set(['headstarts.uk', 'wavlake.com', 'www.wavlake.com']);
+const dns = require('node:dns');
+const lookup = dns.promises.lookup;
+dns.promises.lookup = (host, options) => (hosts.has(host) ? Promise.resolve([{ address: '93.184.216.34', family: 4 }]) : lookup.call(dns.promises, host, options));
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (!hosts.has(URL.canParse(url) ? new URL(url).hostname : '')) return realFetch(input, init);
+  return realFetch('http://127.0.0.1:${FEED_PORT}/?u=' + encodeURIComponent(url), { headers: init && init.headers, signal: init && init.signal });
+};
+console.warn('feed hosts on loopback: on');
+`;
+
+const WAV = (() => {
+  const data = Buffer.alloc(8000 * 2 * 20); // 20 s of silence, 8 kHz mono
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22); h.writeUInt32LE(8000, 24); h.writeUInt32LE(16000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+})();
+
+/** The standalone server does not carry the static files; the Dockerfile copies them in the same way. */
+function prepareServer() {
+  if (!fs.existsSync(path.join(DIST, 'standalone/server.js'))) {
+    throw new Error('no production build: run `NEXT_DIST_DIR=.next-build npm run build` first');
+  }
+  fs.cpSync(path.join(DIST, 'static'), path.join(DIST, 'standalone/.next-build/static'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'public'), path.join(DIST, 'standalone/public'), { recursive: true });
+}
+
+async function main() {
+  // --- database -------------------------------------------------------------------
+  if (!run('pg_isready', ['-h', 'localhost', '-p', '5432']).ok) {
+    if (!PGDATA) throw new Error('no Postgres answers on loopback, and no Homebrew data directory was found (set E2E_PGDATA)');
+    const s = run('pg_ctl', ['-D', PGDATA, '-l', path.join(SCRATCH, 'pg.log'), '-w', 'start'], {}, 'ignore');
+    if (!s.ok) throw new Error(`pg_ctl start failed, see ${SCRATCH}/pg.log`);
+    cleanups.push(['stop Postgres', () => run('pg_ctl', ['-D', PGDATA, '-m', 'fast', 'stop'])]);
+  }
+  run('dropdb', ['-h', 'localhost', '-U', PGUSER, '--if-exists', DB]);
+  const created = run('createdb', ['-h', 'localhost', '-U', PGUSER, DB]);
+  if (!created.ok) throw new Error(`createdb failed: ${created.out}`);
+  cleanups.push(['drop database', () => run('dropdb', ['-h', 'localhost', '-U', PGUSER, '--if-exists', DB])]);
+  const pushed = run(path.join(ROOT, 'node_modules/.bin/prisma'), ['db', 'push', '--skip-generate'], { DATABASE_URL: DB_URL });
+  if (!pushed.ok) throw new Error(`db push: ${pushed.out}`);
+  run('psql', ['-h', 'localhost', '-U', PGUSER, '-d', DB, '-c', 'CREATE EXTENSION IF NOT EXISTS pg_trgm']);
+  const db = await seed();
+  cleanups.push(['disconnect', () => db.$disconnect()]);
+
+  // --- feed server and app ----------------------------------------------------------
+  const feedReads = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, APP).searchParams.get('u');
+    feedReads.push(url);
+    if (!FEEDS[url]) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+    res.end(FEEDS[url]);
+  });
+  await new Promise((r) => server.listen(FEED_PORT, '127.0.0.1', r));
+  cleanups.push(['stop feed server', () => server.close()]);
+
+  if (await fetch(APP).then(() => true, () => false)) throw new Error(`${APP} is in use: stop that server first`);
+  prepareServer();
+  const preload = path.join(SCRATCH, 'feed-hosts.cjs');
+  fs.writeFileSync(preload, FEED_HOSTS_ON_LOOPBACK);
+  const logFile = path.join(SCRATCH, 'next.log');
+  const log = fs.openSync(logFile, 'w');
+  const app = spawn(process.execPath, ['--require', preload, 'server.js'], {
+    cwd: path.join(DIST, 'standalone'),
+    stdio: ['ignore', log, log],
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      PORT: '3001',
+      HOSTNAME: '127.0.0.1',
+      DATABASE_URL: DB_URL,
+      ADMIN_SECRET: ADMIN,
+      SESSION_SECRET: crypto.randomBytes(48).toString('base64'),
+      // No socket beyond this machine: the server of a test posts nothing to a public host.
+      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
+    },
+  });
+  cleanups.push(['stop the server', () => app.kill('SIGTERM')]);
+  for (let i = 0; i < 60; i++) {
+    if (await fetch(`${APP}/api/version`).then((r) => r.ok, () => false)) break;
+    await sleep(500);
+  }
+  const serverLog = () => fs.readFileSync(logFile, 'utf8');
+  if (!serverLog().includes('loopback-only: on') || !serverLog().includes('feed hosts on loopback: on')) {
+    throw new Error(`the server runs without the network guard: ${serverLog().slice(0, 800)}`);
+  }
+  const get = async (p) => (await fetch(`${APP}${p}`)).json();
+  const post = async (p) => {
+    const r = await fetch(`${APP}${p}`, { method: 'POST', headers: { Authorization: `Bearer ${ADMIN}`, 'Content-Type': 'application/json' }, body: '{}' });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
+
+  // --- browser ----------------------------------------------------------------------
+  fs.rmSync(PROFILE, { recursive: true, force: true });
+  const crashpads = () =>
+    run('ps', ['-axo', 'pid=,ppid=,command=']).out.split('\n')
+      .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+      .filter((m) => m && m[3].includes('chrome_crashpad_handler'))
+      .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]) }));
+  const crashpadsBefore = new Set(crashpads().map((c) => c.pid));
+  const browser = await puppeteer.launch({
+    executablePath: CHROME,
+    headless: 'new',
+    args: ['--mute-audio', '--disable-features=MacAppCodeSignClone', '--autoplay-policy=no-user-gesture-required', `--user-data-dir=${PROFILE}`, '--no-first-run'],
+  });
+  cleanups.push(['close Chrome', async () => {
+    await browser.close();
+    fs.rmSync(PROFILE, { recursive: true, force: true });
+    await sleep(1000);
+    for (const c of crashpads()) {
+      if (c.ppid === 1 && !crashpadsBefore.has(c.pid)) { try { process.kill(c.pid); } catch {} }
+    }
+  }]);
+  const page = await browser.newPage();
+  await page.setBypassServiceWorker(true);
+  await page.setRequestInterception(true);
+  const songsAsked = [];
+  const refused = [];
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.hostname === 'songs.example.com') {
+      songsAsked.push(url.pathname);
+      return req.respond({ status: 200, contentType: 'audio/wav', headers: { 'Access-Control-Allow-Origin': '*' }, body: WAV });
+    }
+    if (['127.0.0.1', 'localhost'].includes(url.hostname) || ['data:', 'blob:'].includes(url.protocol)) return req.continue();
+    refused.push(url.origin);
+    return req.abort();
+  });
+  const phone = { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
+  const desktop = { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: false, hasTouch: false };
+  const open = async (p, viewport = desktop) => {
+    await page.setViewport(viewport);
+    await page.goto(`${APP}${p}`, { waitUntil: 'networkidle2', timeout: 60000 });
+    await sleep(1000);
+  };
+  /** The album ids that the page links to, once each, sorted. */
+  const albumLinks = () =>
+    page.evaluate(() => [...new Set([...document.querySelectorAll('main a[href^="/album/"], a[href^="/album/"]')].map((a) => decodeURIComponent(a.getAttribute('href').split('/album/')[1].split(/[?#]/)[0])))].sort());
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const shot = async (name) => {
+    if (!SHOTS) return;
+    fs.mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+  };
+  const twice = (ids) => ids.map((id) => catalog.find((a) => a.id === id)?.title.toLowerCase().trim()).filter((t, i, all) => all.indexOf(t) !== i);
+
+  const artistPage = async (label) => {
+    console.log(`\n${label}`);
+    for (const [size, viewport] of [['phone', phone], ['desktop', desktop]]) {
+      await open('/publisher/longy', viewport);
+      const ids = await albumLinks();
+      check(same(ids, longyShown), `${size}: the ${longyShown.length} releases, each once`, {
+        missing: longyShown.filter((id) => !ids.includes(id)), extra: ids.filter((id) => !longyShown.includes(id)),
+      });
+      const sizes = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+      check(sizes[0] <= sizes[1], `${size}: no sideways scroll (${sizes.join(' / ')})`);
+      await shot(`artist-${size}`);
+      const heading = await page.evaluate(() => document.querySelector('h1')?.textContent.trim());
+      check(heading === 'Longy', `${size}: the heading is the artist`, heading);
+    }
+    const ids = await albumLinks();
+    check(twice(ids).length === 0, 'no title twice', twice(ids));
+    check(wavlakeOnly.length === 9 && wavlakeOnly.every((a) => ids.includes(a.id)), `the ${wavlakeOnly.length} albums that only Wavlake has are there`);
+  };
+  await artistPage('1. The artist page of Longy');
+
+  console.log('\n2. An artist who did not move');
+  await open('/publisher/stay-putters');
+  check(same(await albumLinks(), ['stay-1', 'stay-2', 'stay-3']), 'all three albums stay', await albumLinks());
+
+  console.log('\n3. Search');
+  await open('/search?q=longy');
+  let ids = await albumLinks();
+  check(ids.length > 0 && !ids.some(isHidden) && twice(ids).length === 0, `the page shows ${ids.length} albums, no title twice`, ids.filter(isHidden));
+  await shot('search-desktop');
+  await open('/search?q=longy', phone);
+  await shot('search-phone');
+  const longyByName = longyShown.filter((id) => longy.find((a) => a.id === id).artist === 'Longy');
+  for (const fuzzy of ['true', 'false']) {
+    const { results } = await get(`/api/search?q=longy&limit=200&fuzzy=${fuzzy}`);
+    const albums = results.albums.map((a) => a.id);
+    check(longyByName.every((id) => albums.includes(id)) && !albums.some(isHidden), `API, fuzzy=${fuzzy}: every shown copy, no hidden copy (${albums.length})`, albums.filter(isHidden));
+    const songs = results.tracks.map((t) => t.feedId);
+    check(songs.length > 0 && !songs.some(isHidden), `API, fuzzy=${fuzzy}: ${songs.length} songs, none from a hidden copy`);
+    const artist = results.artists.find((a) => a.name === 'Longy');
+    check(artist?.albumCount === longyByName.length, `API, fuzzy=${fuzzy}: the artist has ${artist?.albumCount} releases`, artist);
+  }
+  const trackSearch = await get('/api/tracks/search?q=butterfly');
+  check(trackSearch.total > 0 && !trackSearch.all.some((t) => isHidden(t.feedId)), `track search: ${trackSearch.total} songs, none from a hidden copy`);
+  const half = (await get('/api/search?q=shadow%20test&type=albums')).results.albums.map((a) => a.id);
+  check(same(half, ['half-old']), 'a new copy with fewer songs: the Wavlake copy is the shown one', half);
+
+  console.log('\n4. The other lists');
+  const lists = {
+    'home grid': (await get('/api/albums-fast?limit=500&tier=all&filter=all')).albums.map((a) => a.feedId || a.id),
+    'New': (await get('/api/feeds/recent?limit=200')).albums.map((a) => a.feedId || a.id),
+    'albums': (await get('/api/albums?limit=0')).albums.map((a) => a.feedId || a.id),
+    'publisher API': (await get('/api/publishers/longy')).publisherItems.map((a) => a.feedGuid),
+    'parsed feeds': (await get('/api/parsed-feeds')).feeds.map((f) => f.id),
+  };
+  for (const [name, list] of Object.entries(lists)) {
+    // These two never dropped Henrik Flyman's mirrors, and his own rule stays as it is.
+    const gone = list.filter((id) => isHidden(id) && !(id === 'henrik-mirror' && ['albums', 'parsed feeds'].includes(name)));
+    check(list.length > 0 && gone.length === 0, `${name}: ${list.length} rows, no hidden copy`, gone);
+    const albumsOnly = name === 'New' ? wavlakeOnly.filter((a) => a.type === 'album') : wavlakeOnly;
+    check(albumsOnly.every((a) => list.includes(a.id)), `${name}: the Wavlake-only albums are there`, albumsOnly.filter((a) => !list.includes(a.id)).map((a) => a.id));
+  }
+  for (const name of ['home grid', 'albums']) {
+    check(lists[name].includes('henrik-own') && lists[name].includes('stay-3') && lists[name].includes('longy-potential'), `${name}: Henrik's own album, and one title by two artists, stay`);
+  }
+  await open('/');
+  ids = await albumLinks();
+  check(ids.length > 0 && !ids.some(isHidden), `the home page shows ${ids.length} albums, no hidden copy`, ids.filter(isHidden));
+
+  const artistCard = async (id) => {
+    const cards = (await get('/api/publishers?limit=200')).publishers.filter((p) => p.title === 'Longy');
+    check(cards.length === 1 && cards[0].id === id && cards[0].itemCount === longyByName.length, `one artist card, ${cards[0]?.itemCount} releases, row "${cards[0]?.id}"`, cards);
+  };
+  await artistCard('longy');
+
+  console.log('\n5. The hidden copy still opens and plays, with its own splits');
+  for (const [hidden, shown] of [['53bf88e3-486c-537f-b531-c03e28e8bd71', 'longy-tape-up'], ['6518226', HIDDEN['6518226']]]) {
+    for (const id of [hidden, shown]) {
+      const { album } = await get(`/api/albums/${id}`);
+      const pays = album?.v4vValue?.recipients?.map((r) => r.address);
+      check((album?.feedId || album?.id) === id && same(pays, [`${id}@pay.example.com`]), `/api/albums/${id}: this copy, and it pays its own recipient`, { id: album?.feedId, pays });
+    }
+    songsAsked.length = 0;
+    await open(`/album/${hidden}`, phone);
+    const title = catalog.find((a) => a.id === hidden).title;
+    const text = await page.evaluate(() => document.body.innerText);
+    check(text.includes(title), `/album/${hidden} opens "${title}"`);
+    const pressed = await page.evaluate((label) => {
+      const button = document.querySelector(`button[aria-label=${JSON.stringify(label)}]`);
+      button?.click();
+      return Boolean(button);
+    }, `Play ${title}`);
+    let playing = null;
+    for (let i = 0; i < 40 && !playing; i++) {
+      await sleep(250);
+      playing = await page.evaluate(() => {
+        const a = [...document.querySelectorAll('audio')].find((e) => e.src && !e.paused && e.currentTime > 0);
+        return a ? a.src : null;
+      });
+    }
+    check(Boolean(playing) && songsAsked.includes(`/${hidden}/0.wav`), 'it plays its own first song', { pressed, playing, songsAsked });
+  }
+
+  console.log('\n6. Nightly Step 5: the publisher row follows the feed that is not on Wavlake');
+  const rows = async () => Object.fromEntries((await db.feed.findMany({ where: { id: { in: ['longy', 'longy-longy-everything'] } } })).map((f) => [f.id, f]));
+  feedReads.length = 0;
+  const step5 = await post('/api/parse-feeds?action=parse-publishers');
+  let r = await rows();
+  check(step5.status === 200 && r.longy.originalUrl === NEW_LIST && r.longy.guid === GUID && r.longy.lastFetched, 'the row with the GUID reads the new feed', { step5, r });
+  const second = r['longy-longy-everything'];
+  check(second.originalUrl === WAVLAKE_LIST && second.status === 'active' && second.lastError === null, 'the second row reads the Wavlake list, active', second);
+  check(feedReads.includes(NEW_LIST) && feedReads.includes(WAVLAKE_LIST), 'the same night reads both lists', feedReads);
+  for (const id of ['longy', 'longy-longy-everything']) {
+    const reparse = await post(`/api/admin/feeds/${id}/reparse`);
+    check(reparse.status === 200, `reparse of ${id} → 200`, reparse);
+  }
+  r = await rows();
+  check(r.longy.guid === GUID && r['longy-longy-everything'].guid === second.guid, 'both rows keep their GUID');
+  const before = JSON.stringify([r.longy.originalUrl, r['longy-longy-everything'].originalUrl]);
+  await post('/api/parse-feeds?action=parse-publishers');
+  r = await rows();
+  check(JSON.stringify([r.longy.originalUrl, r['longy-longy-everything'].originalUrl]) === before, 'the next night changes nothing');
+  await artistPage('7. The artist page after the handover');
+  await artistCard('longy');
+
+  console.log('\n8. Nothing went wrong on the way');
+  check(refused.length === 0, 'the browser asked no other host', [...new Set(refused)]);
+  const crashes = serverLog().match(/uncaughtException|unhandledRejection|PrismaClient\w*Error|superseded-copies\] read failed/g);
+  check(!crashes, 'no crash and no database error in the server log', crashes);
+}
+
+try {
+  await main();
+} catch (e) {
+  failures++;
+  console.error('FATAL', e);
+} finally {
+  for (const [name, fn] of cleanups.reverse()) {
+    try { await fn(); } catch (e) { console.error(`cleanup ${name} failed:`, e.message); }
+  }
+  if (failures) console.log(`\nLogs kept in ${SCRATCH}`);
+  else fs.rmSync(SCRATCH, { recursive: true, force: true });
+  console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
+  process.exit(failures ? 1 : 0);
+}
