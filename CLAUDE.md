@@ -76,8 +76,9 @@ npm run e2e:downloads-boost      # a song played from /downloads: Now Playing's 
                                  # lookup in Offline mode — LOCAL database, a stub wallet, nothing is paid
 npm run e2e:two-copies           # an album on Wavlake and on another host is one tile on the artist page, the grid,
                                  # "New", search and the artist counts, and a pair that nobody confirmed stays two; the hidden copy still opens and plays with its
-                                 # own splits; an artist with one copy is unchanged; Step 5 hands Longy's publisher row
-                                 # over once — LOCAL database and feed server, a production build:
+                                 # own splits; an artist with one copy is unchanged; an unfinished copy gives its place
+                                 # only to an older Wavlake copy; a refresh asks the rule again at once; Step 5 hands
+                                 # Longy's publisher row over once — LOCAL database and feed server, a production build:
                                  # NEXT_DIST_DIR=.next-build npm run build first
 # Every e2e script that starts `next` gives it scripts/loopback-only.cjs, so the server can post to no public host
 # (lib/e2e-server-guard.test.ts). Only e2e:wavlake-gate may also reach wavlake.com (loopback-or-wavlake.cjs).
