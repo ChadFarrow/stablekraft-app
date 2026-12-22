@@ -12,6 +12,7 @@ const GlobalNowPlayingBar: React.FC = () => {
     currentPlayingAlbum,
     isPlaying,
     isLoading,
+    signalState,
     currentTrackIndex,
     isShuffleMode,
     repeatMode,
@@ -199,6 +200,7 @@ const GlobalNowPlayingBar: React.FC = () => {
         track={currentTrack}
         isPlaying={isPlaying}
         isLoading={isLoading}
+        signalState={signalState}
         currentTime={currentTime}
         isShuffleMode={isShuffleMode}
         repeatMode={repeatMode}

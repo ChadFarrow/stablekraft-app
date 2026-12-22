@@ -6,12 +6,14 @@ import { useAudio, useAudioTime } from '@/contexts/AudioContext';
 import { SkipBack, SkipForward, Play, Pause } from 'lucide-react';
 import { adjustColorBrightness, ensureGoodContrast } from '@/lib/color-utils';
 import { generateAlbumHref } from '@/lib/url-utils';
+import SignalLine from '@/components/SignalLine';
 import { isDataSaverOn, fallbackArtworkSrc } from '@/lib/data-saver';
 
 export default function RadioPlayer() {
   const {
     currentPlayingAlbum,
     isPlaying,
+    signalState,
     currentTrackIndex,
     playNextTrack,
     playPreviousTrack,
@@ -235,9 +237,10 @@ export default function RadioPlayer() {
           </div>
 
           {/* Time Labels */}
-          <div className="flex justify-between text-sm opacity-60 mt-2">
-            <span>{formatTime(currentTime)}</span>
-            <span>{formatTime(duration)}</span>
+          <div className="flex justify-between gap-3 text-sm mt-2">
+            <span className="opacity-60">{formatTime(currentTime)}</span>
+            <SignalLine state={signalState} className="text-center" />
+            <span className="opacity-60">{formatTime(duration)}</span>
           </div>
         </div>
 

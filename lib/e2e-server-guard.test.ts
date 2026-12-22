@@ -17,8 +17,8 @@ const sources = readdirSync(SCRIPTS)
   .map((f) => ({ f, src: readFileSync(join(SCRIPTS, f), 'utf8') }));
 
 test('every e2e script that starts the app gives its server the network guard', () => {
-  const starters = sources.filter(({ src }) => /\.bin['/, ]+next'/.test(src));
-  assert.ok(starters.length >= 5, `the scan found only: ${starters.map((s) => s.f).join(', ')}`);
+  const starters = sources.filter(({ src }) => /\.bin['/, ]+next'|'server\.js'\]/.test(src));
+  assert.ok(starters.length >= 7, `the scan found only: ${starters.map((s) => s.f).join(', ')}`);
   for (const { f, src } of starters) {
     const guard = src.match(/NODE_OPTIONS: `--require \$\{path\.join\(ROOT, 'scripts', '(loopback-[\w-]+\.cjs)'\)\}`/)?.[1];
     assert.ok(guard, `${f} starts \`next\` without NODE_OPTIONS and scripts/loopback-only.cjs`);
