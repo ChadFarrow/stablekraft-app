@@ -21,6 +21,7 @@
  *   local    (desktop) a downloaded song with no signal plays at once
  *   android  (phone)   the ping-pong path: the next song has no signal to start with
  *   shuffle  (phone)   Next during the wait, and the song is not skipped
+ *   radio    (phone)   /radio, which has a player of its own
  *
  * The wallet is a stub that counts, and pays nothing. Everything is on loopback: a throwaway
  * database, the standalone server of a PRODUCTION build, the songs over TLS. Build first:
@@ -176,6 +177,7 @@ const SONGS = {
   back: [60, 30], once: [22, 30], long: [60, 30, 30], dead: ['404', 'html', 30], pause: [60, 30],
   other: [60, 40, 30], page: [60, 30], later: [60, 30], local: [30, 30], android: [10, 40],
   shuffle: [30, 30, 30],
+  radio: [60, 60],
 };
 const WAITING = 'Waiting for signal';
 
@@ -360,6 +362,20 @@ const lanes = {
     await t.back(0);
     t.check((await t.now()).song === next.song && (await t.paid()) === 0, 'it plays, and nothing was paid');
   },
+  async radio(t) {
+    await t.page.goto(t.page.url().replace(/\/album\/.*/, '/radio'), { waitUntil: 'load' });
+    await sleep(1_500); // the page fetches its songs
+    await t.press('Start radio');
+    const on = await until(async () => { const n = await t.now(); return n.playing && n.t > 1 && n; }, 15_000);
+    t.check(on, 'the radio plays', on || (await t.now()));
+    await t.lose('cut');
+    await t.shot('radio-waiting');
+    await t.page.setViewport({ ...t.page.viewport(), width: 1280, height: 800, deviceScaleFactor: 1 });
+    await sleep(500);
+    await t.shot('radio-waiting', 'desktop');
+    await t.back(0);
+    t.check((await t.now()).song === on.song && (await t.paid()) === 0, 'the same song, and nothing was paid');
+  },
 };
 
 async function openLane(browser, name, index) {
@@ -487,12 +503,12 @@ async function openLane(browser, name, index) {
       })).then((n) => n === count), 20_000, 500);
       check(ok, `${count} song(s) downloaded`);
     },
-    async shot(what) {
+    async shot(what, at = size) {
       const [wide, client] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
-      check(wide <= client, `${what}: no sideways scroll at ${size} size (${wide} / ${client})`);
+      check(wide <= client, `${what}: no sideways scroll at ${at} size (${wide} / ${client})`);
       if (!SHOTS) return;
       fs.mkdirSync(SHOTS, { recursive: true });
-      await page.screenshot({ path: path.join(SHOTS, `${what}-${size}.png`) });
+      await page.screenshot({ path: path.join(SHOTS, `${what}-${at}.png`) });
     },
     async fullscreen(what) {
       await page.evaluate(() => [...document.querySelectorAll('.cursor-pointer img')].filter((e) => e.offsetParent).at(-1)?.click());
@@ -506,17 +522,17 @@ async function openLane(browser, name, index) {
     },
   };
   // Shuffle takes the whole catalog; a lane may use only the songs behind its own connection.
-  if (name === 'shuffle') {
-    await page.evaluateOnNewDocument(() => {
+  if (name === 'shuffle' || name === 'radio') {
+    await page.evaluateOnNewDocument((title) => {
       const real = window.fetch;
       window.fetch = async (...args) => {
         const res = await real(...args);
         if (!String(args[0]?.url || args[0]).includes('/api/albums')) return res;
         const body = await res.clone().json().catch(() => null);
         if (!Array.isArray(body?.albums)) return res;
-        return Response.json({ ...body, albums: body.albums.filter((a) => a.title === 'Signal shuffle') });
+        return Response.json({ ...body, albums: body.albums.filter((a) => a.title === title) });
       };
-    });
+    }, `Signal ${name}`);
   }
   await page.goto(`${app}/album/signal-${name}`, { waitUntil: 'load', timeout: 60_000 });
   await until(() => page.evaluate((s) => document.body.innerText.includes(s), `Song 1 of ${name}`), 20_000);
