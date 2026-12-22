@@ -20,7 +20,7 @@
  *   later    (phone)   after the whole wait, a downloaded song of the album goes on
  *   local    (desktop) a downloaded song with no signal plays at once
  *   android  (phone)   the ping-pong path: the next song has no signal to start with
- *   shuffle  (desktop) Next during the wait, and the song is not skipped
+ *   shuffle  (phone)   Next during the wait, and the song is not skipped
  *
  * The wallet is a stub that counts, and pays nothing. Everything is on loopback: a throwaway
  * database, the standalone server of a PRODUCTION build, the songs over TLS. Build first:
@@ -368,7 +368,7 @@ async function openLane(browser, name, index) {
   await signal.relay(appPort, PORT);
   await signal.relay(songPort, MEDIA_PORT);
   const app = `http://127.0.0.1:${appPort}`;
-  const size = ['back', 'dead', 'other', 'local', 'shuffle'].includes(name) ? 'desktop' : 'phone';
+  const size = ['back', 'dead', 'other', 'local'].includes(name) ? 'desktop' : 'phone';
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
