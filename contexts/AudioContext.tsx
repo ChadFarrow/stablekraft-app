@@ -1140,8 +1140,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Suppress autoboost on manual seeks (chapter skip, progress bar, etc.)
     // but still update tracking refs so the next natural transition works correctly.
-    // The same for a part that plays a second time after a signal wait: it was paid.
-    const isManualSeek = isManualSeekRef.current || currentTime < replayUntilRef.current;
+    // The same for a part that plays a second time after a signal wait: it was paid. The tick that
+    // passes the held place counts too: it may be the one that leaves a split that was paid.
+    const isManualSeek = isManualSeekRef.current || replayUntilRef.current > 0;
     isManualSeekRef.current = false;
     if (currentTime >= replayUntilRef.current) replayUntilRef.current = 0;
 
@@ -2340,6 +2341,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     signalWait.cancel();
     heldPlaceRef.current = null;
     clockHeldRef.current = false;
+    replayUntilRef.current = 0; // a new start of the same song is a new listen
     setSignalState('none');
   };
 

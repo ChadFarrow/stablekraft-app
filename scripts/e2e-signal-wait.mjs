@@ -95,6 +95,9 @@ const wav = (seconds) => {
   return Buffer.concat([h, data]);
 };
 const asked = []; // { at, path }
+/** restart, song 2: its data stops here. Chrome stops 0.2 s before that, just after the split that ends at 5 s. */
+const SHORT = 5.27;
+let short = true;
 /** Android: song 2 sends nothing before `letGo`, so no early load can help it. */
 const holding = { android: [], pending: [] };
 const letGo = (lane) => { const all = holding[lane] ?? []; delete holding[lane]; for (const send of all) send(); };
@@ -118,8 +121,9 @@ function sendSong(req, res) {
     ...cors, 'Content-Type': 'audio/wav', 'Accept-Ranges': ranges ? 'bytes' : 'none', 'Content-Length': body.length,
     ...(range && { 'Content-Range': `bytes ${from}-${from + body.length - 1}/${file.length}` }),
   });
+  const stop = short && req.url.startsWith('/restart/2') ? RATE * SHORT : body.length;
   let sent = 0;
-  const send = (n) => { res.write(body.subarray(sent, sent + n)); sent += n; if (sent >= body.length) { clearInterval(timer); res.end(); } };
+  const send = (n) => { res.write(body.subarray(sent, Math.min(stop, sent + n))); sent = Math.min(stop, sent + n); if (sent >= body.length) { clearInterval(timer); res.end(); } };
   const timer = setInterval(() => send(RATE * 0.265), 250);
   res.on('close', () => clearInterval(timer));
   send(RATE * (/\/(later\/2|local\/|android\/1)/.test(req.url) ? 60 : 2));
@@ -183,7 +187,7 @@ const SONGS = {
   back: [60, 30], once: [22, 30], long: [60, 30, 30], dead: ['404', 'html', 30], pause: [60, 30],
   other: [60, 40, 30], page: [60, 30], later: [60, 30], local: [30, 30], android: [10, 40],
   shuffle: [30, 30, 30],
-  radio: [60, 60], pending: [60, 5], restart: [60, 30],
+  radio: [60, 60], pending: [60, 5], restart: [60, 60],
 };
 const WAITING = 'Waiting for signal';
 
@@ -424,6 +428,19 @@ const lanes = {
     t.check(low && low.t < 5, 'the host has no byte ranges, so the song starts again', low || (await t.now()));
     await t.reach(shown + 1);
     t.check((await t.paid()) === 1, `the split that plays a second time is not paid again (${await t.paid()})`);
+    // The same, but the signal goes just after a split ends: the tick that crosses the held place
+    // is also the one that leaves that split.
+    await t.play(2);
+    await t.reach(3.5);
+    await t.lose('cut');
+    const edge = await t.page.evaluate(() => [...document.querySelectorAll('audio')].find((a) => a.src).currentTime);
+    const before = await t.paid();
+    t.check(edge > 5 && edge < 5.25 && before === 2, `song 2 waits just after its split ended (${edge.toFixed(2)} s), which was paid`, { edge, before });
+    short = false;
+    t.signal.set('up');
+    await until(async () => { const n = await t.now(); return n.playing && n.line === '' && n.t < 5; }, 14_000, 50);
+    await t.reach(7);
+    t.check((await t.paid()) === before, `and that split is not paid again either (${(await t.paid()) - before})`);
   },
   async radio(t) {
     await t.page.goto(t.page.url().replace(/\/album\/.*/, '/radio'), { waitUntil: 'load' });
@@ -642,7 +659,7 @@ async function main() {
       data: SONGS[name].map((len, n) => ({
         id: `${id}-${n + 1}`, guid: `${id}-${n + 1}`, title: `Song ${n + 1} of ${name}`, artist: 'Probe Band', album: `Signal ${name}`, feedId: id,
         audioUrl: `https://127.0.0.1:${PORT + 15 + i}/${name}/${n + 1}-${len}.wav`, duration: typeof len === 'number' ? len : 30, trackOrder: n + 1, v4vValue: value, updatedAt: new Date(),
-        ...(['back', 'restart'].includes(name) && n === 0 && { valueTimeSplits: [{ startTime: 0, duration: 5, remotePercentage: 0 }, { startTime: 5, duration: 55, remotePercentage: 0 }] }),
+        ...((name === 'restart' || (name === 'back' && n === 0)) && { valueTimeSplits: [{ startTime: 0, duration: 5, remotePercentage: 0 }, { startTime: 5, duration: 55, remotePercentage: 0 }] }),
       })),
     });
   }

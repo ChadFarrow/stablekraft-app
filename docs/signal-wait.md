@@ -43,7 +43,8 @@ through the album.
 - `handleEnded` ignores an `ended` during a wait, except in the last second of the song: a broken load is no played song.
 - `waitForSignal` clears the iOS advance timer, which boosts.
 - **A host with no byte ranges starts the song at 0:00 again** (`moved`). `replayUntilRef` keeps the splits quiet up to the
-  place that was reached, because they were paid. The first version paid them a second time.
+  place that was reached, because they were paid. The first version paid them a second time. The tick that passes the
+  place is quiet too: it may be the one that leaves a split that was paid. When in doubt, pay once too little.
 - **On Android `lastNonZeroPositionRef` belongs to the song before, while the next one still loads.** `pause()` held that
   place for the new song; Play then started past its end, and a song that nobody heard was paid. Ask `listenerPlace()`.
 - `npm run e2e:signal-wait` counts the payments with a stub wallet: one per song or segment, none for a wait or a retry.
