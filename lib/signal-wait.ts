@@ -50,7 +50,7 @@ export interface SignalWaitDeps {
   gettingData(): boolean;
   onShow(): void;
   /** It plays again. `moved`: not at the place it waited for. */
-  onResumed(info: { moved: boolean }): void;
+  onResumed(info: { moved: boolean; position: number }): void;
   onDead(cause: LossCause): void;
   onBlocked(position: number): void;
   onGiveUp(info: { position: number; reachable: boolean }): void;
@@ -170,7 +170,7 @@ export class SignalWait {
       this.recovered = { key: run.key, position: run.position, count: same ? last.count + 1 : 1 };
     }
     this.end(run, 'ended');
-    this.deps.onResumed({ moved });
+    this.deps.onResumed({ moved, position: run.position });
     return true;
   }
 

@@ -20,8 +20,10 @@
  *   later    (phone)   after the whole wait, a downloaded song of the album goes on
  *   local    (desktop) a downloaded song with no signal plays at once
  *   android  (phone)   the ping-pong path: the next song has no signal to start with
- *   shuffle  (phone)   Next during the wait, and the song is not skipped
+ *   shuffle  (phone)   Next during the wait, and the song is not skipped; Next on the last song ends the wait
  *   radio    (phone)   /radio, which has a player of its own
+ *   pending  (phone)   Android: Pause while the next song still loads; Pause while a stored song still loads
+ *   restart  (phone)   a host with no byte ranges: the song starts at 0 again, and no split is paid twice
  *
  * The wallet is a stub that counts, and pays nothing. Everything is on loopback: a throwaway
  * database, the standalone server of a PRODUCTION build, the songs over TLS. Build first:
@@ -93,11 +95,14 @@ const wav = (seconds) => {
   return Buffer.concat([h, data]);
 };
 const asked = []; // { at, path }
-let held = []; // android: song 2 sends nothing before the signal is back, so no early load can help it
+/** Android: song 2 sends nothing before `letGo`, so no early load can help it. */
+const holding = { android: [], pending: [] };
+const letGo = (lane) => { const all = holding[lane] ?? []; delete holding[lane]; for (const send of all) send(); };
 /** `/<lane>/<n>-<seconds>.wav`, sent a little faster than it plays, so the player holds only seconds. */
 function serveSong(req, res) {
   asked.push({ at: Date.now(), path: req.url });
-  if (held && req.url.startsWith('/android/2')) return held.push(() => sendSong(req, res));
+  const [, lane, song] = req.url.split('/');
+  if (holding[lane] && song.startsWith('2-')) return holding[lane].push(() => sendSong(req, res));
   sendSong(req, res);
 }
 function sendSong(req, res) {
@@ -105,11 +110,12 @@ function sendSong(req, res) {
   if (req.url.includes('404')) { res.writeHead(404, cors); return res.end('gone'); }
   if (req.url.includes('html')) { res.writeHead(200, { ...cors, 'Content-Type': 'text/html' }); return res.end('<p>not a song</p>'); }
   const file = wav(Number(req.url.match(/-(\d+)\.wav/)[1]));
-  const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+  const ranges = !req.url.startsWith('/restart/'); // some hosts have none: a load starts at 0 again
+  const range = ranges && /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
   const from = range ? Number(range[1]) : 0;
   const body = file.subarray(from, range?.[2] ? Number(range[2]) + 1 : undefined);
   res.writeHead(range ? 206 : 200, {
-    ...cors, 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': body.length,
+    ...cors, 'Content-Type': 'audio/wav', 'Accept-Ranges': ranges ? 'bytes' : 'none', 'Content-Length': body.length,
     ...(range && { 'Content-Range': `bytes ${from}-${from + body.length - 1}/${file.length}` }),
   });
   let sent = 0;
@@ -177,7 +183,7 @@ const SONGS = {
   back: [60, 30], once: [22, 30], long: [60, 30, 30], dead: ['404', 'html', 30], pause: [60, 30],
   other: [60, 40, 30], page: [60, 30], later: [60, 30], local: [30, 30], android: [10, 40],
   shuffle: [30, 30, 30],
-  radio: [60, 60],
+  radio: [60, 60], pending: [60, 5], restart: [60, 30],
 };
 const WAITING = 'Waiting for signal';
 
@@ -339,9 +345,7 @@ const lanes = {
     t.check(w && start.shown === 0 && !start.playing, 'the next song waits at its start, and no song plays under its title', start);
     t.check((await t.paid()) === 1, `the song that ended was paid once (${await t.paid()})`);
     t.signal.set('up');
-    const waiting = held;
-    held = null;
-    for (const send of waiting) send();
+    letGo('android');
     const on = await until(async () => { const n = await t.now(); return n.song === 2 && n.playing && n.t > 0.5 && n; }, 14_000);
     t.check(on && on.sounding === 1, 'it plays when the signal is back, on one element', on || (await t.now()));
     t.check((await t.paid()) === 1, `and no second payment (${await t.paid()})`);
@@ -361,6 +365,65 @@ const lanes = {
     t.check((await t.now()).song === next.song, 'and it is not skipped');
     await t.back(0);
     t.check((await t.now()).song === next.song && (await t.paid()) === 0, 'it plays, and nothing was paid');
+    await t.press('Next track');
+    const last = await until(async () => { const n = await t.now(); return n.song !== next.song && n.playing && n.t > 1 && n; }, 10_000);
+    t.check(last, 'the last song plays', last || (await t.now()));
+    await t.lose('cut');
+    await until(() => t.page.evaluate(() => [...document.querySelectorAll('audio')].some((a) => a.error)), 25_000); // Chrome says so after about 18 s
+    await t.press('Next track');
+    await sleep(500);
+    const end = await t.now();
+    t.check(end.line === '' && end.button === 'Play', 'Next on the last song ends the wait', end);
+    t.signal.set('up');
+    await sleep(9_000);
+    t.check(!(await t.now()).playing, 'and nothing starts by itself later', await t.now());
+  },
+  async pending(t) {
+    await t.play(1);
+    await t.reach(8);
+    await t.press('Next track');
+    await until(async () => (await t.now()).song === 2, 3_000);
+    await sleep(1_500);
+    await t.press('Pause');
+    await sleep(700); // the progress bar moves with an animation
+    const p = await t.now();
+    t.check(p.song === 2 && p.shown === 0 && p.button === 'Play' && !p.playing, 'Pause while the next song loads: it holds the start of that song', p);
+    letGo('pending');
+    await t.press('Play');
+    const on = await until(async () => { const n = await t.now(); return n.song === 2 && n.playing && n.t > 0.3 && n; }, 10_000, 50);
+    t.check(on && on.t < 3 && (await t.paid()) === 0, 'Play starts it at its start, and nothing was paid', { ...on, paid: await t.paid() });
+    // The app opens again with the stored song, on a signal that carries nothing.
+    await t.play(1);
+    await t.reach(6);
+    await t.press('Pause');
+    await sleep(500);
+    await t.page.reload({ waitUntil: 'load' });
+    await until(async () => (await t.now()).button === 'Play', 10_000);
+    await sleep(1_000);
+    t.signal.set('weak');
+    await t.press('Play');
+    await until(async () => (await t.now()).button === 'Pause', 5_000);
+    await sleep(500);
+    await t.press('Pause');
+    await sleep(1_000);
+    const text = await t.page.evaluate(() => document.body.innerText);
+    t.check(!/Couldn.t reload|Unable to play/.test(text) && (await t.now()).button === 'Play', 'Pause while a stored song loads is no error', text.match(/.*(Couldn.t reload|Unable to play).*/)?.[0]);
+    t.signal.set('up');
+    await t.press('Play');
+    const back = await until(async () => { const n = await t.now(); return n.playing && n.t > 5 && n; }, 12_000);
+    t.check(back && back.song === 1 && back.t < 12, 'and Play goes on from its place', back || (await t.now()));
+  },
+  async restart(t) {
+    await t.play(1);
+    await t.reach(8);
+    t.check((await t.paid()) === 1, 'the first time split was paid once');
+    await t.lose('cut');
+    const { shown } = await t.now();
+    t.signal.set('up');
+    const low = await until(async () => { const n = await t.now(); return n.playing && n.line === '' && n; }, 14_000, 50);
+    t.check(low && low.t < 5, 'the host has no byte ranges, so the song starts again', low || (await t.now()));
+    await t.reach(shown + 1);
+    t.check((await t.paid()) === 1, `the split that plays a second time is not paid again (${await t.paid()})`);
   },
   async radio(t) {
     await t.page.goto(t.page.url().replace(/\/album\/.*/, '/radio'), { waitUntil: 'load' });
@@ -388,7 +451,7 @@ async function openLane(browser, name, index) {
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
-  if (name === 'android') await page.setUserAgent(ANDROID_UA);
+  if (name === 'android' || name === 'pending') await page.setUserAgent(ANDROID_UA);
   await page.evaluateOnNewDocument(seed);
   const outside = [];
   page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1') outside.push(r.url()); });
@@ -579,7 +642,7 @@ async function main() {
       data: SONGS[name].map((len, n) => ({
         id: `${id}-${n + 1}`, guid: `${id}-${n + 1}`, title: `Song ${n + 1} of ${name}`, artist: 'Probe Band', album: `Signal ${name}`, feedId: id,
         audioUrl: `https://127.0.0.1:${PORT + 15 + i}/${name}/${n + 1}-${len}.wav`, duration: typeof len === 'number' ? len : 30, trackOrder: n + 1, v4vValue: value, updatedAt: new Date(),
-        ...(name === 'back' && n === 0 && { valueTimeSplits: [{ startTime: 0, duration: 5, remotePercentage: 0 }, { startTime: 5, duration: 55, remotePercentage: 0 }] }),
+        ...(['back', 'restart'].includes(name) && n === 0 && { valueTimeSplits: [{ startTime: 0, duration: 5, remotePercentage: 0 }, { startTime: 5, duration: 55, remotePercentage: 0 }] }),
       })),
     });
   }

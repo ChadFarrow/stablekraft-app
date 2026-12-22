@@ -430,6 +430,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   const clockHeldRef = useRef(false); // resume() is reloading the element: its clock reads 0
   // The song of the wait, as it was when the wait began.
   const signalSongRef = useRef<{ album: RSSAlbum; trackIndex: number; userTapped: boolean } | null>(null);
+  const replayUntilRef = useRef(0); // a song that started again: up to here it was paid already
   const signalTookSessionRef = useRef(-1); // the playback session that a wait took over
   const signalGotDataRef = useRef(false); // the song of the wait sent at least one byte
   const signalSkippedRef = useRef(false); // a silent host was skipped, and nothing played since
@@ -440,7 +441,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // The wait outlives a render, so it calls the functions of the LATEST render through this ref.
   const signalActionsRef = useRef<{
     reload: (position: number) => Promise<ReloadResult>;
-    resumed: (info: { moved: boolean }) => void;
+    resumed: (info: { moved: boolean; position: number }) => void;
     dead: () => void;
     blocked: (position: number) => void;
     giveUp: (info: { position: number; reachable: boolean }) => void;
@@ -1110,6 +1111,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     if (trackKey !== prevVtsTrackKeyRef.current) {
       prevVtsSegmentRef.current = null;
       prevVtsTrackKeyRef.current = trackKey;
+      replayUntilRef.current = 0;
       // If playback starts before the first VTS segment, mark as initial gap
       // so the pre-music chapter (e.g., Intro) gets boosted when the first segment begins
       if (splits.length > 0 && currentTime < splits[0].startTime) {
@@ -1137,11 +1139,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     const prev = prevVtsSegmentRef.current;
 
     // Suppress autoboost on manual seeks (chapter skip, progress bar, etc.)
-    // but still update tracking refs so the next natural transition works correctly
-    const isManualSeek = isManualSeekRef.current;
-    if (isManualSeek) {
-      isManualSeekRef.current = false;
-    }
+    // but still update tracking refs so the next natural transition works correctly.
+    // The same for a part that plays a second time after a signal wait: it was paid.
+    const isManualSeek = isManualSeekRef.current || currentTime < replayUntilRef.current;
+    isManualSeekRef.current = false;
+    if (currentTime >= replayUntilRef.current) replayUntilRef.current = 0;
 
     // Detect segment change by index (covers both song and non-song chapters)
     if (prev && activeSegment && prev.index !== activeSegment.index) {
@@ -1232,6 +1234,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (document.visibilityState !== 'visible') return;
       // The element's clock is not the listener's place now, and a wrong place is a payment.
       if (signalWait.active || heldPlaceRef.current || clockHeldRef.current) return;
+      if (replayUntilRef.current > 0) return; // that part plays a second time, and it was paid
 
       const { enabled, amount } = autoBoostSettingsRef.current;
       if (!enabled) return;
@@ -2451,13 +2454,17 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     return 'failed';
   };
 
-  const signalResumed = ({ moved }: { moved: boolean }) => {
+  const signalResumed = ({ moved, position }: { moved: boolean; position: number }) => {
     consecutiveUnplayableRef.current = 0;
     trackEndProcessedRef.current = false;
     albumCompleteRef.current = false;
     earlyAdvanceTriggeredRef.current = false;
-    // The host could not start at the place. That jump is not a segment that was played.
-    if (moved) isManualSeekRef.current = true;
+    // The host has no byte ranges, so the song started again. What plays now up to the place was
+    // paid already.
+    if (moved) {
+      isManualSeekRef.current = true;
+      replayUntilRef.current = Math.max(position, replayUntilRef.current);
+    }
     setSignalState('none');
     setIsLoading(false);
     setIsPlaying(true);
@@ -3587,7 +3594,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         return;
       }
 
-      if (heldPlaceRef.current) return; // stopped, and resume() loads it again
+      // Stopped, and resume() loads it again; or resume() loads it now and decides itself.
+      if (heldPlaceRef.current || clockHeldRef.current) return;
       // The attempts of a new song run through several URLs; their caller decides at the end.
       if (attemptSessionRef.current === playbackSessionRef.current) {
         attemptErrorRef.current = true;
@@ -4684,8 +4692,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Pause ends a wait at once, and a start that is still pending: on a weak connection its next
     // URL would begin to play after the Pause. The place stays, for the next Play.
     const starting = attemptSessionRef.current === playbackSessionRef.current;
-    const place = signalWait.cancel() ?? (starting ? lastNonZeroPositionRef.current : null);
+    // On Android the song before still plays and still writes its clock, so ask listenerPlace().
+    const startPlace = pingPongStartingRef.current ? listenerPlace() : lastNonZeroPositionRef.current;
+    const place = signalWait.cancel() ?? (starting ? startPlace : null);
     if (place !== null) {
+      // The pending playAlbum was stopped on purpose: it must not answer "cannot be played".
+      if (starting) signalTookSessionRef.current = playbackSessionRef.current;
       pingPongStartingRef.current?.pause();
       pingPongStartingRef.current = null;
       isAutoTransitioningRef.current = false;
@@ -5105,6 +5117,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           isAutoTransitioningRef.current = false;
           trackEndProcessedRef.current = false;
           userInitiatedPauseRef.current = true;
+          // The last song may wait for the signal: end that, or it starts by itself later.
+          const place = signalWait.cancel();
+          if (place !== null) holdPlace(place, 'none');
           try { getActiveAudioEl()?.pause(); } catch { /* best effort */ }
           try { getIdleAudioEl()?.pause(); } catch { /* best effort */ }
           setIsPlaying(false);

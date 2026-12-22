@@ -15,7 +15,8 @@ through the album.
 - **After the wait it never runs through the album** (`afterSignalWait`): a downloaded later song plays; else it stops, and
   Play goes on from the place. One song may be skipped when our server answers and the song's host never sent a byte.
 - **Pause, Stop, another song, Next and Previous end it at once**, and nothing starts later. Those paths call
-  `clearSignal()` or `signalWait.cancel()`. A new way to start or stop a song must do so too.
+  `clearSignal()` or `signalWait.cancel()`. A new way to start or stop a song must do so too. `pause()` on the element is not
+  enough: Chrome has paused a broken element already, so no `pause` event comes (Next on the last shuffled song).
 - **Not a reaction to `navigator.onLine`.** The app shows no offline page and moves nobody (skill `downloads`). Only the
   song that plays now is tried again; `online` and a return to the screen are hints to try now.
 
@@ -41,6 +42,10 @@ through the album.
   handler does too. `showPlace()` marks a jump as a manual seek.
 - `handleEnded` ignores an `ended` during a wait, except in the last second of the song: a broken load is no played song.
 - `waitForSignal` clears the iOS advance timer, which boosts.
+- **A host with no byte ranges starts the song at 0:00 again** (`moved`). `replayUntilRef` keeps the splits quiet up to the
+  place that was reached, because they were paid. The first version paid them a second time.
+- **On Android `lastNonZeroPositionRef` belongs to the song before, while the next one still loads.** `pause()` held that
+  place for the new song; Play then started past its end, and a song that nobody heard was paid. Ask `listenerPlace()`.
 - `npm run e2e:signal-wait` counts the payments with a stub wallet: one per song or segment, none for a wait or a retry.
 
 ## The element
@@ -52,6 +57,6 @@ through the album.
   has no `await` before `play()`, except for a downloaded song. Keep it so.
 - A `load()` sends no `pause` event. So a real `pause` event during a wait is the listener or the phone.
 - The wait takes the playback session (`playbackSessionRef`). A play attempt that was still pending then ends, and its
-  `playAlbum` returns true (`tookOver`): a page must not show an error for a song that waits.
+  `playAlbum` returns true (`tookOver`): a page must not show an error for a song that waits, or that Pause stopped.
 
 Not tested on a real iPhone or a locked Android phone.

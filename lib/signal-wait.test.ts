@@ -33,7 +33,7 @@ function rig(opts: { signal?: boolean; reload?: ReloadResult | (() => ReloadResu
     },
     gettingData: () => s.gettingData,
     onShow: () => log.push('show'),
-    onResumed: ({ moved }) => log.push(moved ? 'resumed elsewhere' : 'resumed'),
+    onResumed: ({ moved, position }) => log.push(moved ? `resumed elsewhere, waited at ${position}` : 'resumed'),
     onDead: () => log.push('dead'),
     onBlocked: (position) => log.push(`blocked ${position}`),
     onGiveUp: ({ position, reachable }) => log.push(`gave up ${position} ${reachable}`),
@@ -241,7 +241,7 @@ test('a host with no ranges starts at 0:00: three seconds of sound there end the
   r.play(0, 2);
   assert.ok(r.wait.active);
   r.play(2, 1.5);
-  assert.deepEqual(r.s.log, ['resumed elsewhere']);
+  assert.deepEqual(r.s.log, ['resumed elsewhere, waited at 90']);
 });
 
 test('a play() that the browser refuses ends the wait and keeps the place', async () => {
