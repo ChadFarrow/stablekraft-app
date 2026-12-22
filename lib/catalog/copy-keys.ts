@@ -14,7 +14,6 @@ export interface AlbumCopy {
   title: string;
   artist: string | null;
   originalUrl: string;
-  createdAt: Date;
   v4vRecipient?: string | null;
   v4vValue?: unknown;
   songs: CopySong[];
@@ -38,6 +37,15 @@ export function looseTitleKey(title: string): string {
     .replace(/\b(?:single|ep)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * The album id in a `wavlake.com/feed/<id>` or `/feed/music/<id>` address, else null. An naddr address
+ * (`feeds.wavlake.com/v1/album/…`) answers null: it names a key too, and the id alone does not say whose album it is.
+ */
+export function wavlakeAlbumId(url: string): string | null {
+  const id = /^https:\/\/(?:www\.)?wavlake\.com\/feed\/(?:music\/)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i.exec(url)?.[1];
+  return id?.toLowerCase() ?? null;
 }
 
 type PaidRow = { address: string; type?: string; split?: unknown };

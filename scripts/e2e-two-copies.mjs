@@ -8,10 +8,11 @@
  *
  * The catalog is Longy's real one of that day (scripts/fixtures/longy-catalog.json: public titles,
  * ids and feed URLs) plus made-up albums: an artist with one copy of each album, a new copy that is
- * not ready, one that pays only a closed node, one like that whose Wavlake copy came later, two on
+ * not ready, one that pays only a closed node, one like that whose Wavlake feed nobody named, two on
  * Fountain (one with a time split, and the other gets one in a refresh), a pair that nobody confirmed
- * (lib/catalog/self-hosted-artists.ts), and one Henrik Flyman mirror. Songs and Lightning addresses
- * are made up.
+ * (lib/catalog/self-hosted-artists.ts), three titles that stand twice on one side
+ * (lib/catalog/one-tile-per-feed.ts), and one Henrik Flyman mirror. Songs and Lightning addresses are
+ * made up; two Wavlake album ids are real ones from that list.
  *
  * It runs the standalone server of a PRODUCTION build. Build first, and again after a code change:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
@@ -95,16 +96,26 @@ const others = [
   ]),
   // The new copy has one song of two: the Wavlake copy stays the shown one.
   ...byArtist('Angels Junk', null, [
-    ['half-old', 'Shadow Test', 'https://wavlake.com/feed/music/half-old', ['One', 'Two']],
+    ['half-old', 'Shadow Test', 'https://wavlake.com/feed/music/c68f29a4-778b-46ba-92bb-279cd444b46b', ['One', 'Two']],
     ['half-new', 'Shadow Test', 'https://angelsjunkmusic.com/music/media/shadow-test/feed.xml', ['One']],
   ]),
-  // The new copy pays only the closed getalby.com node: the Wavlake copy stays the shown one.
+  // The new copy pays only the closed getalby.com node: the Wavlake copy stays the shown one. Its row is
+  // the later of the two (the order of this list), and that does not matter.
   ...byArtist('Anxious Observers', null, [
-    ['closed-old', 'No Route Home', 'https://wavlake.com/feed/music/closed-old', ['One']],
     ['closed-new', 'No Route Home', 'https://hoverstone.com/PC2/closed-test.xml', ['One']],
-    // The same, but here the Wavlake copy came later (the order of this list): both copies stay.
-    ['first-own', 'Early Bird Test', 'https://hoverstone.com/PC2/early-bird-test.xml', ['One']],
-    ['later-wavlake', 'Early Bird Test', 'https://wavlake.com/feed/music/later-wavlake', ['One', 'Two']],
+    ['closed-old', 'No Route Home', 'https://www.wavlake.com/feed/e3ad930a-b482-41f3-aa78-8f04e60398c9', ['One']],
+    // The same, but the list does not name this Wavlake feed: both copies stay.
+    ['unnamed-wavlake', 'Early Bird Test', 'https://wavlake.com/feed/music/00000000-0000-4000-8000-000000000000', ['One', 'Two']],
+    ['unnamed-own', 'Early Bird Test', 'https://hoverstone.com/PC2/early-bird-test.xml', ['One']],
+  ]),
+  // Twice on one side: two feeds, one feed at two addresses, and a copy without songs.
+  ...byArtist('Same Side', null, [
+    ['side-single', 'Willow Grove', 'https://wavlake.com/feed/music/00000000-0000-4000-8000-000000000001', ['Willow']],
+    ['side-ep', 'Willow Grove', 'https://wavlake.com/feed/music/00000000-0000-4000-8000-000000000002', ['Sun', 'Husk', 'Love']],
+    ['side-slash', 'Homeward', 'https://www.same-side.example.com/feed/home/', ['Silk']],
+    ['side-no-slash', 'Homeward', 'https://same-side.example.com/feed/home', ['Silk', 'Lake']],
+    ['side-empty', 'Midnight Curb', 'https://same-side.example.com/midnight.xml', []],
+    ['side-full', 'Midnight Curb', 'https://same-side.example.com/midnight test.xml', ['Curb']],
   ]),
   // Fountain is a shared host: the copy pays the confirmed addresses only, and has no time split.
   ...byArtist('Haleen', null, [
@@ -141,7 +152,7 @@ const HIDDEN = {
   'closed-new': 'closed-old',
   'fountain-old': 'fountain-new',
 };
-const BOTH_STAY = ['places-other', 'places-wavlake', 'split-new', 'split-old', 'first-own', 'later-wavlake'];
+const BOTH_STAY = ['places-other', 'places-wavlake', 'split-new', 'split-old', 'unnamed-own', 'unnamed-wavlake', 'side-single', 'side-ep'];
 const isHidden = (id) => id in HIDDEN || id === 'henrik-mirror';
 const longyShown = longy.filter((a) => !isHidden(a.id)).map((a) => a.id).sort();
 const wavlakeOnly = longy.filter((a) => !isHidden(a.id) && onWavlake(a.url));
@@ -155,7 +166,7 @@ const closedNode = {
   type: 'lightning', method: 'keysend',
   recipients: [{ name: 'closed', type: 'node', address: '030a58b8653d32b99200a2334cfe913e51dc7d155aa0116c176657a4f1722677a3', split: 100 }],
 };
-const PAYS = { 'fountain-new': haleen, 'split-new': haleen, 'closed-new': closedNode, 'first-own': closedNode };
+const PAYS = { 'fountain-new': haleen, 'split-new': haleen, 'closed-new': closedNode, 'unnamed-own': closedNode };
 const TIME_SPLITS = { 'split-new': [{ startTime: 0, duration: 60, remotePercentage: 100, remoteItem: { feedGuid: 'elsewhere', itemGuid: 'song' } }] };
 
 async function seed() {
@@ -451,17 +462,23 @@ async function main() {
   }
   for (const [name, list] of Object.entries(lists)) {
     if (name === 'publisher API') continue; // Longy's own list.
-    check(BOTH_STAY.every((id) => list.includes(id)), `${name}: both copies stay of a pair that nobody confirmed, of a Fountain copy with a time split, and of an unfinished copy that is older than the Wavlake one`, BOTH_STAY.filter((id) => !list.includes(id)));
+    check(BOTH_STAY.every((id) => list.includes(id)), `${name}: both copies stay of a pair that nobody confirmed, of a Fountain copy with a time split, of an unfinished copy beside a Wavlake feed that nobody named, and of two feeds on Wavlake`, BOTH_STAY.filter((id) => !list.includes(id)));
     check(['closed-old', 'fountain-new'].every((id) => list.includes(id)), `${name}: the Wavlake copy when the new one pays a closed node, and the confirmed Fountain copy`);
   }
   check(/\[superseded-copies\].*nobody confirmed.*3 in all/.test(serverLog()) && ['["places-wavlake","places-other"]', '["split-old","split-new"]', '["fountain-old","fountain-other"]'].every((pair) => serverLog().includes(pair)), 'the server log names those three pairs');
-  check(!lists['home grid'].includes('fountain-other') && lists.albums.includes('fountain-other'), 'home grid: one tile per host side, and the confirmed copy wins over one with more songs');
+  check(!lists['home grid'].includes('fountain-other') && lists.albums.includes('fountain-other'), 'home grid: the confirmed copy wins over one with more songs on its side');
+  const side = lists['home grid'].filter((id) => id.startsWith('side-')).sort();
+  check(same(side, ['side-ep', 'side-full', 'side-no-slash', 'side-single']), 'home grid: two feeds are two tiles, one feed at two addresses is one, and a copy without songs gives way', side);
   for (const name of ['home grid', 'albums']) {
     check(lists[name].includes('henrik-own') && lists[name].includes('stay-3') && lists[name].includes('longy-potential'), `${name}: Henrik's own album, and one title by two artists, stay`);
   }
   await open('/');
   ids = await albumLinks();
   check(ids.length > 0 && !ids.some(isHidden), `the home page shows ${ids.length} albums, no hidden copy`, ids.filter(isHidden));
+  await open('/?filter=singles', phone);
+  ids = await albumLinks();
+  check(['side-single', 'side-full'].every((id) => ids.includes(id)) && !ids.includes('side-slash') && !ids.includes('side-empty'), 'the singles on a phone: the single that has the title of an EP is there', ids.filter((id) => id.startsWith('side-')));
+  await shot('singles-phone');
 
   const artistCard = async (id) => {
     const cards = (await get('/api/publishers?limit=200')).publishers.filter((p) => p.title === 'Longy');
@@ -535,9 +552,7 @@ async function main() {
   const song = await db.track.findUnique({ where: { id: 'fountain-new-song-0' } });
   check(refresh.status === 200 && feedReads.includes(FOUNTAIN_FEED) && song.valueTimeSplits?.length === 1, 'the refresh stores the time split', { refresh, splits: song.valueTimeSplits });
   for (const [name, list] of Object.entries(await listsNow())) {
-    // The grid shows one tile per host side, and on Fountain's side the copy with more songs has it again.
-    const other = name === 'home grid' ? 'fountain-other' : 'fountain-new';
-    check(list.includes(other) && list.includes('fountain-old'), `${name}: after, both copies`, list.filter((id) => id.startsWith('fountain')));
+    check(['fountain-new', 'fountain-old', 'fountain-other'].every((id) => list.includes(id)), `${name}: after, both copies, and the one that nobody confirmed`, list.filter((id) => id.startsWith('fountain')));
   }
 
   console.log('\n9. Nothing went wrong on the way');

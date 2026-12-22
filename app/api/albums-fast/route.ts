@@ -3,9 +3,9 @@ import { isForceRefresh } from '@/lib/admin-route-policy';
 import { compressedJson } from '@/lib/compressed-json';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import { albumFeedSelect, feedToAlbum } from '@/lib/catalog/album-shape';
-import { isWavlakeFeedUrl } from '@/lib/feeds/reparse-plan';
 import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
 import { visibleCopies } from '@/lib/catalog/self-hosted-first';
+import { oneTilePerFeed } from '@/lib/catalog/one-tile-per-feed';
 import { prisma } from '@/lib/prisma';
 import { getPlaylistUrls, getAllPlaylistIds } from '@/lib/playlist/configs';
 import { getBlacklistedFeedIds, BLACKLISTED_FEED_URLS, isBowlAfterBowlPodcastEntry, isHenrikFlymanWavlakeMirror } from '@/lib/feed-exclusions';
@@ -290,40 +290,8 @@ export async function GET(request: Request) {
 
     // An album on Wavlake and on another host: one copy, by the shared rule (lib/catalog/self-hosted-first.ts).
     const superseded = await supersededPromise;
-    const oneCopyAlbums = visibleCopies(showableAlbums, superseded);
-    const chosenCopies = new Set(superseded.values());
-
-    // Any other albums with the same title and artist: the copy that the rule above chose, else the one
-    // with more tracks. Wavlake and the other hosts apart, because a copy of the other side takes the
-    // place only by that rule.
-    const deduplicatedAlbums = (() => {
-      const seen = new Map<string, typeof oneCopyAlbums[0]>();
-
-      for (const album of oneCopyAlbums) {
-        // Create a key from normalized title + artist
-        const key = `${isWavlakeFeedUrl(album.feedUrl || '')}|${album.title?.toLowerCase().trim()}|${album.artist?.toLowerCase().trim()}`;
-        const existing = seen.get(key);
-
-        if (!existing) {
-          seen.set(key, album);
-        } else {
-          const existingTrackCount = existing.tracks?.length || 0;
-          const newTrackCount = album.tracks?.length || 0;
-
-          const chosen = Number(chosenCopies.has(album.id)) - Number(chosenCopies.has(existing.id));
-          if (chosen > 0 || (chosen === 0 && newTrackCount > existingTrackCount)) {
-            if (process.env.NODE_ENV === 'development') {
-              console.log(`🔄 Dedup: Replacing "${existing.title}" (${existingTrackCount} tracks) with (${newTrackCount} tracks)`);
-            }
-            seen.set(key, album);
-          } else if (process.env.NODE_ENV === 'development') {
-            console.log(`🔄 Dedup: Keeping "${existing.title}" (${existingTrackCount} tracks), skipping duplicate (${newTrackCount} tracks)`);
-          }
-        }
-      }
-
-      return Array.from(seen.values());
-    })();
+    // Copies on the same side (Wavlake, or the other hosts): one tile for each feed (lib/catalog/one-tile-per-feed.ts).
+    const deduplicatedAlbums = oneTilePerFeed(visibleCopies(showableAlbums, superseded), superseded);
 
     // Filter out playlist feeds and podcast feeds from album grid
     const playlistUrls = getPlaylistUrls();
