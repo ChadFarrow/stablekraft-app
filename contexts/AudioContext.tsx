@@ -33,6 +33,15 @@ import { shouldShowAndroidBatteryHint, ANDROID_BATTERY_HINT_DISMISSED_KEY } from
 import { resolveAlbumRewindIndex } from '@/lib/album-rewind';
 import { afterUnplayableTrack, classifyPlaybackFailure } from '@/lib/playback-failure';
 import {
+  SignalWait,
+  afterSignalWait,
+  causeOfMediaError,
+  laterTrackIndex,
+  type LossCause,
+  type ReloadResult,
+  type SignalState,
+} from '@/lib/signal-wait';
+import {
   PLAYBACK_STATE_KEY,
   PLAYBACK_POSITION_KEY,
   AUDIO_STATE_VERSION,
@@ -53,6 +62,50 @@ const POSITION_SAVE_THROTTLE_MS = 5000;
 // so a ref that never gets consumed (armed, then the user never pressed play)
 // cannot disable position saving for the rest of the session.
 const PENDING_RESUME_BLOCKS_SAVE_MS = 30000;
+
+// Signal wait (docs/signal-wait.md). A probe that takes longer than this counts as no signal.
+const SIGNAL_PROBE_TIMEOUT_MS = 5000;
+// A song that was loaded again gets this long to bring sound before it is loaded once more.
+const SIGNAL_RELOAD_PATIENCE_MS = 8000;
+// Bytes this recent mean that the element is still getting the song.
+const SIGNAL_DATA_FRESH_MS = 4000;
+// A song that has not begun fires no `progress` in Chrome. Loading it again throws away what it has.
+const SIGNAL_START_PATIENCE_MS = 15_000;
+
+/**
+ * Does our own server answer? It carries most songs (`/api/proxy-audio`), and `navigator.onLine`
+ * stays true on a cell connection that carries nothing. The service worker does not cache this
+ * route. A 5xx counts as no: during a deploy every song fails too, and none of them is dead.
+ */
+async function serverAnswers(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SIGNAL_PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch('/api/version', { cache: 'no-store', signal: controller.signal });
+    return res.status < 500;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** `play()`, but never longer than the patience: on a weak connection it stays pending. */
+async function playSoon(el: HTMLMediaElement): Promise<ReloadResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      el.play().then((): ReloadResult => 'playing'),
+      new Promise<ReloadResult>((resolve) => {
+        timer = setTimeout(() => resolve('slow'), SIGNAL_RELOAD_PATIENCE_MS);
+      }),
+    ]);
+  } catch (error) {
+    return error instanceof DOMException && error.name === 'NotAllowedError' ? 'blocked' : 'failed';
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Track guids excluded from global shuffle (non-music recap/talk content).
 const SHUFFLE_EXCLUDED_TRACK_GUIDS = new Set<string>([
@@ -137,6 +190,8 @@ interface AudioContextType {
   currentPlayingAlbum: RSSAlbum | null;
   isPlaying: boolean;
   isLoading: boolean; // True when playback is starting (between click and audio playing)
+  /** The song lost the signal: it waits, or the wait ended and Play goes on from there. */
+  signalState: SignalState;
   currentTrackIndex: number;
 
   // Media type state
@@ -263,6 +318,7 @@ const MEDIA_EVENTS = [
   'error',
   'stalled',
   'waiting',
+  'progress',
 ] as const;
 type MediaHandlers = Record<(typeof MEDIA_EVENTS)[number], (e: Event) => void>;
 
@@ -365,6 +421,51 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   const consecutiveUnplayableRef = useRef(0);
   const skippingUnplayableRef = useRef(false); // the next playAlbum is our own skip, not a new start
   const playbackSessionRef = useRef(0); // Session ID to cancel stale playback attempts
+
+  // --- A song that loses the signal (lib/signal-wait.ts, docs/signal-wait.md) ---
+  const [signalState, setSignalState] = useState<SignalState>('none');
+  // The place of a song whose element cannot go on by itself: the wait ended, or it broke while it
+  // was paused. Until resume() loads it again there, the element's clock is not the listener's.
+  const heldPlaceRef = useRef<{ position: number } | null>(null);
+  const clockHeldRef = useRef(false); // resume() is reloading the element: its clock reads 0
+  // The song of the wait, as it was when the wait began.
+  const signalSongRef = useRef<{ album: RSSAlbum; trackIndex: number; userTapped: boolean } | null>(null);
+  const signalTookSessionRef = useRef(-1); // the playback session that a wait took over
+  const signalGotDataRef = useRef(false); // the song of the wait sent at least one byte
+  const signalSkippedRef = useRef(false); // a silent host was skipped, and nothing played since
+  const lastBytesAtRef = useRef(0); // the last `progress` event, or the last load
+  const attemptSessionRef = useRef(-1); // the session whose play attempts run now
+  const attemptErrorRef = useRef(false); // a media `error` that arrived during those attempts
+  const pingPongStartingRef = useRef<HTMLAudioElement | null>(null); // the idle element while its play() is pending
+  // The wait outlives a render, so it calls the functions of the LATEST render through this ref.
+  const signalActionsRef = useRef<{
+    reload: (position: number) => Promise<ReloadResult>;
+    resumed: (info: { moved: boolean }) => void;
+    dead: () => void;
+    blocked: (position: number) => void;
+    giveUp: (info: { position: number; reachable: boolean }) => void;
+    lost: (cause: LossCause, position?: number) => void;
+  } | null>(null);
+  const [signalWait] = useState(
+    () =>
+      new SignalWait({
+        probe: serverAnswers,
+        reload: (position) => signalActionsRef.current!.reload(position),
+        gettingData: () => {
+          const el = pingPongStartingRef.current ?? getActiveAudioEl();
+          const fresh = el?.readyState === 0 ? SIGNAL_START_PATIENCE_MS : SIGNAL_DATA_FRESH_MS;
+          return Date.now() - lastBytesAtRef.current < fresh;
+        },
+        onShow: () => {
+          setSignalState('waiting');
+          setIsPlaying(true); // it wants to play: the button is Pause, and Pause ends the wait
+        },
+        onResumed: (info) => signalActionsRef.current!.resumed(info),
+        onDead: () => signalActionsRef.current!.dead(),
+        onBlocked: (position) => signalActionsRef.current!.blocked(position),
+        onGiveUp: (info) => signalActionsRef.current!.giveUp(info),
+      })
+  );
   const autoSkipTimeoutRef = useRef<NodeJS.Timeout | null>(null); // Track pending auto-skip to cancel on manual skip
   const isAutoTransitioningRef = useRef(false); // Track when transitioning from ended track (for iOS)
   const isInitializingHlsRef = useRef(false); // Prevent HLS cleanup during initialization
@@ -375,6 +476,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // stop() is declared after resume(); this lets the cold-start failure toast
   // offer "Dismiss player" without reordering the file.
   const stopRef = useRef<() => void>();
+  const seekRef = useRef<(time: number) => void>();
   // Silent stall detection refs - detect when audio stops advancing while supposedly playing
   const lastKnownTimeRef = useRef<number>(0);
   const staleTimeCounterRef = useRef<number>(0);
@@ -1128,6 +1230,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     const handleVisibilityForChapterBoost = () => {
       if (document.visibilityState !== 'visible') return;
+      // The element's clock is not the listener's place now, and a wrong place is a payment.
+      if (signalWait.active || heldPlaceRef.current || clockHeldRef.current) return;
 
       const { enabled, amount } = autoBoostSettingsRef.current;
       if (!enabled) return;
@@ -1446,7 +1550,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           if (details.seekTime != null) {
             // Use the active audio element (may be the ping-pong B element on Android)
             const el = getActiveAudioEl();
-            if (el) {
+            if (signalWait.active || heldPlaceRef.current) {
+              seekRef.current?.(details.seekTime);
+            } else if (el) {
               el.currentTime = details.seekTime;
             }
           }
@@ -1478,7 +1584,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           case 'previous': playPreviousTrackRef.current?.(); break;
           case 'seekto': {
             const el = getActiveAudioEl();
-            if (el && ev.seekTo != null) el.currentTime = ev.seekTo / 1000; // ms → s
+            if (ev.seekTo == null) break;
+            if (signalWait.active || heldPlaceRef.current) seekRef.current?.(ev.seekTo / 1000);
+            else if (el) el.currentTime = ev.seekTo / 1000; // ms → s
             break;
           }
         }
@@ -1513,6 +1621,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     const handleVisibilityForTrackAdvance = () => {
       if (document.visibilityState !== 'visible') return;
+
+      // A song that waits for the signal has its own way back. The return is a hint to try now.
+      if (signalWait.active) {
+        signalWait.hint();
+        return;
+      }
 
       // Check both audio and video elements
       const audio = getActiveAudioEl();
@@ -2052,11 +2166,16 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
               console.error('❌ HLS error:', data);
               if (data.fatal) {
                 console.error('❌ Fatal HLS error, trying next URL');
+                const position = videoElement.currentTime;
+                const lostSignal = hasResolved && !videoElement.paused && data.type === Hls.ErrorTypes.NETWORK_ERROR;
                 hls.destroy();
                 hlsRef.current = null;
                 if (!hasResolved) {
                   hasResolved = true;
                   resolve(false);
+                } else if (lostSignal && !signalWait.active) {
+                  // hls.js used up its own retries in a stream that played.
+                  signalActionsRef.current?.lost('media-error', position);
                 }
               }
             });
@@ -2135,8 +2254,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
   };
 
-  // Record why one playback attempt of the current playAlbum session failed. Other sessions
-  // (shuffle, playTrack, a newer playAlbum) do not match and are ignored.
+  // Record why one playback attempt of the current session failed (`beginAttempts` starts the
+  // list). An attempt of an older session does not match and is ignored.
   const recordPlaybackError = (sessionId: number | undefined, error: unknown) => {
     if (sessionId === undefined || playbackErrorsRef.current.session !== sessionId) return;
     const name = error instanceof DOMException || error instanceof Error ? error.name : 'Unknown';
@@ -2204,6 +2323,272 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     Promise.resolve(playNextTrackRef.current?.()).finally(() => {
       skippingUnplayableRef.current = false;
     });
+  };
+
+  // --- A song that loses the signal ------------------------------------------
+  // lib/signal-wait.ts decides and holds the clock; these are its hands. docs/signal-wait.md has
+  // the reasons. Nothing here moves `currentTime` in React state away from the listener's place:
+  // a jump there is a VTS segment change, and a segment change is a payment.
+
+  type SignalSong = { album: RSSAlbum; trackIndex: number; userTapped: boolean };
+
+  /** Forget the wait and the place it held: something else plays now. */
+  const clearSignal = () => {
+    signalWait.cancel();
+    heldPlaceRef.current = null;
+    clockHeldRef.current = false;
+    setSignalState('none');
+  };
+
+  /** Where the listener is, also when the element has dropped its clock to 0. */
+  const listenerPlace = (): number => {
+    if (pingPongStartingRef.current) {
+      // Android: the active element is still the song before. The new one is at its start.
+      const start = currentPlayingAlbum?.tracks[currentTrackIndex]?.startTime;
+      return typeof start === 'number' ? start : 0;
+    }
+    const el = isVideoMode ? videoRef.current : getActiveAudioEl();
+    return el && el.currentTime > 0.25 ? el.currentTime : lastNonZeroPositionRef.current;
+  };
+
+  const showPlace = (position: number) => {
+    // A jump is not a segment that was played to its end (the VTS effect reads this flag).
+    if (Math.abs(currentTimeRef.current - position) > 1) isManualSeekRef.current = true;
+    currentTimeRef.current = position;
+    lastNonZeroPositionRef.current = position;
+    setCurrentTime(position);
+  };
+
+  /**
+   * The song cannot play now. Ask whether the signal or the file is the fault, and wait for the
+   * signal. 'dead' means that the skip of a dead file is already on its way (`signalDead`).
+   */
+  const waitForSignal = (cause: LossCause, song: SignalSong, position: number) => {
+    if (signalWait.active) return Promise.resolve('waiting' as const);
+    // The wait owns the element from here: end the play attempts that still run.
+    signalTookSessionRef.current = playbackSessionRef.current;
+    ++playbackSessionRef.current;
+    cancelPendingAutoSkip();
+    heldPlaceRef.current = null;
+    clockHeldRef.current = false;
+    pendingResumeSeekRef.current = null; // the wait holds the place now
+    if (iosAdvanceTimerRef.current) {
+      clearTimeout(iosAdvanceTimerRef.current); // it would end, and boost, a song that is not over
+      iosAdvanceTimerRef.current = null;
+    }
+    signalSongRef.current = song;
+    const el = isVideoMode ? videoRef.current : (pingPongStartingRef.current ?? getActiveAudioEl());
+    signalGotDataRef.current = !!el && el.readyState >= 1;
+    if (pingPongStartingRef.current) {
+      // Android: the next song never started on the idle element. Silence both, or the old song
+      // plays on under the new title. load() and not pause(): it sends no `pause` event.
+      pingPongStartingRef.current = null;
+      for (const audio of [audioRef.current, audioRefB.current]) {
+        audio?.removeAttribute('src');
+        audio?.load();
+      }
+      lastBytesAtRef.current = 0; // nothing loads now, so the first try must not be patient
+    }
+    void downloadManager.init().catch(() => {}); // signalGiveUp asks it with no await
+    showPlace(position);
+    setIsLoading(false);
+    return signalWait.start(cause, { key: `${albumSessionKey(song.album)}#${song.trackIndex}`, position });
+  };
+
+  const signalReload = async (position: number): Promise<ReloadResult> => {
+    const song = signalSongRef.current;
+    const track: any = song?.album.tracks[song.trackIndex];
+    if (!track) return 'failed';
+    const session = playbackSessionRef.current;
+    const rawUrl = getTrackPlaybackUrl(track);
+    const isVideo = isVideoUrl(rawUrl, track.mediaType);
+    const el = isVideo ? videoRef.current : getActiveAudioEl();
+    if (!el) return 'failed';
+
+    if (isHlsUrl(rawUrl)) {
+      if (hlsRef.current) {
+        hlsRef.current.startLoad();
+        return playSoon(el);
+      }
+      const started = await attemptHlsPlayback(rawUrl, 'Signal wait');
+      if (!started || playbackSessionRef.current !== session) return 'failed';
+      if (position > 0 && Number.isFinite(el.duration)) el.currentTime = position;
+      return 'playing';
+    }
+
+    // iOS refuses play() after a load() on a hidden page. An element that only ran out of data is
+    // still "playing" there and can go on by itself, so leave it as it is until it breaks.
+    if (isIOSDevice() && document.visibilityState === 'hidden' && !el.error && el.readyState > 0) {
+      void el.play().catch(() => {});
+      return 'slow';
+    }
+
+    // Only await for a downloaded song: Play after a wait must reach play() inside the tap.
+    if (downloadManager.isTrackDownloaded(track)) {
+      await prepareLocalSource(track);
+      if (playbackSessionRef.current !== session) return 'failed';
+    }
+    const urls = getAudioUrlsToTry(rawUrl).map((u) => u.replace(/^http:/, 'https:'));
+    // The source that played goes first. (A song that never started tries them in their order.)
+    const played = signalGotDataRef.current ? urls.findIndex((u) => holdsSource(el.src, u, document.baseURI)) : -1;
+    if (played > 0) urls.unshift(...urls.splice(played, 1));
+
+    for (const url of urls) {
+      lastBytesAtRef.current = Date.now();
+      // No pause() and no empty src in between: that gives the audio session away on iOS.
+      if (!holdsSource(el.src, url, document.baseURI)) el.src = url;
+      el.load();
+      el.muted = false;
+      if (!isVideo) el.volume = 0.8;
+      // Before the metadata this is only a wish; handleLoadedMetadata makes sure of it.
+      try { el.currentTime = position; } catch { /* no metadata yet */ }
+      if ('mediaSession' in navigator && navigator.mediaSession) {
+        navigator.mediaSession.playbackState = 'playing';
+      }
+      const result = await playSoon(el);
+      if (result !== 'failed' || playbackSessionRef.current !== session) return result;
+    }
+    return 'failed';
+  };
+
+  const signalResumed = ({ moved }: { moved: boolean }) => {
+    consecutiveUnplayableRef.current = 0;
+    trackEndProcessedRef.current = false;
+    albumCompleteRef.current = false;
+    earlyAdvanceTriggeredRef.current = false;
+    // The host could not start at the place. That jump is not a segment that was played.
+    if (moved) isManualSeekRef.current = true;
+    setSignalState('none');
+    setIsLoading(false);
+    setIsPlaying(true);
+    const song = signalSongRef.current;
+    if (song) updateMediaSession(song.album, song.album.tracks[song.trackIndex]);
+    publishNip38StatusDebounced('play'); // a song that was already announced is not sent again
+  };
+
+  // The signal is there and the file is not: what a dead file always got (#333).
+  const signalDead = () => {
+    const song = signalSongRef.current;
+    setSignalState('none');
+    setIsPlaying(false);
+    if (!song) return;
+    const session = playbackSessionRef.current;
+    if (!isShuffleMode) {
+      skipUnplayableTrack(song.album, song.album.tracks[song.trackIndex], session, song.userTapped);
+      return;
+    }
+    cancelPendingAutoSkip();
+    autoSkipTimeoutRef.current = setTimeout(() => {
+      autoSkipTimeoutRef.current = null;
+      if (playbackSessionRef.current === session) playNextTrackRef.current?.();
+    }, 300);
+  };
+
+  /** Stop at the listener's place. One press on Play goes on from it (`resume`). */
+  const holdPlace = (position: number, state: SignalState) => {
+    ++playbackSessionRef.current;
+    cancelPendingAutoSkip();
+    heldPlaceRef.current = { position };
+    clockHeldRef.current = false;
+    showPlace(position);
+    setSignalState(state);
+    setIsLoading(false);
+    setIsPlaying(false);
+    savePositionRef.current?.({ force: true });
+  };
+
+  const signalGiveUp = ({ position, reachable }: { position: number; reachable: boolean }) => {
+    const song = signalSongRef.current;
+    const list: any[] = isShuffleMode ? shuffledPlaylist.map((item) => item.track) : song?.album.tracks ?? [];
+    const current = isShuffleMode ? currentShuffleIndex : song?.trackIndex ?? 0;
+    const later = (accept: (track: any) => boolean) =>
+      repeatMode === 'one' ? -1 : laterTrackIndex(list, current, accept, repeatMode === 'all');
+    const downloaded = later((track) => downloadManager.isTrackDownloaded(track));
+    const next = later((track) => !!track.url);
+    const step = afterSignalWait({
+      reachable,
+      gotData: signalGotDataRef.current,
+      downloadedLater: downloaded >= 0,
+      skippedBefore: signalSkippedRef.current || next < 0,
+    });
+    console.warn(`📶 No signal for the whole wait at ${position.toFixed(1)}s: ${step}`);
+    if (!song || step === 'stop') {
+      // Stopped on purpose: the foreground-return net must not start it again on an app switch.
+      userInitiatedPauseRef.current = true;
+      isAutoTransitioningRef.current = false;
+      holdPlace(position, 'lost');
+      try { (isVideoMode ? videoRef.current : getActiveAudioEl())?.pause(); } catch { /* best effort */ }
+      return;
+    }
+    const index = step === 'downloaded' ? downloaded : next;
+    if (step === 'downloaded') toast.info('No signal. Playing a downloaded song.', { duration: 3000 });
+    setSignalState('none');
+    signalSkippedRef.current = step === 'skip';
+    skippingUnplayableRef.current = true; // our own skip, not a new start
+    isAutoTransitioningRef.current = true; // the path that works in the background
+    void (isShuffleMode ? playShuffledTrack(index) : playAlbum(song.album, index)).finally(() => {
+      skippingUnplayableRef.current = false;
+    });
+  };
+
+  // Assigned while rendering, as useStableFn does: the wait calls the latest closures.
+  signalActionsRef.current = {
+    reload: signalReload,
+    resumed: signalResumed,
+    dead: signalDead,
+    blocked: (position) => holdPlace(position, 'ready'),
+    giveUp: signalGiveUp,
+    lost: (cause, position) => {
+      if (!currentPlayingAlbum) return;
+      void waitForSignal(
+        cause,
+        { album: currentPlayingAlbum, trackIndex: currentTrackIndex, userTapped: false },
+        position ?? listenerPlace()
+      );
+    },
+  };
+
+  // `online` is only a hint to try now: it also comes on a connection that carries nothing.
+  useEffect(() => {
+    const onOnline = () => signalWait.hint();
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      signalWait.cancel();
+    };
+  }, [signalWait]);
+
+  /** What an overtaken playAlbum answers: a song that waits for the signal is not a failure. */
+  const tookOver = (sessionId: number): boolean => signalTookSessionRef.current === sessionId;
+
+  // The play attempts of a session run through several URLs. A media `error` in between is theirs,
+  // not a verdict on the song. True when one arrived.
+  const beginAttempts = (sessionId: number) => {
+    lastBytesAtRef.current = Date.now(); // a new load: give it time before the stall check judges it
+    attemptSessionRef.current = sessionId;
+    attemptErrorRef.current = false;
+    playbackErrorsRef.current = { session: sessionId, names: [] };
+  };
+  const endAttempts = (sessionId: number): boolean => {
+    if (attemptSessionRef.current !== sessionId) return false;
+    attemptSessionRef.current = -1;
+    return attemptErrorRef.current;
+  };
+
+  /**
+   * Every attempt of a song failed. 'waiting': the signal is gone and the song waits. 'dead': the
+   * skip of a dead file is on its way. 'ended': the listener did something else meanwhile.
+   * 'blocked': the browser wants a tap, or nothing told us why; the caller does what it always did.
+   */
+  const afterFailedAttempts = async (
+    sessionId: number,
+    song: SignalSong,
+    position: number
+  ): Promise<'waiting' | 'dead' | 'ended' | 'blocked'> => {
+    const sawError = endAttempts(sessionId);
+    const kind = classifyPlaybackFailure(playbackErrorsRef.current.names);
+    if (kind === 'unplayable' || (kind === 'unknown' && sawError)) return waitForSignal('load', song, position);
+    return 'blocked';
   };
 
   // Helper function to attempt media playback with fallback URLs
@@ -2628,8 +3013,20 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           navigator.mediaSession.playbackState = 'playing';
         }
 
-        // Start the new element while the old one is still playing.
-        await idle.play();
+        // Start the new element while the old one is still playing. With no signal this stays
+        // pending; the stall check watches it through the ref.
+        pingPongStartingRef.current = idle;
+        lastKnownTimeRef.current = idle.currentTime;
+        try {
+          await idle.play();
+        } finally {
+          if (pingPongStartingRef.current === idle) pingPongStartingRef.current = null;
+        }
+        // A wait, a Pause or another song took over while it was pending.
+        if (sessionId !== undefined && playbackSessionRef.current !== sessionId) {
+          idle.pause();
+          return false;
+        }
 
         // Success — promote idle to active, then quiesce the old element.
         activeAudioRef.current = idle;
@@ -2736,6 +3133,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     const handlePlay = (e: Event) => {
       if (!shouldProcess(e)) return;
       setIsPlaying(true);
+      // A try of the signal wait is not a new start: nothing is announced and no guard is reset
+      // until there is sound (signalResumed).
+      if (signalWait.active) return;
       // Reset iOS background advance tracking for next track end
       trackEndProcessedRef.current = false;
       albumCompleteRef.current = false; // catch-all: audio is playing, so the album isn't over
@@ -2766,12 +3166,33 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (!currentElement || currentElement.ended) {
         return;
       }
+      if (signalWait.active) {
+        // Chrome pauses an element by itself when its network fails (`error`, then `pause`).
+        if (currentElement.error) return;
+        // Not ours (a try sends no `pause`) and not our button: headphones came out, or a call
+        // came in. Keep the place; the return to the app goes on from it, as without a wait.
+        const place = signalWait.cancel();
+        if (place !== null) holdPlace(place, 'none');
+        return;
+      }
 
       setIsPlaying(false);
     };
 
     const handleEnded = async (e: Event) => {
       if (!shouldProcess(e)) return;
+      if (heldPlaceRef.current) return;
+      if (signalWait.active) {
+        // The last moment of the song may be too short for the wait to hear it. Anything else that
+        // ends during a wait is a broken load, and a broken load pays nobody.
+        const el = e.currentTarget as HTMLMediaElement;
+        const place = lastNonZeroPositionRef.current;
+        if (!Number.isFinite(el.duration) || place < el.duration - 1) {
+          signalWait.mediaError();
+          return;
+        }
+        clearSignal();
+      }
       console.log('🎵 Track ended, attempting to play next track');
 
       // Clear proactive advance timer (no longer needed)
@@ -2840,12 +3261,17 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (!shouldProcess(e)) return;
       const currentElement = isVideoMode ? video : getActiveAudioEl();
       if (!currentElement) return;
+      // While the song waits, or is loaded again, the element's clock reads 0 or runs behind the
+      // listener's place. Written to state it would move the VTS segment, and that is a payment.
+      if (clockHeldRef.current || heldPlaceRef.current) return;
+      if (signalWait.active && (currentElement.paused || !signalWait.clock(currentElement.currentTime))) return;
       currentTimeRef.current = currentElement.currentTime;
       // Record the last real position so resume() can recover from an iOS
       // background buffer-eviction that resets currentTime to 0. Ignore ~0
       // readings so a collapse can never overwrite the good value.
       if (currentElement.currentTime > 0.25) {
         lastNonZeroPositionRef.current = currentElement.currentTime;
+        signalSkippedRef.current = false; // a song plays: the next silent host may be skipped again
       }
       setCurrentTime(currentElement.currentTime);
 
@@ -3069,6 +3495,14 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (!shouldProcess(e)) return;
       const currentElement = isVideoMode ? video : getActiveAudioEl();
       if (!currentElement) return;
+      if (signalWait.active || clockHeldRef.current || heldPlaceRef.current) {
+        // Loaded again at the listener's place: keep it, and never go back to the start.
+        signalGotDataRef.current = true;
+        if (Number.isFinite(currentElement.duration)) setDuration(currentElement.duration);
+        const place = lastNonZeroPositionRef.current;
+        if (signalWait.active && Math.abs(currentElement.currentTime - place) > 0.5) currentElement.currentTime = place;
+        return;
+      }
       setDuration(currentElement.duration);
 
       // Re-update media session with duration info for iOS
@@ -3141,24 +3575,23 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         retrying: isRetryingRef.current,
       });
 
+      // The wait for the signal loads the song again on its own schedule.
+      if (signalWait.active) {
+        signalWait.mediaError();
+        return;
+      }
+
       // Don't interfere if we're in the middle of retrying
       if (isRetryingRef.current) {
         console.log('🔄 Error during retry process - letting retry logic handle it');
         return;
       }
 
-      setIsPlaying(false);
-
-      // Don't clear the source immediately - let the retry logic in attemptAudioPlayback handle it
-      // Only log the error for debugging
-      if (mediaError?.code === 4) {
-        console.log('🔄 Media not suitable error - retry logic will handle this');
-      } else if (mediaError?.code === 3) {
-        console.log('🔄 Decode error - retry logic will handle this');
-      } else if (mediaError?.code === 2) {
-        console.log('🔄 Network error - retry logic will handle this');
-      } else if (mediaError?.code === 1) {
-        console.log('🔄 Aborted error - retry logic will handle this');
+      if (heldPlaceRef.current) return; // stopped, and resume() loads it again
+      // The attempts of a new song run through several URLs; their caller decides at the end.
+      if (attemptSessionRef.current === playbackSessionRef.current) {
+        attemptErrorRef.current = true;
+        return;
       }
 
       // Auto-skip to next track on error (especially important for shuffle mode)
@@ -3166,6 +3599,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // BUT: Skip if the failure is being handled programmatically (e.g., retry logic completed)
       if (skipAutoSkipRef.current) {
         console.log('⏭️ Skipping auto-skip: failure being handled programmatically');
+        setIsPlaying(false);
         return;
       }
 
@@ -3177,6 +3611,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // the element empty so resume() cold-starts through playAlbum on the next tap.
       if (albumCompleteRef.current) {
         console.log('⏭️ Skipping auto-skip: album already finished (cue failed to load)');
+        setIsPlaying(false);
         try {
           const el = getActiveAudioEl();
           el?.removeAttribute('src');
@@ -3187,26 +3622,22 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         return;
       }
 
-      if (playNextTrackRef.current) {
-        const currentSession = playbackSessionRef.current;
-        console.log(`⏭️ Auto-skipping to next track after error (session ${currentSession})`);
-        // Cancel any existing pending auto-skip before scheduling a new one
-        cancelPendingAutoSkip();
-        autoSkipTimeoutRef.current = setTimeout(() => {
-          autoSkipTimeoutRef.current = null;
-          // Only auto-skip if no new session started (i.e., user hasn't manually skipped)
-          if (playbackSessionRef.current === currentSession && playNextTrackRef.current) {
-            // Shuffle has its own skip and keeps its old behaviour.
-            if (isShuffleMode) {
-              playNextTrackRef.current();
-            } else if (countFailedTrack(currentPlayingAlbum?.tracks?.length ?? 0, currentPlayingAlbum?.tracks?.[currentTrackIndex]?.title) === 'skip') {
-              skipToNextAfterFailure();
-            }
-          } else {
-            console.log(`⏭️ Skipping auto-skip: session changed from ${currentSession} to ${playbackSessionRef.current}`);
-          }
-        }, 300); // Reduced from 1000ms for faster skipping on CORS/unavailable tracks
+      const element = event.currentTarget as HTMLMediaElement;
+      // Not `element.paused`: Chrome pauses a song that fails, and says so only after this event.
+      if (!isPlaying || userInitiatedPauseRef.current) {
+        // It broke while it was paused (the connection of a paused song dies when the signal goes).
+        // The skip to the next song used to start music that nobody asked for.
+        holdPlace(listenerPlace(), 'none');
+        return;
       }
+
+      // A dead file, or a lost signal? A dead file is skipped at once, as before.
+      signalActionsRef.current?.lost(causeOfMediaError(mediaError?.code, element.currentTime > 0.25));
+    };
+
+    // Bytes arrive. A weak connection that still brings the song is left alone.
+    const handleProgress = (e: Event) => {
+      if (shouldProcess(e) || e.currentTarget === pingPongStartingRef.current) lastBytesAtRef.current = Date.now();
     };
 
     // iOS-specific: Handle stalled event - iOS fires this when buffering
@@ -3235,6 +3666,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // This is informational - playback should auto-resume when data is available
       // But on iOS, sometimes it doesn't, so we'll set a timeout to check
       setTimeout(() => {
+        // Never after a Pause, and not during a signal wait, which plays the song itself.
+        if (userInitiatedPauseRef.current || heldPlaceRef.current || signalWait.active) return;
         if (element.paused && element.readyState >= 3 && !element.ended) {
           console.log('🔄 Waiting timeout - attempting to resume playback');
           element.play().catch(err => {
@@ -3254,6 +3687,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       error: handleError,
       stalled: handleStalled,
       waiting: handleWaiting,
+      progress: handleProgress,
     };
 
     // KEPT AS IT WAS: the iOS proactive advance timer is cleared after every
@@ -3328,7 +3762,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
 
     const checkForStall = () => {
-      const currentElement = isVideoMode ? videoRef.current : getActiveAudioEl();
+      if (signalWait.active || heldPlaceRef.current) return;
+      const currentElement = isVideoMode ? videoRef.current : (pingPongStartingRef.current ?? getActiveAudioEl());
       if (!currentElement) return;
 
       // Only check if we think we're playing AND element is not paused AND not ended
@@ -3346,6 +3781,19 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         // Time hasn't advanced - increment stale counter
         staleTimeCounterRef.current++;
         console.log(`⚠️ Stall check: time stale for ${staleTimeCounterRef.current * 2}s (${currentElementTime.toFixed(1)}s)`);
+
+        // No data to play: the signal, not the decoder. Reloads and skips made that worse (a skip
+        // after 24 s ran through the album). While bytes still arrive it gets more time.
+        if (currentElement.readyState < 3 /* HAVE_FUTURE_DATA */) {
+          const bytesArrive = Date.now() - lastBytesAtRef.current < SIGNAL_DATA_FRESH_MS;
+          const checks = bytesArrive ? 5 : currentElement.readyState === 0 ? 4 : 2;
+          if (staleTimeCounterRef.current >= checks) {
+            staleTimeCounterRef.current = 0;
+            signalActionsRef.current?.lost('stall');
+          }
+          lastKnownTimeRef.current = currentElementTime;
+          return;
+        }
 
         // Trigger recovery after 3 consecutive stale checks (6 seconds)
         if (staleTimeCounterRef.current >= 3) {
@@ -3585,6 +4033,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Invalidate any in-flight playback attempt so a late resolve can't restart audio.
     ++playbackSessionRef.current;
     cancelPendingAutoSkip();
+    clearSignal();
 
     const clearElement = (el: HTMLMediaElement | null) => {
       if (!el) return;
@@ -3664,11 +4113,15 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Increment session ID to cancel any stale playback attempts
     const sessionId = ++playbackSessionRef.current;
-    playbackErrorsRef.current = { session: sessionId, names: [] };
+    beginAttempts(sessionId);
+    clearSignal(); // another song ends the wait at once
     // Our own skip past a dead track keeps the count; anything else is a new start.
     const isUnplayableSkip = skippingUnplayableRef.current;
     skippingUnplayableRef.current = false;
-    if (!isUnplayableSkip) consecutiveUnplayableRef.current = 0;
+    if (!isUnplayableSkip) {
+      consecutiveUnplayableRef.current = 0;
+      signalSkippedRef.current = false;
+    }
     // Cancel any pending auto-skip from previous track failures
     cancelPendingAutoSkip();
     // Reset stall detection counters for new track
@@ -3737,7 +4190,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         const pingPongSuccess = await attemptPingPongPlayback(track, album, sessionId);
         if (pingPongSuccess) {
           isAutoTransitioningRef.current = false;
-          if (playbackSessionRef.current !== sessionId) return false;
+          if (playbackSessionRef.current !== sessionId) return tookOver(sessionId);
+          endAttempts(sessionId);
           consecutiveUnplayableRef.current = 0;
           console.log('✅ Android ping-pong track transition successful');
           return true;
@@ -3748,12 +4202,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       const seamlessSuccess = await attemptSeamlessPlayback(getTrackPlaybackUrl(track), 'Track transition', sessionId, track.mediaType);
       // Clear auto-transitioning flag after attempt
       isAutoTransitioningRef.current = false;
+      // Check if session is still current before updating state
+      if (playbackSessionRef.current !== sessionId) {
+        console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
+        return tookOver(sessionId);
+      }
       if (seamlessSuccess) {
-        // Check if session is still current before updating state
-        if (playbackSessionRef.current !== sessionId) {
-          console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
-          return false;
-        }
+        endAttempts(sessionId);
         setIsLoading(false); // Clear loading on success
         consecutiveUnplayableRef.current = 0;
         updateMediaSession(album, track);
@@ -3766,14 +4221,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (document.visibilityState !== 'visible') {
         // A dead file is not an autoplay block: waiting for the foreground would stop the
         // music at every dead playlist item while the screen is locked. Skip it.
-        if (playbackSessionRef.current === sessionId && classifyPlaybackFailure(playbackErrorsRef.current.names) === 'unplayable') {
-          isAutoTransitioningRef.current = false;
-          skipUnplayableTrack(album, track, sessionId, false);
-          return false;
+        const outcome = await afterFailedAttempts(sessionId, { album, trackIndex, userTapped: false }, uiStartTime);
+        if (outcome === 'blocked') {
+          console.log('📱 Background seamless failed — leaving track loaded for foreground resume');
         }
-        console.log('📱 Background seamless failed — leaving track loaded for foreground resume');
-        isAutoTransitioningRef.current = false;
-        return false;
+        return outcome === 'waiting' || outcome === 'ended';
       }
       // If seamless fails in foreground, fall through to normal playback
       console.log('⚠️ Seamless playback failed, trying full playback');
@@ -3788,13 +4240,14 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Check if session is still current before updating state
     if (playbackSessionRef.current !== sessionId) {
       console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
-      return false;
+      return tookOver(sessionId);
     }
 
     // Clear loading state
     setIsLoading(false);
 
     if (success) {
+      endAttempts(sessionId);
       consecutiveUnplayableRef.current = 0;
       // Update media session for lockscreen display
       updateMediaSession(album, track);
@@ -3805,10 +4258,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // A dead file (403/404/410 at the host): say so on a tap, and go to the next track.
       // The phone toast below is for an autoplay block only; on a dead file it asked for a
       // second tap that could never work.
-      if (classifyPlaybackFailure(playbackErrorsRef.current.names) === 'unplayable') {
-        skipUnplayableTrack(album, track, sessionId, !isTrackTransition && !isUnplayableSkip);
-        return false;
-      }
+      // With no signal every file looks dead: then the song waits, and that is no failure.
+      const outcome = await afterFailedAttempts(
+        sessionId,
+        { album, trackIndex, userTapped: !isTrackTransition && !isUnplayableSkip },
+        uiStartTime
+      );
+      if (outcome !== 'blocked') return outcome !== 'dead';
       // Only show retry message if it's a browser autoplay restriction
       const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
       if (isMobile) {
@@ -3845,6 +4301,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Increment session ID to cancel any stale playback attempts
     const sessionId = ++playbackSessionRef.current;
+    beginAttempts(sessionId);
+    clearSignal();
+    userInitiatedPauseRef.current = false;
+    // As in playAlbum: the player's own skip keeps the count of silent hosts.
+    if (!skippingUnplayableRef.current) signalSkippedRef.current = false;
+    skippingUnplayableRef.current = false;
     // Cancel any pending auto-skip from previous track failures
     cancelPendingAutoSkip();
     console.log(`🎵 Starting shuffle playback session ${sessionId}`);
@@ -3873,7 +4335,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         const pingPongSuccess = await attemptPingPongPlayback(track, album, sessionId);
         if (pingPongSuccess) {
           isAutoTransitioningRef.current = false;
-          if (playbackSessionRef.current !== sessionId) return false;
+          if (playbackSessionRef.current !== sessionId) return true; // overtaken, not failed
+          endAttempts(sessionId);
           console.log('✅ Android ping-pong shuffle transition successful');
           return true;
         }
@@ -3882,12 +4345,14 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       const seamlessSuccess = await attemptSeamlessPlayback(getTrackPlaybackUrl(track), 'Shuffle track transition', sessionId, track.mediaType);
       // Clear auto-transitioning flag after attempt
       isAutoTransitioningRef.current = false;
+      // Overtaken by a wait, a Pause or another song. That is no failure: playNextTrack skips a
+      // song that failed, and here it would cut into whatever took over.
+      if (playbackSessionRef.current !== sessionId) {
+        console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
+        return true;
+      }
       if (seamlessSuccess) {
-        // Check if session is still current before updating state
-        if (playbackSessionRef.current !== sessionId) {
-          console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
-          return false;
-        }
+        endAttempts(sessionId);
         updateMediaSession(album, track);
         console.log('✅ Seamless shuffle transition successful');
         return true;
@@ -3898,6 +4363,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // seamless attempt; the foreground-return visibility handler will call resume() to
       // start it once the user switches back.
       if (document.visibilityState !== 'visible') {
+        const outcome = await afterFailedAttempts(sessionId, { album, trackIndex: trackData.trackIndex, userTapped: false }, startTime);
+        if (outcome !== 'blocked') return true; // it waits, or its skip is on its way
         console.log('📱 Background seamless failed — leaving track loaded for foreground resume');
         return false;
       }
@@ -3908,13 +4375,16 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Check if session is still current before updating state
     if (playbackSessionRef.current !== sessionId) {
       console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
-      return false;
+      return true;
     }
-    if (success) {
-      // Update media session for lockscreen display
-      updateMediaSession(album, track);
+    if (!success) {
+      const outcome = await afterFailedAttempts(sessionId, { album, trackIndex: trackData.trackIndex, userTapped: false }, startTime);
+      return outcome !== 'blocked';
     }
-    return success;
+    endAttempts(sessionId);
+    // Update media session for lockscreen display
+    updateMediaSession(album, track);
+    return true;
   };
 
   // Shuffle all tracks function
@@ -4044,6 +4514,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Increment session ID to cancel any stale playback attempts
     const sessionId = ++playbackSessionRef.current;
+    beginAttempts(sessionId);
+    clearSignal();
+    userInitiatedPauseRef.current = false;
+    signalSkippedRef.current = false;
+    const startTime = typeof track.startTime === 'number' ? track.startTime : 0;
+    setCurrentTime(startTime);
+    lastNonZeroPositionRef.current = startTime;
     // Cancel any pending auto-skip from previous track failures
     cancelPendingAutoSkip();
     console.log(`🎵 Starting shuffleAll playback session ${sessionId}`);
@@ -4059,11 +4536,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Check if session is still current before updating state
     if (playbackSessionRef.current !== sessionId) {
       console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
-      return false;
+      return tookOver(sessionId);
     }
 
     // If initial track failed, auto-skip to find a playable track
     if (!success) {
+      const outcome = await afterFailedAttempts(sessionId, { album, trackIndex: firstTrack.trackIndex, userTapped: true }, startTime);
+      if (outcome !== 'blocked') return true; // it waits, or its skip is on its way
       console.log('⏭️ Initial shuffle track failed, auto-skipping to next...');
       const currentSession = playbackSessionRef.current;
       setTimeout(() => {
@@ -4076,6 +4555,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       return true;
     }
 
+    endAttempts(sessionId);
     return success;
   };
 
@@ -4153,6 +4633,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Increment session ID to cancel any stale playback attempts
     const sessionId = ++playbackSessionRef.current;
+    beginAttempts(sessionId);
+    clearSignal();
+    userInitiatedPauseRef.current = false;
+    signalSkippedRef.current = false;
+    const startTime = typeof track.startTime === 'number' ? track.startTime : 0;
+    setCurrentTime(startTime);
+    lastNonZeroPositionRef.current = startTime;
     // Cancel any pending auto-skip from previous track failures
     cancelPendingAutoSkip();
     console.log(`🎵 Starting shuffleAlbums playback session ${sessionId}`);
@@ -4168,11 +4655,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Check if session is still current before updating state
     if (playbackSessionRef.current !== sessionId) {
       console.log(`⏭️ Session ${sessionId} completed but newer session active, skipping state update`);
-      return false;
+      return tookOver(sessionId);
     }
 
     // If initial track failed, auto-skip to find a playable track
     if (!success) {
+      const outcome = await afterFailedAttempts(sessionId, { album, trackIndex: firstTrack.trackIndex, userTapped: true }, startTime);
+      if (outcome !== 'blocked') return true; // it waits, or its skip is on its way
       console.log('⏭️ Initial shuffle track failed, auto-skipping to next...');
       const currentSession = playbackSessionRef.current;
       setTimeout(() => {
@@ -4184,12 +4673,26 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       return true;
     }
 
+    endAttempts(sessionId);
     return success;
   };
 
   // Pause function - uses DOM ID as fallback for reliability
   const pause = () => {
     userInitiatedPauseRef.current = true;
+
+    // Pause ends a wait at once, and a start that is still pending: on a weak connection its next
+    // URL would begin to play after the Pause. The place stays, for the next Play.
+    const starting = attemptSessionRef.current === playbackSessionRef.current;
+    const place = signalWait.cancel() ?? (starting ? lastNonZeroPositionRef.current : null);
+    if (place !== null) {
+      pingPongStartingRef.current?.pause();
+      pingPongStartingRef.current = null;
+      isAutoTransitioningRef.current = false;
+      holdPlace(place, 'none');
+    } else if (!heldPlaceRef.current) {
+      setSignalState('none');
+    }
 
     let currentElement: HTMLAudioElement | HTMLVideoElement | null = isVideoMode
       ? videoRef.current
@@ -4215,8 +4718,34 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // state iOS PWA falls into after extended pause with Bluetooth earbuds). Tier 3: surface
   // a toast with Retry so the user is never silently stuck.
   const resume = async () => {
+    // A Play from the lock screen while the song waits: try now.
+    if (signalWait.active) {
+      signalWait.hint();
+      return;
+    }
+    const held = heldPlaceRef.current;
+    const heldTrack = held ? currentPlayingAlbum?.tracks[currentTrackIndex] : undefined;
+    // Offline mode (QoS): the same gate as in playAlbum. Checked here without an await, because
+    // iOS allows play() only inside the tap.
+    if (heldTrack && isOfflineModeOn() && (await blockNonDownloadedInOfflineMode(heldTrack))) return;
+
     userInitiatedPauseRef.current = false;
     albumCompleteRef.current = false;
+
+    // The element cannot go on by itself: the wait ended, or it broke while it was paused.
+    if (held && currentPlayingAlbum) {
+      setSignalState(signalState === 'lost' ? 'waiting' : 'none');
+      setIsPlaying(true);
+      void waitForSignal(
+        'resume',
+        { album: currentPlayingAlbum, trackIndex: currentTrackIndex, userTapped: true },
+        held.position
+      );
+      return;
+    }
+    // A wait, a Pause or another song may take over while the tiers below run.
+    const session = playbackSessionRef.current;
+    const overtaken = () => playbackSessionRef.current !== session || userInitiatedPauseRef.current;
 
     let currentElement: HTMLAudioElement | HTMLVideoElement | null = isVideoMode
       ? videoRef.current
@@ -4315,22 +4844,42 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       setIsPlaying(true);
       return;
     } catch (err) {
+      if (overtaken()) return;
       console.warn('Resume Tier 1 failed, attempting load+play recovery', err);
     }
 
     // Tier 2 — load() + wait + play(). Restores stale buffer on iOS PWA.
     try {
+      // load() drops the clock to 0. Shown, that 0 would change the VTS segment and pay for it.
+      clockHeldRef.current = true;
       el.load();
       await waitForReady(2000);
+      if (overtaken()) {
+        // Paused meanwhile: the element is at 0 or empty, so keep the place for the next Play.
+        if (playbackSessionRef.current === session) holdPlace(recoverTime, 'none');
+        return;
+      }
+      if (el.readyState < 1 /* HAVE_METADATA */ && currentPlayingAlbum) {
+        // It cannot load: the signal is gone, or the file is.
+        void waitForSignal(
+          'resume',
+          { album: currentPlayingAlbum, trackIndex: currentTrackIndex, userTapped: true },
+          recoverTime
+        );
+        return;
+      }
       // load() resets currentTime to 0; restore the recovery position (which
       // accounts for an iOS buffer-eviction collapse, not just an in-app pause).
       if (recoverTime > 1 && Math.abs(el.currentTime - recoverTime) > 0.25) {
         el.currentTime = recoverTime;
       }
+      clockHeldRef.current = false;
       await el.play();
       setIsPlaying(true);
       return;
     } catch (err) {
+      if (overtaken()) return;
+      clockHeldRef.current = false;
       console.warn('Resume Tier 2 (load+play) failed', err, {
         readyState: el.readyState,
         networkState: el.networkState,
@@ -4360,11 +4909,26 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
   useEffect(() => {
     stopRef.current = stop;
+    seekRef.current = seek;
   });
 
   // Seek function
   const seek = (time: number) => {
     const currentElement = isVideoMode ? videoRef.current : getActiveAudioEl();
+    if (signalWait.active || heldPlaceRef.current) {
+      // Move the place, not the element: that is where the song goes on.
+      const place = Math.max(0, duration > 0 ? Math.min(time, duration) : time);
+      signalWait.moveTo(place);
+      if (heldPlaceRef.current) heldPlaceRef.current = { position: place };
+      isManualSeekRef.current = true;
+      showPlace(place);
+      savePositionRef.current?.({ force: true });
+      // Perhaps the element already has the data there.
+      if (signalWait.active && currentElement && currentElement.readyState >= 1 && !currentElement.error) {
+        currentElement.currentTime = place;
+      }
+      return;
+    }
     if (currentElement && duration) {
       // Mark as manual seek so VTS detection doesn't trigger autoboost
       isManualSeekRef.current = true;
@@ -4855,11 +5419,23 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     await prepareLocalSource({ url: audioUrl });
 
     // Attempt to play the track
-    const success = await attemptAudioPlayback(audioUrl, 'individual track');
+    const sessionId = ++playbackSessionRef.current;
+    beginAttempts(sessionId);
+    userInitiatedPauseRef.current = false;
+    signalSkippedRef.current = false;
+    lastNonZeroPositionRef.current = startTime;
+    const success = await attemptAudioPlayback(audioUrl, 'individual track', sessionId);
+    if (playbackSessionRef.current !== sessionId) return tookOver(sessionId);
+    if (!success) {
+      const outcome = await afterFailedAttempts(sessionId, { album: singleTrackAlbum, trackIndex: 0, userTapped: true }, startTime);
+      return outcome === 'waiting' || outcome === 'ended';
+    }
+    endAttempts(sessionId);
     
-    if (success && startTime > 0) {
+    if (startTime > 0) {
       // Seek to start time after a short delay to ensure media is loaded
       setTimeout(() => {
+        if (playbackSessionRef.current !== sessionId) return;
         console.log('🎵 Seeking to start time:', startTime);
         seek(startTime);
       }, 500);
@@ -4872,6 +5448,12 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // Stop function
   const stop = () => {
     albumCompleteRef.current = false; // player state is being wiped
+    // End a wait, and any start that is still pending: neither may bring music after a Stop.
+    clearSignal();
+    ++playbackSessionRef.current;
+    cancelPendingAutoSkip();
+    pingPongStartingRef.current = null;
+    setIsLoading(false);
     // Stop both audio elements (ping-pong A + B) and the video element
     if (audioRef.current) {
       audioRef.current.pause();
@@ -5010,6 +5592,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     currentPlayingAlbum,
     isPlaying,
     isLoading,
+    signalState,
     currentTrackIndex,
     isVideoMode,
     isShuffleMode,
@@ -5040,6 +5623,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     currentPlayingAlbum,
     isPlaying,
     isLoading,
+    signalState,
     currentTrackIndex,
     isVideoMode,
     isShuffleMode,

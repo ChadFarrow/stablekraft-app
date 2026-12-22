@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import { getPlaceholderImageUrl } from '@/lib/cdn-utils';
 import { Share2 } from 'lucide-react';
+import SignalLine from './SignalLine';
+import type { SignalState } from '@/lib/signal-wait';
 
 interface Track {
   id?: string;
@@ -18,6 +20,7 @@ interface NowPlayingProps {
   track: Track;
   isPlaying: boolean;
   isLoading?: boolean; // True when playback is starting
+  signalState?: SignalState; // The song lost the signal
   currentTime: number;
   isShuffleMode?: boolean;
   repeatMode?: 'none' | 'one' | 'all';
@@ -36,6 +39,7 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
   track,
   isPlaying,
   isLoading = false,
+  signalState = 'none',
   currentTime,
   isShuffleMode = false,
   repeatMode = 'none',
@@ -140,8 +144,10 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
               {track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}
             </p>
           </div>
-          <span className="text-xs text-gray-400">
-            {formatTime(currentTime)} / {formatTime(track.duration)}
+          {/* One line high either way, so the bar does not jump. */}
+          <span className="text-xs text-gray-400 truncate">
+            <SignalLine state={signalState} className="text-orange-300" />
+            {signalState === 'none' && <>{formatTime(currentTime)} / {formatTime(track.duration)}</>}
           </span>
         </div>
 
@@ -225,7 +231,10 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
               {track.title}
             </p>
             <p className="text-sm text-gray-400 truncate">
-              {track.artist}{track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}
+              <SignalLine state={signalState} className="text-orange-300" />
+              {signalState === 'none' && (
+                <>{track.artist}{track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}</>
+              )}
             </p>
           </div>
         </div>

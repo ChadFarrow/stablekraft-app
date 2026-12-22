@@ -23,6 +23,7 @@
     "e2e:autoboost": "node scripts/e2e-autoboost-unpaid.mjs",
     "e2e:downloads-boost": "node scripts/e2e-downloads-boost.mjs",
     "e2e:two-copies": "node scripts/e2e-two-copies.mjs",
+    "e2e:signal-wait": "node scripts/e2e-signal-wait.mjs",
     "check-env": "node scripts/check-env.js",
     "test:blob-cache": "node --experimental-strip-types --test scripts/test-audio-blob-cache.ts",
     "test:downloads": "tsx --test lib/downloads/*.test.ts",
