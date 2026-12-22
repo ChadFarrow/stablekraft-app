@@ -50,6 +50,13 @@ test('what looks like one feed and is not: both stay', () => {
   }
 });
 
+test('a very long address is compared at once', () => {
+  const long = `https://example.com/${'/'.repeat(100_000)}x`;
+  const start = performance.now();
+  assert.deepEqual(tiles([album('1', long, 1), album('2', `${long}y`, 6)]), ['1', '2']);
+  assert.ok(performance.now() - start < 500, `${Math.round(performance.now() - start)} ms`);
+});
+
 test('a copy without songs gives way to one with songs, and is shown when no copy has any', () => {
   assert.deepEqual(tiles([album('empty', A, 0), album('full', B, 1)]), ['full']);
   assert.deepEqual(tiles([album('1', A, 2), album('empty', 'https://x.example.com/', 0), album('2', B, 1)]), ['1', '2']);

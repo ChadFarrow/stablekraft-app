@@ -19,7 +19,9 @@ function feedKey(album: GridAlbum): string {
   if (wavlakeId) return wavlakeId;
   if (!URL.canParse(url)) return album.id;
   const { host, pathname, search } = new URL(url); // A space and `%20` are the same after this.
-  return host.replace(/^www\./, '') + pathname.replace(/\/+$/, '') + search;
+  // One last slash, as `normalizeUrl` does it: a pattern such as `/\/+$/` is slow on an address with many slashes.
+  const path = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  return host.replace(/^www\./, '') + path + search;
 }
 
 function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): T[][] {
@@ -38,6 +40,7 @@ const longest = <T extends GridAlbum>(albums: readonly T[]): T =>
   albums.reduce((best, album) => (album.trackCount > best.trackCount ? album : best));
 
 function tilesOf<T extends GridAlbum>(copies: readonly T[], chosen: ReadonlySet<string>): T[] {
+  if (copies.length === 1) return [copies[0]];
   const chosenCopies = copies.filter((album) => chosen.has(album.id));
   if (chosenCopies.length > 0) return [longest(chosenCopies)];
   const withSongs = copies.filter((album) => album.trackCount > 0);
