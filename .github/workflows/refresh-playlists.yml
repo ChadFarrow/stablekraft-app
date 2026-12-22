@@ -50,7 +50,10 @@ jobs:
         # Each call now stops starting work after budgetSeconds and reports
         # `remaining`; call again until nothing is left. Wavlake feeds are fetched
         # only when Podcast Index says they changed (lib/feeds/reparse-plan.ts).
-        REPARSE_URL="${BASE_URL}/api/admin/reparse-feeds?type=all&maxAgeHours=24&limit=5000&budgetSeconds=240"
+        # maxAgeHours is 20, not 24: GitHub starts this job at a different time each day,
+        # and with 24 a run that started earlier than the day before skipped nearly every
+        # feed outside Wavlake (2 read on 2026-12-22, 896 the day before).
+        REPARSE_URL="${BASE_URL}/api/admin/reparse-feeds?type=all&maxAgeHours=20&limit=5000&budgetSeconds=240"
         TOTAL_PROCESSED=0; TOTAL_NEW=0; TOTAL_FAILED=0; REMAINING=0; CALL=0; REPARSE_OK=true
         while [ "$CALL" -lt 12 ]; do
           CALL=$((CALL + 1))

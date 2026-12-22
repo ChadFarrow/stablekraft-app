@@ -27,7 +27,7 @@ breaks the whole job at once.
 | Step | Endpoint | Purpose |
 |---|---|---|
 | 1 | `GET /api/playlist-cache` | Auth probe: fails the job if `ADMIN_SECRET` doesn't match Railway's. Until 2026-09-19 this was `?refresh=all`, which refreshed nothing — see below |
-| 2 | `POST /api/admin/reparse-feeds?type=all&maxAgeHours=24&limit=5000` | Reparse all music feeds to pick up new tracks — runs **before** the playlist refresh, so new tracks exist by the time playlists resolve |
+| 2 | `POST /api/admin/reparse-feeds?type=all&maxAgeHours=20&limit=5000` | Reparse all music feeds not read in the last 20 hours, to pick up new tracks (20, not 24: the start time of the job drifts by hours) — runs **before** the playlist refresh, so new tracks exist by the time playlists resolve |
 | 2b | `POST /api/admin/feeds/{id}/reparse` | Per-feed reparse for the curated music podcasts (UpBeats, Two For Tunestr) — they're blacklisted from album view, so the bulk pass skips them |
 | 2c | `POST /api/admin/fix-stale-vts` | Repair value-time-split rows with empty remoteItem GUIDs left by pre-entity-fix parsing |
 | 2d | `POST /api/admin/fix-feed-status` | Flip feeds stuck at `status='error'` back to active when they still have tracks. A transient fetch hiccup in step 2 sets `error` and nothing else clears it, so the feed silently vanishes from the grid |
