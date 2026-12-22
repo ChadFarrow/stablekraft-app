@@ -196,23 +196,42 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   albums asks it too. The match is the artist and the title (case and outer spaces do not matter); a title that is
   equal only without "(Single)", "EP" and punctuation needs the same number of songs and half of the song titles in
   common, because the single "X" of an album "X" is its own release. The other copy must have songs with audio, a
-  value block that can be paid, and not fewer songs; otherwise an **older** Wavlake copy stays the shown one. A block
+  value block that can be paid, and not fewer songs; otherwise a **named** Wavlake copy stays the shown one. A block
   that pays only closed nodes (`CLOSED_NODES` in `copy-keys.ts`) cannot be paid: Anxious Observers' own copy paid only
   the old getalby.com node.
-  An unfinished copy gives its place only to an older Wavlake copy (since 2026-12-22): one that came later, or at the
-  same moment, hides nothing, and both are shown. Older means `Feed.createdAt`, the moment this catalog made the row; no
-  refresh writes it. So Anxious Observers' "Simpletons and Charlatans" (own copy 2025-09, Wavlake copy 2026-01) shows
-  both copies, and Prosperous Soul's "Shadowracer" (one song, the older Wavlake copy has two) still shows Wavlake's.
+  Named means: the album id is in the `wavlake` list of the artist's entry (since 2026-12-22; for a few hours before
+  it, #381 compared the age of the two rows instead). Any other Wavlake copy hides nothing, and both are shown. So
+  Anxious Observers' "Simpletons and Charlatans" shows Wavlake's copy, a proven feed. Prosperous Soul's "Shadowracer"
+  (one song, the Wavlake copy has two) shows both: Wavlake answers 404 for that feed and 403 for its songs, so nobody
+  could prove it. An naddr address never counts as named, because it names a key too.
   A refresh by podping (`refresh-by-url`) of a feed of a listed artist asks the rule again at once (`isListedArtist`);
   every other change waits for the 15-minute check of the catalog.
   **Only for a confirmed artist** (`SELF_HOSTED_ARTISTS` in `lib/catalog/self-hosted-artists.ts`: the artist, the
   place of the feeds, and on a shared host such as Fountain every address that is paid; with another address in any
   share, a time split, or half or less for the artist, the copy is not confirmed). A name and a title do not prove who
   published a feed. An unconfirmed copy never takes the place of a Wavlake copy, and the server log names the pair:
-  `[superseded-copies] both copies are shown`. The grid shows one tile for several copies that are all on Wavlake or
-  all elsewhere: the copy that the rule chose, else the one with more songs. Before you add an artist, compare the
-  song lengths and the sound of one song on both hosts, and look in the catalog if the new address pays this artist
-  only. The first 13 were checked so on 2026-12-21 (#380).
+  `[superseded-copies] both copies are shown`.
+  **To add an artist**, a person fills in one entry of `SELF_HOSTED_ARTISTS`:
+  1. `artist`: the name as the feed writes it.
+  2. `from`: the start of the address of the artist's own feeds, with the slash at the end: their own host, or their
+     own folder. First compare the song lengths and the sound of one song on both hosts.
+  3. `pays`, on a shared host such as Fountain: the artist's address first, then each other address that the artist
+     pays. Look in the catalog if that address pays this artist only.
+  4. `wavlake`: the id of each Wavlake album that is proven to be theirs, with its title as a comment. A feed is proven
+     when one of its songs has the same sound as the song on the artist's own copy, or when Wavlake's list of an account
+     (`wavlake.com/feed/artist/<id>`) names it and a feed with the same sound. The same title, artist name, song
+     length or `publisherId` is no proof: `publisherId` can come from the name. Read Wavlake one request at a time. Leave
+     out what you cannot prove: that feed then hides nothing. A new Wavlake album of a listed artist is not named
+     until somebody adds it, and that matters only while their own copy of it is not ready.
+  The first 13 were checked so on 2026-12-21 (#380). On 2026-12-22, 73 of their 100 Wavlake feeds were proven. The other
+  27 are albums that Wavlake no longer lists or serves, one other recording (Rampage Boys' "Burn Through the Sky"), and
+  the albums of an account whose list does not name a compared album (Let Em Riot).
+  **The grid, for copies on one side** (all on Wavlake, or all elsewhere): `oneTilePerFeed()` in
+  `lib/catalog/one-tile-per-feed.ts`. The copy that the rule above chose is the only tile. Else a copy without songs gives
+  way to one with songs, two rows of one feed (the same address, or the same Wavlake album id) are one tile, the row
+  with more songs, and two feeds that both have songs are two tiles. Until 2026-12-22 the copy with more songs always
+  won, and the single "Willow" was missing because an EP "Willow" has three other songs. Of the 20 titles that stood
+  twice on one side that day, five got a second tile and 15 stayed as they were; the test has each kind.
   **Hidden means "not in a list".** `/api/albums/[slug]`, favorites, playlists, boosts, the OPML and the admin lists do
   not ask the rule, so a link to the hidden copy opens it and a boost there pays that copy's own splits. A list drops
   the hidden copy only when the shown one is in the same list (`visibleCopies`); a search in SQL excludes by id, so
@@ -222,7 +241,8 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   Two lessons from the browser test. A feed that no list shows (blacklisted, a Henrik Flyman mirror) must leave BEFORE
   copies are compared: in `albums-fast` it could win and be dropped afterwards, and then the album was gone. And a list
   of one `Feed.type` misses the copy to show when the two rows have different types: "New" lists `album` rows, and
-  the new copy of "Live at the 606 club" is `music`. Tests: `self-hosted-first.test.ts`, `npm run e2e:two-copies`.
+  the new copy of "Live at the 606 club" is `music`. Tests: `self-hosted-first.test.ts`, `one-tile-per-feed.test.ts`,
+  `npm run e2e:two-copies`.
 - **Two publisher feeds with one GUID: the row with the GUID follows the new host only by a hand-kept list**
   (`PUBLISHER_HANDOVERS` in `lib/feeds/publisher-handover.ts`, 2026-12-21). `Feed.guid` is unique, so the second row's
   whole nightly update failed ("Unique constraint failed on the fields: (`guid`)") and it stayed in error for eight

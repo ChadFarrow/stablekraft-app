@@ -31,7 +31,6 @@ async function loadSupersededCopies(): Promise<SupersededCopies> {
       title: true,
       artist: true,
       originalUrl: true,
-      createdAt: true,
       v4vRecipient: true,
       v4vValue: true,
       Track: {

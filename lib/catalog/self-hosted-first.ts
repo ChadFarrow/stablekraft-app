@@ -21,13 +21,12 @@ export type { AlbumCopy, CopySong };
  * A name and a title do not prove who published a feed. So the other host's copy counts only when
  * it is confirmed: the artist and the place of the feed are on the list in
  * ./self-hosted-artists.ts. A pair that is not confirmed hides nothing, in either direction, and is
- * reported.
+ * reported. The list names the artist's Wavlake feeds too: only those can hide a confirmed copy.
  *
  * The confirmed copy takes the place only when it is usable: at least one song with audio, a value
- * block that can be paid (not only closed nodes), and not fewer songs than the Wavlake copy. If not, an
- * OLDER Wavlake copy stays the shown one, and the unfinished copy waits out of the lists until it is
- * ready. A Wavlake copy that came later (`Feed.createdAt`), or at the same moment, hides nothing: then
- * both copies are shown.
+ * block that can be paid (not only closed nodes), and not fewer songs than the Wavlake copy. If not, a
+ * NAMED Wavlake copy stays the shown one, and the unfinished copy waits out of the lists until it is
+ * ready. Any other Wavlake copy hides nothing: then both copies are shown.
  *
  * Hidden means "not in a list". A direct link, a favorite, a playlist, a boost and a Nostr
  * reference to the hidden copy work as before, with that copy's own value block: nothing here
@@ -47,10 +46,10 @@ export interface CopyAnswer {
 
 interface Copy {
   id: string;
-  createdAt: Date;
   songCount: number;
   songKeys: Set<string>;
   usable: boolean;
+  /** A feed that a person checked: the artist's own place, or one of their named Wavlake feeds. */
   confirmed: boolean;
   title: string;
   looseTitle: string;
@@ -72,7 +71,6 @@ function toCopy(row: AlbumCopy, artists: readonly SelfHostedArtist[]): Copy {
   };
   return {
     id: row.id,
-    createdAt: row.createdAt,
     songCount: list.length,
     songKeys: new Set(list.map(songKey).filter(Boolean)),
     usable: list.length > 0 && (canBePaid(row) || list.every(canBePaid)),
@@ -123,11 +121,8 @@ export function supersededCopies(
       const shown = confirmed.find((s) => s.usable && s.songCount >= w.songCount);
       if (shown) {
         hidden.set(w.id, shown.id);
-      } else if (w.songCount > 0) {
-        for (const s of confirmed) {
-          // Nothing confirms the Wavlake side, so only one that is older here hides a confirmed copy, usable or not.
-          if (!hidden.has(s.id) && w.createdAt < s.createdAt) hidden.set(s.id, w.id);
-        }
+      } else if (w.confirmed && w.songCount > 0) {
+        for (const s of confirmed) if (!hidden.has(s.id)) hidden.set(s.id, w.id);
       }
     }
   }

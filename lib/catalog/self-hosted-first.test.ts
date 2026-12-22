@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { naddrEncode } from 'nostr-tools/nip19';
 import { supersededCopies, visibleCopies, type AlbumCopy, type CopySong } from './self-hosted-first';
 import { isConfirmedCopy, isListedArtist, SELF_HOSTED_ARTISTS } from './self-hosted-artists';
 import { isWavlakeFeedUrl } from '../feeds/reparse-plan';
@@ -20,13 +21,18 @@ function copy(id: string, title: string, over: Partial<AlbumCopy> = {}): AlbumCo
     artist: 'Longy',
     originalUrl: `https://headstarts.uk/msp/longy/${id}.xml`,
     v4vValue: OWN_BLOCK,
-    createdAt: new Date('2026-06-01'),
     songs: songs('One', 'Two'),
     ...over,
   };
 }
+/** The first Wavlake feed that the list names for this artist. */
+const namedFeed = (artist: string) => SELF_HOSTED_ARTISTS.find((a) => a.artist === artist)?.wavlake[0];
 const wavlake = (id: string, title: string, over: Partial<AlbumCopy> = {}): AlbumCopy =>
-  copy(id, title, { originalUrl: `https://wavlake.com/feed/music/${id}`, v4vValue: WAVLAKE_BLOCK, createdAt: new Date('2026-01-01'), ...over });
+  copy(id, title, {
+    originalUrl: `https://wavlake.com/feed/music/${namedFeed(over.artist ?? 'Longy') ?? id}`, v4vValue: WAVLAKE_BLOCK, ...over,
+  });
+/** A Wavlake feed that no entry of the list names. */
+const UNNAMED = 'https://wavlake.com/feed/music/00000000-0000-4000-8000-000000000000';
 
 // Longy at headstarts.uk is on the confirmed list (./self-hosted-artists.ts), so these pairs count.
 const pairs = (rows: AlbumCopy[]) => Object.fromEntries(supersededCopies(rows).hidden);
@@ -290,11 +296,12 @@ test('a copy that pays only closed nodes is not usable, so the Wavlake copy is t
   assert.deepEqual(pairs([w, own({ recipients: [{ address: 12345, split: 100, type: 'node' }] })]), { s: 'w' }, 'an address that is not text');
 });
 
-test('a Wavlake copy that came later hides no usable copy, however many songs it has', () => {
-  const later = wavlake('w', 'Tape Up', { createdAt: new Date('2026-12-01'), songs: songs('1', '2', '3') });
-  assert.deepEqual(pairs([later, copy('s', 'Tape Up')]), {});
+test('a Wavlake feed that is not named hides no usable copy, however many songs it has', () => {
+  const unnamed = wavlake('w', 'Tape Up', { originalUrl: UNNAMED, songs: songs('1', '2', '3') });
+  assert.deepEqual(pairs([unnamed, copy('s', 'Tape Up')]), {});
   const real = wavlake('real', 'Tape Up');
-  assert.deepEqual(pairs([later, real, copy('s', 'Tape Up')]), { real: 's' }, 'and it keeps no other copy in the list');
+  assert.deepEqual(pairs([unnamed, real, copy('s', 'Tape Up')]), { real: 's' }, 'and it keeps no other copy in the list');
+  assert.deepEqual(pairs([{ ...unnamed, songs: songs('One') }, copy('s', 'Tape Up')]), { w: 's' }, 'a usable copy still takes its place');
 });
 
 /** Every way in which a confirmed copy is unfinished. */
@@ -306,31 +313,61 @@ const UNFINISHED: Array<[string, Partial<AlbumCopy>]> = [
   ['only a closed node', { v4vValue: { recipients: [{ address: CLOSED_NODE, split: 100, type: 'node' }] } }],
 ];
 
-test('an unfinished copy gives its place only to an older Wavlake copy', () => {
-  const at = (date: string, over: Partial<AlbumCopy> = {}) => wavlake('w', 'Tape Up', { createdAt: new Date(date), ...over });
+test('an unfinished copy gives its place only to a named Wavlake feed', () => {
   for (const [why, over] of UNFINISHED) {
-    const own = copy('s', 'Tape Up', over); // 2026-06-01
-    assert.deepEqual(pairs([at('2026-01-01'), own]), { s: 'w' }, `${why}: the older Wavlake copy is the shown one`);
-    for (const rows of [[at('2026-12-01'), own], [own, at('2026-12-01', { songs: songs('One') })], [at('2026-06-01'), own]]) {
+    const own = copy('s', 'Tape Up', over);
+    const id = namedFeed('Longy');
+    for (const url of [`https://wavlake.com/feed/music/${id}`, `https://www.wavlake.com/feed/${id}`, `https://wavlake.com/feed/${id}/`]) {
+      assert.deepEqual(pairs([wavlake('w', 'Tape Up', { originalUrl: url }), own]), { s: 'w' }, `${why}: ${url}`);
+    }
+    for (const rows of [
+      [wavlake('w', 'Tape Up', { originalUrl: UNNAMED }), own],
+      [own, wavlake('w', 'Tape Up', { originalUrl: UNNAMED, songs: songs('One') })],
+    ]) {
       const { hidden } = supersededCopies(rows);
-      assert.deepEqual([...hidden], [], `${why}: a later copy, or one of the same moment, hides nothing`);
+      assert.deepEqual([...hidden], [], `${why}: a feed that nobody proved hides nothing`);
       assert.equal(visibleCopies(rows, hidden).length, 2, why);
     }
   }
 });
 
-test('an unfinished copy and a later Wavlake copy with a loose title: both stay', () => {
-  const later = wavlake('w', 'Tape Up (Single)', { createdAt: new Date('2026-12-01') });
-  assert.deepEqual(pairs([later, copy('s', 'Tape Up', { v4vValue: null })]), {});
-  assert.deepEqual(pairs([wavlake('w', 'Tape Up (Single)'), copy('s', 'Tape Up', { v4vValue: null })]), { s: 'w' });
+test('a named feed is one exact address of the same artist', () => {
+  const id = namedFeed('Longy');
+  const naddr = naddrEncode({ identifier: id!, pubkey: '1'.repeat(64), kind: 34139 });
+  for (const originalUrl of [
+    `https://feeds.wavlake.com/v1/album/${naddr}`,
+    `https://feeds.wavlake.com/feed/music/${id}`,
+    `https://wavlake.com/feed/artist/${id}`,
+    `https://wavlake.com/feed/music/${id}/other`,
+    `${UNNAMED}?feed=${id}`,
+    `${UNNAMED}#/feed/music/${id}`,
+    `https://wavlake.com/feed/music/${namedFeed('Haleen')}`,
+  ]) {
+    assert.deepEqual(pairs([wavlake('w', 'Tape Up', { originalUrl }), copy('s', 'Tape Up', { v4vValue: null })]), {}, originalUrl);
+  }
 });
 
-test('an unfinished copy and more than one Wavlake copy: the older one takes the place, not the longer one', () => {
-  const later = wavlake('later', 'Tape Up', { createdAt: new Date('2026-12-01'), songs: songs('1', '2', '3') });
-  const older = wavlake('older', 'Tape Up', { songs: songs('One') });
+test('an unfinished copy and a Wavlake copy with a loose title: the same rule', () => {
   const own = copy('s', 'Tape Up', { v4vValue: null });
-  assert.deepEqual(pairs([later, older, own]), { s: 'older' });
-  assert.deepEqual(pairs([later, { ...older, songs: [] }, own]), {}, 'an empty older copy does not lend its date to the later one');
+  assert.deepEqual(pairs([wavlake('w', 'Tape Up (Single)', { originalUrl: UNNAMED }), own]), {});
+  assert.deepEqual(pairs([wavlake('w', 'Tape Up (Single)'), own]), { s: 'w' });
+});
+
+test('an unfinished copy and more than one Wavlake copy: the named one takes the place, not the longer one', () => {
+  const unnamed = wavlake('unnamed', 'Tape Up', { originalUrl: UNNAMED, songs: songs('1', '2', '3') });
+  const named = wavlake('named', 'Tape Up', { songs: songs('One') });
+  const own = copy('s', 'Tape Up', { v4vValue: null });
+  assert.deepEqual(pairs([unnamed, named, own]), { s: 'named' });
+  assert.deepEqual(pairs([unnamed, { ...named, songs: [] }, own]), {}, 'an empty named copy takes no place, and lends none');
+});
+
+test('the named Wavlake feeds: at least one for each artist, album ids only, each one once', () => {
+  const all = SELF_HOSTED_ARTISTS.flatMap(({ artist, wavlake: feeds }) => {
+    assert.ok(feeds.length > 0, artist);
+    return feeds;
+  });
+  for (const id of all) assert.match(id, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  assert.equal(new Set(all).size, all.length);
 });
 
 test('the confirmed list: https, a folder or a host that ends in a slash, never Wavlake; a shared host names the payee', () => {
@@ -379,10 +416,10 @@ test('every list of albums asks the shared rule', () => {
   assert.equal(read('app/api/tracks/search/route.ts').split('await hiddenCopyIds()').length - 1, 2, 'both track searches');
 });
 
-test('the grid keeps no Wavlake preference of its own, and drops no copy across the two sides', () => {
+test('the grid keeps no rule of its own for two copies', () => {
   const grid = read('app/api/albums-fast/route.ts');
   assert.ok(!grid.includes("includes('wavlake.com')"));
-  assert.match(grid, /const key = `\$\{isWavlakeFeedUrl\(album\.feedUrl/);
+  assert.match(grid, /const deduplicatedAlbums = oneTilePerFeed\(visibleCopies\(showableAlbums, superseded\), superseded\);/);
 });
 
 test('an artist on the list is found as the rule finds them: case, outer spaces, and the title when there is no artist', () => {
