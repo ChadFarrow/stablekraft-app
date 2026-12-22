@@ -24,8 +24,10 @@ export type { AlbumCopy, CopySong };
  * reported.
  *
  * The confirmed copy takes the place only when it is usable: at least one song with audio, a value
- * block that can be paid (not only closed nodes), and not fewer songs than the Wavlake copy. If not, the Wavlake copy stays
- * the shown one, and the unfinished copy waits out of the lists until it is ready.
+ * block that can be paid (not only closed nodes), and not fewer songs than the Wavlake copy. If not, an
+ * OLDER Wavlake copy stays the shown one, and the unfinished copy waits out of the lists until it is
+ * ready. A Wavlake copy that came later (`Feed.createdAt`), or at the same moment, hides nothing: then
+ * both copies are shown.
  *
  * Hidden means "not in a list". A direct link, a favorite, a playlist, a boost and a Nostr
  * reference to the hidden copy work as before, with that copy's own value block: nothing here
@@ -123,8 +125,8 @@ export function supersededCopies(
         hidden.set(w.id, shown.id);
       } else if (w.songCount > 0) {
         for (const s of confirmed) {
-          // Nothing confirms the Wavlake side, so one that came later never hides a usable copy.
-          if (!hidden.has(s.id) && (!s.usable || w.createdAt < s.createdAt)) hidden.set(s.id, w.id);
+          // Nothing confirms the Wavlake side, so only one that is older here hides a confirmed copy, usable or not.
+          if (!hidden.has(s.id) && w.createdAt < s.createdAt) hidden.set(s.id, w.id);
         }
       }
     }

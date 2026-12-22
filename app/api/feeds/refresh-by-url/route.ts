@@ -9,7 +9,8 @@ import { RateLimiter, clientIp } from '@/lib/rate-limit';
 import { channelPersonsFields } from '@/lib/feeds/channel-persons';
 import { channelFundingFields } from '@/lib/feeds/channel-funding';
 import { podcastBlockFields } from '@/lib/feeds/podcast-block';
-import { invalidateAlbumsFastCache } from '@/lib/caches/albums-fast-cache';
+import { isListedArtist } from '@/lib/catalog/self-hosted-artists';
+import { invalidateAlbumsFastCache, supersededCopiesCache } from '@/lib/caches/albums-fast-cache';
 import { invalidateSearchCache } from '@/lib/caches/search-cache';
 import { checkAdminAuth } from '@/lib/admin-auth';
 import { resolveImageUrls } from '@/lib/feeds/image-version';
@@ -861,6 +862,13 @@ async function refreshFeed(ctx: RefreshContext): Promise<NextResponse> {
           console.warn(`[lastNewTrackAt] write failed for ${feed.id} — migration may be pending:`, e instanceof Error ? e.message : e);
         }
       }
+    }
+
+    // Which of two copies the lists show depends on the rows just written (lib/catalog/self-hosted-first.ts):
+    // ask the rule again now, not at the next 15-minute check. `feed` still has the name before this refresh.
+    if (isListedArtist(feed) || isListedArtist(parsedFeed)) {
+      supersededCopiesCache.invalidate();
+      invalidateSearchCache();
     }
 
     // Get updated feed with counts

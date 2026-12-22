@@ -49,6 +49,12 @@ export const SELF_HOSTED_ARTISTS: readonly SelfHostedArtist[] = [
   { artist: 'Steered', from: FOUNTAIN, pays: ['user60552216@fountain.fm', FOUNTAIN_FEE] },
 ];
 
+/** Is there an entry for this artist? Then a change to one of their feeds can change which copy the lists show. */
+export function isListedArtist(row: { artist?: string | null; title: string }): boolean {
+  const key = artistKey({ artist: row.artist ?? null, title: row.title });
+  return SELF_HOSTED_ARTISTS.some(({ artist }) => titleKey(artist) === key);
+}
+
 /** Is every row of the block paid to a confirmed Lightning Address, and more than half to the artist? */
 function paysOnly(block: ReturnType<typeof valueRecipients>, confirmed: readonly string[]): boolean {
   let total = 0;

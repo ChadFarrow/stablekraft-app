@@ -196,9 +196,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   albums asks it too. The match is the artist and the title (case and outer spaces do not matter); a title that is
   equal only without "(Single)", "EP" and punctuation needs the same number of songs and half of the song titles in
   common, because the single "X" of an album "X" is its own release. The other copy must have songs with audio, a
-  value block that can be paid, and not fewer songs; otherwise the Wavlake copy stays the shown one. A block that pays
-  only closed nodes (`CLOSED_NODES` in `copy-keys.ts`) cannot be paid: Anxious Observers' own copy paid only the old
-  getalby.com node.
+  value block that can be paid, and not fewer songs; otherwise an **older** Wavlake copy stays the shown one. A block
+  that pays only closed nodes (`CLOSED_NODES` in `copy-keys.ts`) cannot be paid: Anxious Observers' own copy paid only
+  the old getalby.com node.
+  An unfinished copy gives its place only to an older Wavlake copy (since 2026-12-22): one that came later, or at the
+  same moment, hides nothing, and both are shown. Older means `Feed.createdAt`, the moment this catalog made the row; no
+  refresh writes it. So Anxious Observers' "Simpletons and Charlatans" (own copy 2025-09, Wavlake copy 2026-01) shows
+  both copies, and Prosperous Soul's "Shadowracer" (one song, the older Wavlake copy has two) still shows Wavlake's.
+  A refresh by podping (`refresh-by-url`) of a feed of a listed artist asks the rule again at once (`isListedArtist`);
+  every other change waits for the 15-minute check of the catalog.
   **Only for a confirmed artist** (`SELF_HOSTED_ARTISTS` in `lib/catalog/self-hosted-artists.ts`: the artist, the
   place of the feeds, and on a shared host such as Fountain every address that is paid; with another address in any
   share, a time split, or half or less for the artist, the copy is not confirmed). A name and a title do not prove who

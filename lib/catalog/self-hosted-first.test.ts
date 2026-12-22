@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { supersededCopies, visibleCopies, type AlbumCopy, type CopySong } from './self-hosted-first';
-import { isConfirmedCopy, SELF_HOSTED_ARTISTS } from './self-hosted-artists';
+import { isConfirmedCopy, isListedArtist, SELF_HOSTED_ARTISTS } from './self-hosted-artists';
 import { isWavlakeFeedUrl } from '../feeds/reparse-plan';
 
 const WAVLAKE_BLOCK = { recipients: [{ address: 'artist@wavlake.com', type: 'lnaddress', split: 100 }] };
@@ -293,9 +293,44 @@ test('a copy that pays only closed nodes is not usable, so the Wavlake copy is t
 test('a Wavlake copy that came later hides no usable copy, however many songs it has', () => {
   const later = wavlake('w', 'Tape Up', { createdAt: new Date('2026-12-01'), songs: songs('1', '2', '3') });
   assert.deepEqual(pairs([later, copy('s', 'Tape Up')]), {});
-  assert.deepEqual(pairs([later, copy('s', 'Tape Up', { v4vValue: null })]), { s: 'w' }, 'an unfinished copy waits');
   const real = wavlake('real', 'Tape Up');
   assert.deepEqual(pairs([later, real, copy('s', 'Tape Up')]), { real: 's' }, 'and it keeps no other copy in the list');
+});
+
+/** Every way in which a confirmed copy is unfinished. */
+const CLOSED_NODE = '030a58b8653d32b99200a2334cfe913e51dc7d155aa0116c176657a4f1722677a3';
+const UNFINISHED: Array<[string, Partial<AlbumCopy>]> = [
+  ['no songs', { songs: [] }],
+  ['no audio', { songs: [{ title: 'One', audioUrl: '' }, { title: 'Two', audioUrl: null }] }],
+  ['no value block', { v4vValue: null }],
+  ['only a closed node', { v4vValue: { recipients: [{ address: CLOSED_NODE, split: 100, type: 'node' }] } }],
+];
+
+test('an unfinished copy gives its place only to an older Wavlake copy', () => {
+  const at = (date: string, over: Partial<AlbumCopy> = {}) => wavlake('w', 'Tape Up', { createdAt: new Date(date), ...over });
+  for (const [why, over] of UNFINISHED) {
+    const own = copy('s', 'Tape Up', over); // 2026-06-01
+    assert.deepEqual(pairs([at('2026-01-01'), own]), { s: 'w' }, `${why}: the older Wavlake copy is the shown one`);
+    for (const rows of [[at('2026-12-01'), own], [own, at('2026-12-01', { songs: songs('One') })], [at('2026-06-01'), own]]) {
+      const { hidden } = supersededCopies(rows);
+      assert.deepEqual([...hidden], [], `${why}: a later copy, or one of the same moment, hides nothing`);
+      assert.equal(visibleCopies(rows, hidden).length, 2, why);
+    }
+  }
+});
+
+test('an unfinished copy and a later Wavlake copy with a loose title: both stay', () => {
+  const later = wavlake('w', 'Tape Up (Single)', { createdAt: new Date('2026-12-01') });
+  assert.deepEqual(pairs([later, copy('s', 'Tape Up', { v4vValue: null })]), {});
+  assert.deepEqual(pairs([wavlake('w', 'Tape Up (Single)'), copy('s', 'Tape Up', { v4vValue: null })]), { s: 'w' });
+});
+
+test('an unfinished copy and more than one Wavlake copy: the older one takes the place, not the longer one', () => {
+  const later = wavlake('later', 'Tape Up', { createdAt: new Date('2026-12-01'), songs: songs('1', '2', '3') });
+  const older = wavlake('older', 'Tape Up', { songs: songs('One') });
+  const own = copy('s', 'Tape Up', { v4vValue: null });
+  assert.deepEqual(pairs([later, older, own]), { s: 'older' });
+  assert.deepEqual(pairs([later, { ...older, songs: [] }, own]), {}, 'an empty older copy does not lend its date to the later one');
 });
 
 test('the confirmed list: https, a folder or a host that ends in a slash, never Wavlake; a shared host names the payee', () => {
@@ -348,6 +383,29 @@ test('the grid keeps no Wavlake preference of its own, and drops no copy across 
   const grid = read('app/api/albums-fast/route.ts');
   assert.ok(!grid.includes("includes('wavlake.com')"));
   assert.match(grid, /const key = `\$\{isWavlakeFeedUrl\(album\.feedUrl/);
+});
+
+test('an artist on the list is found as the rule finds them: case, outer spaces, and the title when there is no artist', () => {
+  assert.equal(isListedArtist({ artist: ' haleen ', title: 'Healing' }), true);
+  assert.equal(isListedArtist({ artist: null, title: 'Haleen' }), true);
+  assert.equal(isListedArtist({ title: 'Haleen' }), true);
+  assert.equal(isListedArtist({ artist: 'Haleen Two', title: 'Haleen' }), false);
+  assert.equal(isListedArtist({ artist: 'Stay Putters', title: 'First Light' }), false);
+});
+
+test('a refresh of a listed artist asks the rule again at once, after its last write to the feed and its songs', () => {
+  const route = read('app/api/feeds/refresh-by-url/route.ts');
+  // The name before the refresh counts too: the stored answer still holds the feed under it.
+  const at = route.indexOf('if (isListedArtist(feed) || isListedArtist(parsedFeed)) {');
+  assert.notEqual(at, -1);
+  const body = route.slice(at, route.indexOf('}', at));
+  assert.match(body, /supersededCopiesCache\.invalidate\(\);/);
+  assert.match(body, /invalidateSearchCache\(\);/);
+  const refresh = route.indexOf('// Update feed metadata');
+  for (const write of ['v4vValue: parsedFeed.v4vValue', 'await Promise.all(updatePromises)', 'prisma.track.createMany(']) {
+    const last = route.lastIndexOf(write);
+    assert.ok(last > refresh && last < at, write);
+  }
 });
 
 test('a direct link, a favorite, a playlist and a boost never ask the rule', () => {
