@@ -73,16 +73,21 @@ beforeEach(async () => {
   Object.assign(globalThis, { localStorage, window: globalThis });
   const { NIP46Client } = await import('./nip46-client');
   const proto = NIP46Client.prototype as any;
-  const { startRelayConnection, sendRequest } = proto;
+  const { startRelayConnection, sendRequest, connectDirect } = proto;
   proto.startRelayConnection = async function () {
     this.relayClient = { disconnect: async () => {} };
     this.signerRelays = { alive: relayUp, urls: [RELAY] };
+  };
+  // authenticate() waits 5 s for a relay that nobody opened, and opens it then. Not here.
+  proto.connectDirect = async function (...args: unknown[]) {
+    await connectDirect.apply(this, args);
+    await this.startRelayConnection();
   };
   proto.sendRequest = (method: string, params: string[]) => {
     asked.push(method);
     return signer(method, params);
   };
-  restoreProto = () => Object.assign(proto, { startRelayConnection, sendRequest });
+  restoreProto = () => Object.assign(proto, { startRelayConnection, sendRequest, connectDirect });
   mock.timers.enable({ apis: ['Date'], now: START });
 });
 afterEach(() => {
@@ -183,10 +188,11 @@ test('a row that is gone is not written back, and the current one is not made fr
 test('a connection that ran out stays gone, also when its open tab still signs', async () => {
   signIn(amber);
   const client = await pageLoad();
-  const before = rows();
+  const { list } = rows();
   later(8);
   await client.signEvent({ kind: 1, tags: [], content: '', created_at: 1 } as any);
-  assert.deepEqual(rows(), before);
+  assert.equal(loadNIP46Connection(ACCOUNT), null);
+  assert.deepEqual(rows(), { current: null, list });
 });
 
 test('a signer that sleeps at the page load and signs later is in use', async () => {

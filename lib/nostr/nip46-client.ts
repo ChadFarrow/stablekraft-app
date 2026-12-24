@@ -5,14 +5,14 @@
  * Protocol: https://github.com/nostr-protocol/nips/blob/master/46.md
  */
 
-import { Event, getEventHash, EventTemplate, finalizeEvent } from 'nostr-tools';
+import { Event, getEventHash, EventTemplate, finalizeEvent, verifyEvent } from 'nostr-tools';
 import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
 import { PAIRING_LIMIT_MS, accountKey, OldSignInError, readSignerEvent, SignerAccountError, SignerKeyError, WrongSignerError, type SignerMessage } from './nip46-pairing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
 import { SignerRelays, SignerRequestError, refusedRequestError, replyOutgrowsRequest } from './nip46-relays';
-import { saveNIP46Connection, getOrCreateAppKeyPair, NIP46Connection, ensureAppKeysLoaded } from './nip46-storage';
+import { saveNIP46Connection, renewNIP46Connection, getOrCreateAppKeyPair, NIP46Connection, ensureAppKeysLoaded } from './nip46-storage';
 import { publicKeyToNpub, hexToBytes } from './keys';
 import { isIOS } from '@/lib/utils/device';
 
@@ -179,6 +179,28 @@ export class NIP46Client {
     await this.connect(saved.signerUrl, saved.token, false, saved.pubkey, saved.signerAppPubkey, saved.relays);
     // Kept when a bunker:// handshake of this load failed too: its link still names the same key.
     if (this.connection && saved.proven) this.connection.proven = true;
+  }
+
+  /**
+   * After a restore: the saved connection gets a new 7 days when its signer answers for this
+   * account. A bunker:// signer just did. Any other restore opened the relay and asked nobody,
+   * so ask now. The page does not wait for it: a signer app on a phone may sleep.
+   */
+  async renewIfAnswered(): Promise<void> {
+    const connection = this.connection;
+    if (!connection) return;
+    if (!connection.signerUrl.startsWith('bunker://')) {
+      if (!this.signerRelays?.alive) return;
+      const account = await this.sendRequest('get_public_key', []).then(accountKey).catch(() => null);
+      if (account !== connection.pubkey) return;
+    }
+    renewNIP46Connection(connection);
+  }
+
+  /** A signature of this account also says that its signer is in use: one that slept at the page load answers only now. */
+  private inUse(event: Event): Event {
+    if (this.connection && event.pubkey === this.connection.pubkey && verifyEvent(event)) renewNIP46Connection(this.connection);
+    return event;
   }
 
   /** Open a pairing for `token`, until the signer returns it or the time is up. */
@@ -1590,11 +1612,10 @@ export class NIP46Client {
       // Provide helpful error message
       throw new Error(
         `Bunker connection failed: ${errorMessage}\n\n` +
-        'Please ensure:\n' +
-        '1. Amber app is open on your device\n' +
-        '2. Amber is connected to the relay: ' + this.getRelayUrl() + '\n' +
-        '3. Approve the connection request when it appears in Amber\n' +
-        '4. The secret in the bunker:// URI is correct'
+        'Please check:\n' +
+        '1. Your signer is running and connected to the relay: ' + this.getRelayUrl() + '\n' +
+        '2. You approved the connection request, if your signer shows one\n' +
+        '3. The bunker:// link is new. A link can work only once and only for a short time, so you may need to make a new link in your signer'
       );
     }
   }
@@ -1949,7 +1970,7 @@ export class NIP46Client {
       // Validate the event structure
       if (fullSignedEvent.sig && typeof fullSignedEvent.sig === 'string' && fullSignedEvent.sig.length >= 64 && /^[a-f0-9]+$/i.test(fullSignedEvent.sig)) {
         this.debugLog('✅ NIP-46: Full event signature is valid, returning complete event from signer');
-        return fullSignedEvent as Event;
+        return this.inUse(fullSignedEvent as Event);
       } else {
         console.warn('⚠️ NIP-46: Full event from signer has invalid signature, falling back to reconstruction:', {
           sigLength: fullSignedEvent.sig?.length,
@@ -2010,7 +2031,7 @@ export class NIP46Client {
       note: 'Compare this structure with working app examples (like the kind 30315 event you showed) to ensure format matches.',
     });
 
-    return signedEvent;
+    return this.inUse(signedEvent);
   }
 
   /**
@@ -2119,7 +2140,8 @@ export class NIP46Client {
 /**
  * The client of a saved sign-in, connected and proved to hold `account`. Every restore
  * comes through here: one that fails leaves no client with open sockets behind, and one
- * without `proven` is refused, unless its `bunker://` signer answers now.
+ * without `proven` is refused, unless its `bunker://` signer answers now. One that works starts
+ * the 7 days of the saved connection again (renewNIP46Connection).
  */
 export async function restoreSigner(saved: NIP46Connection, account: string | null | undefined): Promise<NIP46Client> {
   if (!saved.proven && !saved.signerUrl.startsWith('bunker://')) throw new OldSignInError();
@@ -2128,6 +2150,7 @@ export async function restoreSigner(saved: NIP46Connection, account: string | nu
     await client.restore(saved, account);
     await client.authenticate();
     if (!client.getConnection()?.proven) throw new OldSignInError();
+    void client.renewIfAnswered();
     return client;
   } catch (error) {
     await client.disconnect().catch(() => {});

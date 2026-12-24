@@ -12,7 +12,7 @@
 
 export const CONNECTION_KEY = 'nostr_nip46_connection';
 export const CONNECTIONS_BY_PUBKEY_KEY = 'nostr_nip46_connections_by_pubkey';
-/** The account whose remote-signer sign-in was proved. A connection expires after 7 days; the sign-in does not. */
+/** The account whose remote-signer sign-in was proved. A connection expires after 7 days without use; the sign-in does not. */
 export const PROVED_ACCOUNT_KEY = 'nostr_signer_proved_account';
 
 /** How long a saved `bunker://` sign-in gets to prove itself at page load. */

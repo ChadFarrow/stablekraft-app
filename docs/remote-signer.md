@@ -31,11 +31,25 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   cookie, with one line: "Please sign in again with your signer app." `savedSignIn` decides. A `bunker://` sign-in is
   asked first, for `PROVE_LIMIT_MS`, and stays when its signer answers for the same account. Extension, NIP-55 and
   NIP-05 sign-ins are not touched, and nothing but the sign-in is removed from the browser. The proof of a SIGN-IN is
-  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days. When the
+  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days without use. When the
   logout request gets no OK, the sign-in is left for the next load, because its cookie could not be ended. A signer
   that answers after the limit saves nothing: a request to it waits 120 s, and the sign-in has ended by then.
 - **Every restore goes through `restoreSigner`** (`nip46-client.ts`). It refuses a connection without `proven` and
   closes the client when the restore fails; before, each of five callers had its own copy and left the sockets open.
+- **The saved connection ends 7 days after its signer last answered for the account** (`renewNIP46Connection`; Chad,
+  2026-12-24: it stays as long as he uses it). Until then it ended 7 days after the pairing, also with daily use.
+  `restoreSigner` starts the renewal for every restore: a `bunker://` signer has just answered, and any other one is
+  asked for its account in the background, because `authenticate()` gives back the saved account without a question.
+  Amber (`addConnectDefaults` at f147ab8) and Clave (`LightSigner.swift`) answer `get_public_key` without a prompt
+  (their source, read 2026-12-24; not run). A signature that fits the account renews too, for a signer on a phone that
+  slept at the page load.
+- **A renewal changes `expiresAt` in rows that are there, and nothing else.** Never call `saveNIP46Connection` after a
+  restore: an answer can come after a sign-out in another tab, and a save puts the connection back
+  (`signer-reconnect.ts` did, before its ping). It needs `nostr_user` and a remote login type for the same account, and
+  the pairing that the next page load would restore. A sign-out leaves its row in the per-account list, so a row alone
+  does not say that somebody is signed in.
+- **When the connection has ended, the sign-in stays and nothing can sign.** `ReconnectResult.ended` says so: a retry
+  cannot help, so the toast has no "Reconnect" and the notice on /favorites opens the sign-in (`signer-ended`).
 - **The wallet backup is for a sign-in in which a signer signed for the account** (`backupAccess`, `SIGNED_LOGINS`: a
   list of the login types that may, so a new type has none until it is added). It also compares the account of the
   signer with the account of the backup, and `signAndPublish` checks the author of the signed event before it opens a
@@ -80,8 +94,9 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   plaintext above 65,535 bytes. No relay choice helps there; a smaller or split list is a change of the shared
   format, so it starts in PC20-Nostr.
 
-Tests: `lib/nostr/nip46-pairing.test.ts` and `E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay
-and two, a reload, the wallet backup, and the end of an old sign-in); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
+Tests: `lib/nostr/nip46-renewal.test.ts` (the 7 days, with a moved clock); `lib/nostr/nip46-pairing.test.ts` and
+`E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay and two, a reload, the wallet backup, the end
+of an old sign-in, and page loads on day 6, 12 and 20); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
 `E2E_ONLY=large npm run e2e:signers` — a stand-in for Amber that pairs from the link, two local relays, one with
 strfry's limit, and a list of 464 entries. It also drives each notice on /favorites and its button
 (`E2E_SCREENS=<folder>` saves screenshots).

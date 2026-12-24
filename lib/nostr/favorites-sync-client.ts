@@ -59,6 +59,7 @@ import {
 } from './favorites-privacy';
 import { nip44Encrypt } from './nip44';
 import { signedAsAsked, syncFailureFrom, type SyncFailure } from './favorites-sync-failure';
+import { SignerRequestError } from './nip46-relays';
 
 /**
  * What the last cross-app sync attempt did, for the UI.
@@ -374,6 +375,7 @@ async function signSharedEvent(
   const { getUnifiedSigner } = await import('./signer');
   const { ensureSignerAvailable } = await import('./signer-reconnect');
   const reconnect = await ensureSignerAvailable();
+  if (reconnect.ended) throw new SignerRequestError('ended', reconnect.error ?? '');
   if (!reconnect.success) throw new Error(reconnect.error || 'Signer unavailable');
   const signed = await getUnifiedSigner().signEvent(template as any);
   // The publish that follows REPLACES the list, so anything but the list that was
