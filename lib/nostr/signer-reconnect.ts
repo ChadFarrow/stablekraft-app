@@ -4,6 +4,7 @@
  */
 
 import { WrongSignerError } from './nip46-pairing';
+import { normalizePubkey } from './normalize';
 import { getUnifiedSigner } from './signer';
 
 export type LoginType = 'extension' | 'nip05' | 'nip46' | 'nip55' | 'nsecbunker' | 'amber' | null;
@@ -178,7 +179,8 @@ async function restoreNIP46Connection(
 /**
  * A saved `bunker://` sign-in without `proven`: does its signer answer within `limitMs`, for
  * this account? After that the sign-in has ended, so a late answer saves nothing and leaves
- * no client open (a request to a signer waits 120 s).
+ * no client open (a request to a signer waits 120 s). Nor does an answer that comes after a
+ * sign-out in another tab: it must not put the connection back.
  */
 export async function proveSavedSignIn(account: string, limitMs: number): Promise<boolean> {
   const signer = getUnifiedSigner();
@@ -200,6 +202,10 @@ export async function proveSavedSignIn(account: string, limitMs: number): Promis
     }
     const connection = client?.getConnection();
     if (!connection?.proven || connection.pubkey !== account) return false;
+    if (normalizePubkey(getCurrentUserPubkey()) !== account) {
+      await client?.disconnect();
+      return false;
+    }
     saveNIP46Connection(connection);
     return true;
   })();

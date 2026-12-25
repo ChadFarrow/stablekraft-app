@@ -190,9 +190,8 @@ export function useNip46Connection(options: UseNip46ConnectionOptions): Nip46Con
 
     // Store connection info temporarily in sessionStorage, for Nip46Connect's debug
     // panel. NO private key: it is encrypted at rest (lib/nostr/nip46-app-keys.ts), and
-    // a plain copy here would undo that.
+    // a plain copy here would undo that. Nor the secret of the link: the panel does not use it.
     const connectionInfo = {
-      token,
       publicKey,
       relayUrl,
       createdAt: Date.now(),
