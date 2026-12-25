@@ -5,7 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip65';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
-import { PROVED_ACCOUNT_KEY, PROVE_LIMIT_MS, SIGN_IN_AGAIN, savedSignIn } from '@/lib/nostr/signer-sign-in';
+import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
 export interface NostrUser {
@@ -179,10 +179,10 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id, user?.nostrPubkey, user?.loginType, (user?.relays || []).join(',')]);
 
   // Logout
+  const shownAccount = useRef<string | undefined>(undefined);
+  shownAccount.current = user?.nostrPubkey;
   const logout = useCallback(() => {
-    localStorage.removeItem(NOSTR_USER_KEY);
-    localStorage.removeItem('nostr_login_type'); // Remove login type
-    localStorage.removeItem(PROVED_ACCOUNT_KEY);
+    clearSignIn(shownAccount.current); // The user, the login type and the saved signer connection
     clearStoredUserRelays(); // Clear NIP-65 relay list
     setUser(null);
 
@@ -193,13 +193,6 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
       });
     }).catch(err => {
       console.warn('Failed to import signer module on logout:', err);
-    });
-
-    // Clear saved NIP-46 connection data from localStorage
-    import('@/lib/nostr/nip46-storage').then(({ clearNIP46Connection }) => {
-      clearNIP46Connection();
-    }).catch(err => {
-      console.warn('Failed to clear NIP-46 connection on logout:', err);
     });
 
     // Call logout API
@@ -218,8 +211,11 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   const settleOldSignIn = useCallback(async (account: string, loginType: string | undefined, ask: boolean): Promise<boolean> => {
     if (!navigator.onLine) return true;
     if (ask) {
-      const { proveSavedSignIn } = await import('@/lib/nostr/signer-reconnect');
+      const { proveSavedSignIn, getCurrentUserPubkey } = await import('@/lib/nostr/signer-reconnect');
       if (await proveSavedSignIn(account, PROVE_LIMIT_MS)) return savedSignIn(account, loginType) === 'holds';
+      // Signed out in another tab meanwhile, or signed in there with another account: nothing to end.
+      const now = getCurrentUserPubkey();
+      if ((normalizePubkey(now) ?? now) !== account) return false;
     }
     const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
     const ended = await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => null);

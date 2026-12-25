@@ -6,7 +6,7 @@
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { CONNECTIONS_BY_PUBKEY_KEY, CONNECTION_KEY } from './signer-sign-in';
+import { CONNECTIONS_BY_PUBKEY_KEY, CONNECTION_KEY, clearSignIn } from './signer-sign-in';
 import { loadNIP46Connection, takeRenewalTurn, saveNIP46Connection, type NIP46Connection } from './nip46-storage';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -29,6 +29,7 @@ const localStorage = {
   setItem: (k: string, v: string) => void store.set(k, v),
   removeItem: (k: string) => void store.delete(k),
 };
+const sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
 /** What the signer does with a request. The relays are up unless `relayUp` is false. */
 type Answer = (method: string, params: string[]) => Promise<unknown>;
@@ -51,8 +52,8 @@ const signIn = (connection: NIP46Connection, loginType = 'nip46') => {
   store.set('nostr_login_type', loginType);
   saveNIP46Connection({ ...connection });
 };
-/** What logout() in NostrContext does to the saved sign-in. The per-account list stays. */
-const signOut = () => ['nostr_user', 'nostr_login_type', CONNECTION_KEY].forEach((k) => store.delete(k));
+/** What logout() in NostrContext does to the saved sign-in. */
+const signOut = () => clearSignIn(ACCOUNT);
 
 /** A page load: the saved connection, if it is still there, and its restore. */
 async function pageLoad() {
@@ -70,7 +71,7 @@ beforeEach(async () => {
   signer = awake;
   relayUp = true;
   asked = [];
-  Object.assign(globalThis, { localStorage, window: globalThis });
+  Object.assign(globalThis, { localStorage, sessionStorage, window: globalThis });
   const { NIP46Client } = await import('./nip46-client');
   const proto = NIP46Client.prototype as any;
   const { startRelayConnection, sendRequest, connectDirect } = proto;
@@ -122,21 +123,16 @@ for (const [name, connection] of Object.entries(both)) {
 
   test(`${name}: a sign-out in another tab stays a sign-out when the answer comes after it`, async () => {
     signIn(connection);
-    let left: ReturnType<typeof rows> | undefined;
     later(6);
     signer = async (method, params) => {
-      if (method === 'get_public_key') {
-        signOut();
-        left = rows();
-      }
+      if (method === 'get_public_key') signOut();
       return awake(method, params);
     };
     const client = await pageLoad();
-    assert.ok(left, 'the signer was asked');
-    assert.equal(store.has(CONNECTION_KEY), false);
-    assert.deepEqual(rows(), left, 'and what the sign-out leaves in the list gets no new time');
+    assert.ok(asked.includes('get_public_key'), 'the signer was asked');
+    assert.deepEqual([...store], [], 'the answer writes nothing back');
     await client.signEvent({ kind: 1, tags: [], content: '', created_at: 1 } as any);
-    assert.deepEqual(rows(), left, 'also when this tab signs once more');
+    assert.deepEqual([...store], [], 'also when this tab signs once more');
   });
 
   test(`${name}: a renewal changes the time of its own row and nothing else`, async () => {
@@ -167,7 +163,7 @@ test('a new pairing for the same account is left alone by a late answer to the o
   };
   await pageLoad();
   assert.equal(rows().current.token, 'the new pairing');
-  assert.deepEqual(rows().list.map((row: { expiresAt: number }) => (row.expiresAt - START) / DAY).sort((a: number, b: number) => a - b), [7, 13]);
+  assert.deepEqual(rows().list.map((row: { expiresAt: number }) => (row.expiresAt - START) / DAY), [13]);
 });
 
 test('a row that is gone is not written back, and the current one is not made from the list', async () => {

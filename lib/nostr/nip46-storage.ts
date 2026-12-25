@@ -9,7 +9,7 @@
 import { generateKeyPair } from './keys';
 import { getBrowserSecretStore } from '../secure-store';
 import { AppKeyStore, readLegacyKeys, type AppKeyPair } from './nip46-app-keys';
-import { CONNECTION_KEY as STORAGE_KEY, CONNECTIONS_BY_PUBKEY_KEY as STORAGE_KEY_BY_PUBKEY } from './signer-sign-in';
+import { ASKED_AT_KEY, CONNECTION_KEY as STORAGE_KEY, CONNECTIONS_BY_PUBKEY_KEY as STORAGE_KEY_BY_PUBKEY } from './signer-sign-in';
 
 /**
  * NIP-46 Connection interface
@@ -115,7 +115,6 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
   }
 }
 
-const ASKED_AT_KEY = 'nostr_signer_asked_at';
 const ASK_AGAIN_MS = 60 * 60 * 1000;
 
 /**

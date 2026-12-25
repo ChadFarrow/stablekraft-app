@@ -3,10 +3,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import Image from 'next/image';
+import { ScanLine } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { NIP46Client } from '@/lib/nostr/nip46-client';
 import { getUnifiedSigner } from '@/lib/nostr/signer';
 import { ensureAppKeysLoadedForNewPairing, saveNIP46Connection } from '@/lib/nostr/nip46-storage';
+import { isAndroid, isCapacitor, isIOS } from '@/lib/utils/device';
+import BunkerScanner from './BunkerScanner';
 import Nip46Connect from './Nip46Connect';
 import { useNip46Connection } from './hooks';
 import {
@@ -32,6 +35,10 @@ export default function LoginModal({ onClose }: LoginModalProps) {
   // (Bunker URI, Primal QR, Amber QR, Advanced/nostr-login).
   const [view, setView] = useState<'menu' | 'bunker' | 'primal' | 'amber' | 'nip05'>('menu');
   const [bunkerUri, setBunkerUri] = useState('');
+  // The camera reads the link from another screen: phones and tablets only. Not in the Android app,
+  // whose manifest asks for no camera.
+  const [canScan, setCanScan] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [nip05Identifier, setNip05Identifier] = useState('');
 
   // NIP-46 connection hook (used by Primal tab)
@@ -62,16 +69,17 @@ export default function LoginModal({ onClose }: LoginModalProps) {
     if (typeof window !== 'undefined' && (window as any).nostr) {
       setHasExtension(true);
     }
+    setCanScan((isIOS() || isAndroid()) && !isCapacitor());
     return () => setMounted(false);
   }, []);
 
 
 
-  // Connect using a pasted bunker:// or nostrconnect:// URI. Used by the
-  // Bunker URI card — lets users paste a URI from nsec.app, Alby.to, Keycast,
+  // Connect using a pasted bunker:// or nostrconnect:// URI, or a bunker:// link that the camera
+  // read. Used by the Bunker URI card — lets users paste a URI from nsec.app, Alby.to, Keycast,
   // Amber, etc. Bypasses nostr-login; talks directly to NIP46Client.
-  const handlePastedUriConnect = async () => {
-    const uri = bunkerUri.trim();
+  const connectUri = async (link: string) => {
+    const uri = link.trim();
     if (!uri) {
       setError('Please paste a bunker:// or nostrconnect:// URI');
       return;
@@ -769,7 +777,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
               <div className="min-w-0 flex-1">
                 <div className="font-semibold text-white leading-tight">Bunker URI</div>
                 <p className="text-xs text-gray-300 mt-0.5">
-                  Paste a <code className="text-stablekraft-teal">bunker://</code> URI from nsec.app, Alby.to, Keycast, Amber, etc.
+                  {canScan ? 'Paste or scan' : 'Paste'} a <code className="text-stablekraft-teal">bunker://</code> URI from nsec.app, Alby.to, Keycast, Amber, etc.
                 </p>
               </div>
             </button>
@@ -823,33 +831,65 @@ export default function LoginModal({ onClose }: LoginModalProps) {
         {view === 'bunker' && (
           <div className="mb-4">
             <button
-              onClick={() => { setView('menu'); setError(null); }}
-              className="text-sm text-gray-400 hover:text-white mb-3 flex items-center gap-1 transition-colors"
+              onClick={() => { setScanning(false); setView('menu'); setError(null); }}
+              className="text-sm text-gray-400 hover:text-white mb-3 flex items-center gap-1 transition-colors min-h-11 sm:min-h-0"
             >
               ← Back
             </button>
-            <label className="block text-sm font-medium text-gray-300 mb-2">
-              Paste bunker:// or nostrconnect:// URI
-            </label>
-            <input
-              type="text"
-              value={bunkerUri}
-              onChange={(e) => setBunkerUri(e.target.value)}
-              placeholder="bunker://... or nostrconnect://..."
-              disabled={isSubmitting}
-              className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent disabled:opacity-50 font-mono text-xs mb-2"
-              autoFocus
-            />
-            <button
-              onClick={handlePastedUriConnect}
-              disabled={isSubmitting || !bunkerUri.trim()}
-              className="w-full px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
-            >
-              {isSubmitting ? 'Connecting…' : 'Connect'}
-            </button>
-            <p className="mt-3 text-xs text-gray-400">
-              Get a URI from your signer app: open nsec.app, Alby.to, Keycast, or Amber → export/share connection.
-            </p>
+            {canScan && (
+              <BunkerScanner
+                open={scanning}
+                busy={isSubmitting}
+                onOpenChange={(open) => { setError(null); setScanning(open); }}
+                onLink={(link) => { setScanning(false); setBunkerUri(link); void connectUri(link); }}
+              />
+            )}
+            {/* Hidden, not removed, while the camera is on: a new field would take the focus and open the keyboard. */}
+            <div className={scanning ? 'hidden' : undefined}>
+              <label htmlFor="sk-bunker-uri" className="block text-sm font-medium text-gray-300 mb-2">
+                {canScan ? 'Paste a bunker:// or nostrconnect:// URI, or scan a bunker:// QR code' : 'Paste bunker:// or nostrconnect:// URI'}
+              </label>
+              <div className="flex gap-2 mb-2">
+                {/* 16px on a phone: iOS Safari zooms the page into a field with smaller text. */}
+                <input
+                  id="sk-bunker-uri"
+                  type="text"
+                  value={bunkerUri}
+                  onChange={(e) => setBunkerUri(e.target.value)}
+                  placeholder="bunker://... or nostrconnect://..."
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  disabled={isSubmitting}
+                  className="flex-1 min-w-0 px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent disabled:opacity-50 font-mono text-base sm:text-xs"
+                  autoFocus
+                />
+                {canScan && (
+                  <button
+                    type="button"
+                    onClick={() => { setError(null); setScanning(true); }}
+                    disabled={isSubmitting}
+                    aria-label="Scan a bunker:// QR code with the camera"
+                    className="flex-shrink-0 min-h-11 px-3 py-2 flex items-center gap-2 bg-gray-800 border border-gray-600 text-gray-200 rounded-lg hover:bg-gray-700 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-colors"
+                  >
+                    <ScanLine aria-hidden className="w-5 h-5" />
+                    Scan
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => void connectUri(bunkerUri)}
+                disabled={isSubmitting || !bunkerUri.trim()}
+                className="w-full px-4 py-2 min-h-11 sm:min-h-0 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
+              >
+                {isSubmitting ? 'Connecting…' : 'Connect'}
+              </button>
+              <p className="mt-3 text-xs text-gray-400">
+                Get a URI from your signer app: open nsec.app, Alby.to, Keycast, or Amber → export/share connection.
+                {canScan && ' The camera picture is read on this phone. It is not stored and not sent.'}
+              </p>
+            </div>
           </div>
         )}
 
@@ -1032,7 +1072,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 px-4 py-2 border border-gray-700 rounded-lg text-gray-300 hover:bg-gray-800 hover:text-white transition-colors"
+            className="flex-1 px-4 py-2 min-h-11 border border-gray-700 rounded-lg text-gray-300 hover:bg-gray-800 hover:text-white transition-colors"
           >
             Cancel
           </button>

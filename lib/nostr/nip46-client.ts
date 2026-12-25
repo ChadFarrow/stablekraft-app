@@ -314,10 +314,10 @@ export class NIP46Client {
       } catch (err) {
         console.error('❌ NIP-46: Failed to parse bunker:// URI as last resort:', err);
       }
-      throw new Error(`Failed to extract relay URL from bunker:// URI: ${this.connection.signerUrl}`);
+      throw new Error('Failed to extract relay URL from bunker:// URI'); // Never quote the link: it carries its secret
     }
 
-    throw new Error(`Invalid relay URL: ${this.connection.signerUrl}. Expected wss://, nostrconnect://, or bunker:// URI.`);
+    throw new Error('Invalid relay URL. Expected wss://, nostrconnect://, or bunker:// URI.');
   }
 
   /**
@@ -854,7 +854,6 @@ export class NIP46Client {
         // Debug: Log what we're checking
         this.debugLog('🔍 NIP-46: Checking relay connection status:', {
           relayUrl: relayUrl,
-          signerUrl: this.connection.signerUrl,
           hasRelayUrlField: !!(this.connection as any).relayUrl,
           relayUrlField: (this.connection as any).relayUrl,
         });
@@ -976,7 +975,7 @@ export class NIP46Client {
             lastEventReceived: this.lastEventTime > 0 ? `${Math.floor((Date.now() - this.lastEventTime) / 1000)}s ago` : 'never',
             pendingRequestsCount: this.pendingRequests.size,
             subscriptionActive: !!this.relaySubscription,
-            relayUrl: this.connection?.signerUrl,
+            relays: this.getRelayUrls(),
             warning: this.eventCounter === 0 
               ? '⚠️ No events received at all - subscription might not be working'
               : this.lastEventTime > 0 && Date.now() - this.lastEventTime > 60000
@@ -1211,16 +1210,16 @@ export class NIP46Client {
           const invalidRelays = publishRelays.filter(relay => !relay.startsWith('wss://') && !relay.startsWith('ws://'));
           if (invalidRelays.length > 0) {
             console.error('❌ NIP-46: Invalid relay URLs detected in publishRelays!', {
-              invalidRelays,
-              allRelays: publishRelays,
+              invalidRelays: invalidRelays.length, // Not their text: a bunker:// link carries its secret
+              allRelays: publishRelays.length,
               primaryRelay,
             });
             // Fix invalid relays by using getRelayUrl() or parsing bunker:// URIs
             publishRelays = publishRelays.map(relay => {
               if (relay.startsWith('bunker://')) {
-                console.warn(`⚠️ NIP-46: Found bunker:// URI in publishRelays, fixing: ${relay}`);
+                console.warn(`⚠️ NIP-46: Found bunker:// URI in publishRelays, fixing it`);
                 const fixedRelay = this.getRelayUrl();
-                this.debugLog(`✅ NIP-46: Fixed relay URL: ${relay} -> ${fixedRelay}`);
+                this.debugLog(`✅ NIP-46: Fixed relay URL: ${fixedRelay}`);
                 return fixedRelay;
               }
               if (!relay.startsWith('wss://') && !relay.startsWith('ws://')) {
@@ -1307,7 +1306,7 @@ export class NIP46Client {
               value: tag[1]?.slice(0, 16) + '...',
               fullTag: tag,
             })),
-            relayUrl: this.connection?.signerUrl,
+            relays: this.getRelayUrls(),
             eventPubkey: requestEvent.pubkey.slice(0, 16) + '...',
             subscriptionActive: !!this.relaySubscription,
             pendingRequestsCount: this.pendingRequests.size,

@@ -1932,7 +1932,7 @@ async function usedSigner(browser: Browser, nak?: string) {
     await sleep(answerAfterMs + 3000);
     await other.close();
     const after = await saved();
-    check(!after.user && after.current === null && after.list.join() === before.list.join(), 'Amber: a sign-out in another tab stays a sign-out when the answer comes after it');
+    check(before.list.length > 0 && !after.user && after.current === null && after.list.length === 0, 'Amber: a sign-out in another tab clears the saved connection, and it stays a sign-out when the answer comes after it');
     amber.answerAfterMs = 0;
     await clockBack(p);
     await amberSignIn(p, amber, getPublicKey(sk), { link: await freshAmberLink(p) });
