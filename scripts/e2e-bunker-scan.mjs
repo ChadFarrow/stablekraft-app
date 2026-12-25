@@ -200,12 +200,14 @@ async function openPhone(name, { ua = IPHONE, args }) {
       if (!el) throw new Error(`no button ${re}. The page: ${(await page.evaluate(() => document.body.innerText)).slice(0, 300)}`);
       await el.tap();
     },
-    async bunkerScreen() {
+    async bunkerScreen(menuShot) {
       await page.goto(APP, { waitUntil: 'load', timeout: 60_000 });
       // React takes a moment to have the page: tap until the menu is there.
       await until(async () => { await p.press('^User Menu$', 20_000); return p.see(() => !!window.__ui.button('Sign in with Nostr'), 1_500); }, 20_000);
       await p.press('Sign in with Nostr');
-      await p.press('Bunker URI', 10_000);
+      await until(() => p.js(() => !!window.__ui.button('Bunker URI')), 10_000);
+      if (menuShot) await p.shot(menuShot);
+      await p.press('Bunker URI');
       return p.see(() => !!document.querySelector('#sk-bunker-uri'));
     },
     async paste(link) {
@@ -268,7 +270,7 @@ const lanes = {
   async scan() {
     const signer = bunker({ answerAfterMs: 3_000 });
     const p = await openPhone('scan', { args: camera(cameraClip(path.join(SCRATCH, 'good.y4m'), signer.link)) });
-    p.check(await p.bunkerScreen(), 'the Bunker URI view opens');
+    p.check(await p.bunkerScreen('sign-in-menu'), 'the Bunker URI view opens');
     await p.sizes('bunker-view');
     p.check((await p.js(() => window.__cam.asked.length)) === 0, 'no camera before the tap');
     // The listener's own song: a tone from this page.
@@ -289,6 +291,7 @@ const lanes = {
     p.check(at.asked.length === 1 && at.asked[0].audio === false && at.asked[0].video.facingMode.ideal === 'environment' && at.kinds.join() === 'video', 'one request: the back camera, with no audio track', at);
     p.check(at.connecting && at.status === '', 'the view says that it connects', at);
     p.check(at.song.join() === 'false,0', 'the song never stopped', at.song);
+    await p.shot('scan-connecting');
     p.check(await p.signedIn(signer.account), 'signed in as the user of the signer');
     // Until the login is signed. After it the page loads again, and the restore says hello to the signer.
     p.check(signer.heard.slice(0, 3).join() === 'connect,get_public_key,sign_event' && signer.connects[0].secret === signer.secret, 'up to there the signer got ONE connect, with the secret of the link', signer.heard);
@@ -431,13 +434,13 @@ const lanes = {
     await p.paste(`bunker://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(gone)}&secret=${secret}`);
     p.check(await p.see((relay) => (window.__ui.dialog()?.innerText ?? '').includes(`relay ${relay}.`), 20_000, gone), 'a link whose one relay is away: the error names that relay', await p.text());
     p.check(!(await p.leaks(secret)).filter((l) => l !== 'the page').length && !(await p.text()).includes(secret), 'and no error, console line or request shows the secret of the link');
-    const noScan = async (what) => p.check((await p.bunkerScreen()) && (await p.js(() => !!window.__ui.button('^Connect$') && !window.__ui.button('^Scan$') && !document.querySelector('[data-bunker-scan]') && !/scan/i.test(window.__ui.dialog().innerText))), `${what}: the field and Connect, and no Scan`, await p.text());
+    const noScan = async (what, menuShot) => p.check((await p.bunkerScreen(menuShot)) && (await p.js(() => !!window.__ui.button('^Connect$') && !window.__ui.button('^Scan$') && !document.querySelector('[data-bunker-scan]') && !/scan/i.test(window.__ui.dialog().innerText))), `${what}: the field and Connect, and no Scan`, await p.text());
     const app = await p.page.evaluateOnNewDocument(() => { window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} }; });
     await noScan('the Android app');
     await p.page.removeScriptToEvaluateOnNewDocument(app.identifier);
     await p.page.setViewport(DESKTOP);
     await p.page.setUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36');
-    await noScan('a computer');
+    await noScan('a computer', 'sign-in-menu');
     await p.shot('bunker-view');
     const policy = (await fetch(APP)).headers.get('permissions-policy') ?? '';
     p.check(/(^|, )camera=\(self\)(,|$)/.test(policy) && /microphone=\(\)/.test(policy), 'the header gives the camera to this site only, and the microphone to nobody', policy);
