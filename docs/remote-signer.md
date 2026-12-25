@@ -63,6 +63,12 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
     record itself, so `logout` ends its signer first, with the package's own event `nlLogout`. A profile answer that comes
     late writes no user (`stillSignedIn` in `NostrContext.tsx`);
   - the app's own NIP-46 key stays, encrypted (docs/secrets-at-rest.md): it belongs to the browser, not to a sign-in.
+- **A page load with nobody signed in clears every saved signer connection** (`clearUnusedConnections` in
+  `signer-sign-in.ts`, called by `NostrContext`): the current one, the per-account list of every account, and the records
+  of `nostr-login`. With somebody signed in it changes nothing. One row stays: a current connection that is less than 10
+  minutes old. The sign-in dialog of another tab looks for that row (`Nip46Connect.tsx`, every 2 s, and later in a
+  background tab), and without it that sign-in runs into its time limit. A new place for a connection goes into both
+  functions.
 - **When the connection has ended, the sign-in stays and nothing can sign.** `ReconnectResult.ended` says so: a retry
   cannot help, so the toast has no "Reconnect" and the notice on /favorites opens the sign-in (`signer-ended`).
 - **The wallet backup is for a sign-in in which a signer signed for the account** (`backupAccess`, `SIGNED_LOGINS`: a
@@ -137,7 +143,7 @@ camera (Chad, 2026-12-24). The code comes from Boost Me Bitch (its #1038). Test:
 
 Tests: `lib/nostr/nip46-renewal.test.ts` (the 7 days, with a moved clock); `lib/nostr/nip46-pairing.test.ts` and
 `E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay and two, a reload, the wallet backup, the end
-of an old sign-in, and page loads on day 6, 12 and 20); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
+of an old sign-in, and page loads on day 6, 12 and 20, and a page load in a second tab during a pairing); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
 `E2E_ONLY=large npm run e2e:signers` — a stand-in for Amber that pairs from the link, two local relays, one with
 strfry's limit, and a list of 464 entries. It also drives each notice on /favorites and its button
 (`E2E_SCREENS=<folder>` saves screenshots).
