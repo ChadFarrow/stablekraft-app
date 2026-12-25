@@ -41,6 +41,16 @@ const NostrContext = createContext<NostrContextType>({
 
 const NOSTR_USER_KEY = 'nostr_user';
 
+/** Ask this after each wait, before a write: a log out, here or in another tab, may have ended the sign-in meanwhile. */
+function stillSignedIn(account: string): boolean {
+  try {
+    const now = JSON.parse(localStorage.getItem(NOSTR_USER_KEY) || 'null')?.nostrPubkey;
+    return !!now && (normalizePubkey(now) ?? now) === (normalizePubkey(account) ?? account);
+  } catch {
+    return false;
+  }
+}
+
 export function NostrProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<NostrUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -182,6 +192,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   const shownAccount = useRef<string | undefined>(undefined);
   shownAccount.current = user?.nostrPubkey;
   const logout = useCallback(() => {
+    document.dispatchEvent(new Event('nlLogout')); // nostr-login ends its own signer first, when it is loaded
     clearSignIn(shownAccount.current); // The user, the login type and the saved signer connection
     clearStoredUserRelays(); // Clear NIP-65 relay list
     setUser(null);
@@ -211,11 +222,10 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   const settleOldSignIn = useCallback(async (account: string, loginType: string | undefined, ask: boolean): Promise<boolean> => {
     if (!navigator.onLine) return true;
     if (ask) {
-      const { proveSavedSignIn, getCurrentUserPubkey } = await import('@/lib/nostr/signer-reconnect');
+      const { proveSavedSignIn } = await import('@/lib/nostr/signer-reconnect');
       if (await proveSavedSignIn(account, PROVE_LIMIT_MS)) return savedSignIn(account, loginType) === 'holds';
       // Signed out in another tab meanwhile, or signed in there with another account: nothing to end.
-      const now = getCurrentUserPubkey();
-      if ((normalizePubkey(now) ?? now) !== account) return false;
+      if (!stillSignedIn(account)) return false;
     }
     const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
     const ended = await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => null);
@@ -341,6 +351,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           if (storedLoginType && !data.user.loginType) {
             data.user.loginType = storedLoginType;
           }
+          if (!stillSignedIn(user.nostrPubkey)) return;
           setUser(data.user);
           localStorage.setItem(NOSTR_USER_KEY, JSON.stringify(data.user));
         }
@@ -423,6 +434,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           if (currentLoginType && !data.user.loginType) {
             data.user.loginType = currentLoginType;
           }
+          if (!stillSignedIn(user.nostrPubkey)) return;
           setUser(data.user);
           localStorage.setItem(NOSTR_USER_KEY, JSON.stringify(data.user));
         }

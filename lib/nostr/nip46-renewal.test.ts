@@ -155,15 +155,14 @@ test('a new pairing for the same account is left alone by a late answer to the o
   later(6);
   signer = async (method, params) => {
     if (method === 'get_public_key') {
-      signOut();
-      signIn({ ...amber, token: 'the new pairing' });
+      signIn({ ...amber, token: 'the new pairing' }); // "Sign in again", with no sign-out before it
       later(6.5);
     }
     return awake(method, params);
   };
   await pageLoad();
   assert.equal(rows().current.token, 'the new pairing');
-  assert.deepEqual(rows().list.map((row: { expiresAt: number }) => (row.expiresAt - START) / DAY), [13]);
+  assert.deepEqual(rows().list.map((row: { expiresAt: number }) => (row.expiresAt - START) / DAY).sort((a: number, b: number) => a - b), [7, 13]);
 });
 
 test('a row that is gone is not written back, and the current one is not made from the list', async () => {

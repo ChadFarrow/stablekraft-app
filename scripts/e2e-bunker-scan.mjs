@@ -99,7 +99,9 @@ function bunker({ answerAfterMs = 0 } = {}) {
 
 /** The one relay: it keeps nothing, and answers each request as the signer that it is for. */
 function serveRelay(server) {
-  new WebSocketServer({ server }).on('connection', (ws) => {
+  // `/slow`: a relay that takes 4 s to let somebody in.
+  const verifyClient = ({ req }, done) => setTimeout(done, req.url === '/slow' ? 4_000 : 0, true);
+  new WebSocketServer({ server, verifyClient }).on('connection', (ws) => {
     const send = (...msg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
     const subs = new Map(); // id → the keys it reads for
     ws.on('error', () => {});
@@ -151,6 +153,8 @@ function seed() {
     dialog: () => document.querySelector('[role="dialog"][aria-labelledby="sk-login-title"]'),
     button: (re) => [...document.querySelectorAll('button')].reverse().find((b) => seen(b) && [b.innerText.trim(), b.getAttribute('aria-label') ?? '', b.title].some((name) => new RegExp(re, 'i').test(name))),
     status: () => { const p = window.__ui.dialog()?.querySelector('[data-bunker-scan] [role="status"]'); return seen(p) ? p.innerText : ''; },
+    /** What a screen reader hears of the dialog, beside the line of the scanner. */
+    spoken: () => [...(window.__ui.dialog()?.querySelectorAll('[role="status"], [role="alert"]') ?? [])].filter((e) => !e.closest('[data-bunker-scan]')).map((e) => e.textContent.trim()).join(' '),
     live: () => window.__cam.tracks.some((t) => t.readyState === 'live'),
     focusIn: () => document.activeElement !== document.body && !!window.__ui.dialog()?.contains(document.activeElement),
   };
@@ -286,10 +290,10 @@ const lanes = {
     });
     await p.press('^Scan$');
     p.check(await until(() => signer.connects.length, 10_000), 'the camera reads the code, and the signer gets a connect');
-    const at = await p.js(() => ({ live: window.__ui.live(), asked: window.__cam.asked, kinds: window.__cam.tracks.map((t) => t.kind), status: window.__ui.status(), connecting: !!window.__ui.button('^Connecting'), song: [window.__song.paused, window.__pauses] }));
+    const at = await p.js(() => ({ live: window.__ui.live(), asked: window.__cam.asked, kinds: window.__cam.tracks.map((t) => t.kind), status: window.__ui.status(), spoken: window.__ui.spoken(), connecting: !!window.__ui.button('^Connecting'), song: [window.__song.paused, window.__pauses] }));
     p.check(!at.live, 'the camera is off by then', at);
     p.check(at.asked.length === 1 && at.asked[0].audio === false && at.asked[0].video.facingMode.ideal === 'environment' && at.kinds.join() === 'video', 'one request: the back camera, with no audio track', at);
-    p.check(at.connecting && at.status === '', 'the view says that it connects', at);
+    p.check(at.connecting && at.status === '' && /^Connecting to your signer/.test(at.spoken), 'the view says that it connects, also to a screen reader', at);
     p.check(at.song.join() === 'false,0', 'the song never stopped', at.song);
     await p.shot('scan-connecting');
     p.check(await p.signedIn(signer.account), 'signed in as the user of the signer');
@@ -297,6 +301,13 @@ const lanes = {
     p.check(signer.heard.slice(0, 3).join() === 'connect,get_public_key,sign_event' && signer.connects[0].secret === signer.secret, 'up to there the signer got ONE connect, with the secret of the link', signer.heard);
     const said = p.heard.filter((l) => l.includes(signer.secret));
     p.check(said.length === 0 && !p.page.url().includes(signer.secret), 'the secret is in no console line, no request and no address', said.map((l) => l.slice(0, 120)));
+
+    // The nostr-login package restores a signer of its own at a page load. Here it is still busy with that at the sign-out.
+    const own = { pubkey: signer.account, authMethod: 'connect', bunkerUrl: signer.link, signerPubkey: getPublicKey(signer.sk), relays: [`${RELAY}/slow`], sk: Buffer.from(generateSecretKey()).toString('hex') };
+    await p.js((row) => localStorage.setItem('__nostrlogin_nip46', JSON.stringify(row)), own);
+    const slow = until(() => p.heard.some((l) => l.includes('startAuth')), 20_000, 50);
+    await p.page.reload({ waitUntil: 'load' });
+    p.check(await slow, 'nostr-login restores its own signer', p.heard.filter((l) => l.startsWith('console') && !l.includes('WebSocket')).slice(-14));
 
     // The sign-out, as a person does it.
     const held = () => p.js((secret) => {
@@ -308,7 +319,9 @@ const lanes = {
     await p.press('^Logout$');
     const left = await until(async () => { const h = await held().catch(() => null); return h && !h.link.length && !h.keys.length && h; }, 3_000);
     p.check(left, 'the sign-out clears the saved signer connection', await held());
-    await sleep(1_500);
+    await sleep(5_000); // Past the end of the restore of nostr-login
+    const late = await held();
+    p.check(!late.link.length && !late.keys.length, 'nothing puts it back later', late);
     await p.page.reload({ waitUntil: 'load' });
     await sleep(2_500);
     const after = await held();
@@ -320,7 +333,7 @@ const lanes = {
     await p.bunkerScreen();
     await p.press('^Scan$');
     const refused = () => p.see(() => /Invalid or used secret/.test(window.__ui.dialog()?.innerText ?? '') && !!window.__ui.button('^Scan$'), 20_000);
-    p.check(await refused(), 'a link that the signer refuses shows the error', await p.text());
+    p.check((await refused()) && /Invalid or used secret/.test(await p.js(() => window.__ui.spoken())), 'a link that the signer refuses shows the error, also to a screen reader', await p.text());
     await sleep(2_000);
     const scanned = signer.heard.splice(0).join();
     p.check(!(await p.live()), 'the camera is off');

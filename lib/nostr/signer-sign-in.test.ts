@@ -84,6 +84,7 @@ test('a bunker:// signer that answers after the limit saves nothing and leaves n
     clearSignIn(ACCOUNT); // In another tab, before the signer answers
     assert.equal(await signedOut, false);
     assert.equal(store.has(CONNECTION_KEY), false, 'a sign-out in another tab stays a sign-out');
+    assert.equal(closed, 2, 'and this tab keeps no signer open');
     signedIn(ACCOUNT);
     assert.equal(await proveSavedSignIn(ACCOUNT, 1000), true);
     assert.equal(savedSignIn(ACCOUNT, 'nsecbunker'), 'holds');

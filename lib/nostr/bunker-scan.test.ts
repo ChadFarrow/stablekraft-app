@@ -16,6 +16,7 @@ const source = (path: string) => readFileSync(path, 'utf8');
 /** `nsec1…` and the like are put together here: a whole one in a file looks like a leaked key. */
 const bech = (prefix: string) => `${prefix}1${'q'.repeat(58)}`;
 const HEX = 'a3'.repeat(32);
+const LINK_WITH_SECRET = `bunker://${HEX}?relay=wss%3A%2F%2F127.0.0.1%3A1&secret=oncesecret`;
 const LINK = `bunker://${HEX}?relay=wss%3A%2F%2Frelay.example.com&relay=wss%3A%2F%2Frelay2.example.com&secret=AbC${'0f'.repeat(14)}`;
 
 test('a scan takes a bunker:// link, as a paste would connect it', () => {
@@ -105,7 +106,7 @@ test('the scanner asks for the camera once, with no audio track, and logs, store
   assert.equal(code.match(/console\.|monitoring|localStorage|sessionStorage|\bfetch\(|sendBeacon|XMLHttpRequest|WebSocket|history\.|\blocation\b/), null);
 });
 
-test('no error and no debug line of the client quotes the link', () => {
+test('no error and no debug line of the client quotes the link or its secret', async () => {
   const lines: string[] = [];
   const kept = { ...console };
   const say = (...args: unknown[]) => void lines.push(args.map((a) => (a instanceof Error ? a.message : JSON.stringify(a))).join(' '));
@@ -116,8 +117,23 @@ test('no error and no debug line of the client quotes the link', () => {
       client.connection = { signerUrl, token: 'oncesecret' };
       assert.throws(() => client.getRelayUrl(), (e: Error) => (say(e), true));
     }
+    // With the debug lines on: a connect as far as the relay, then one that the signer answers with the secret.
+    (NIP46Client as any).DEBUG = true;
+    const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    Object.assign(globalThis, { window: globalThis, localStorage: storage, sessionStorage: storage });
+    const client = new NIP46Client() as any;
+    client.connection = { signerUrl: LINK_WITH_SECRET, token: 'oncesecret', relayUrl: 'wss://127.0.0.1:1', signerAppPubkey: HEX };
+    client.relayClient = { relayManager: {}, publishTo: async () => [{ status: 'rejected', reason: new Error('no relay') }] };
+    client.signerRelays = { alive: true, urls: ['wss://127.0.0.1:1'], listen: async () => {} };
+    await assert.rejects(client.sendRelayRequest('connect', [HEX, 'oncesecret'], HEX));
+    assert.ok(lines.some((l) => l.includes('Creating relay request')), 'the request was described');
+    client.sendRequest = async (method: string) => (method === 'connect' ? 'oncesecret' : HEX);
+    await client.authenticate();
+    assert.ok(lines.some((l) => l.includes('Connect request acknowledged')), 'and its answer');
   } finally {
     Object.assign(console, kept);
+    (NIP46Client as any).DEBUG = false;
+    for (const name of ['window', 'localStorage', 'sessionStorage']) delete (globalThis as any)[name];
   }
   assert.ok(lines.length >= 3);
   assert.ok(!lines.join('\n').includes('oncesecret'), lines.find((l) => l.includes('oncesecret')));

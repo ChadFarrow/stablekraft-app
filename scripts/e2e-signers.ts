@@ -1857,6 +1857,49 @@ async function bunkerAccount(browser: Browser) {
   await makeOld(q);
   await q.goto(`${APP}/`);
   check(await q.waitFor(`(localStorage.getItem('nostr_nip46_connection') || '').includes('"proven":true')`, 40000, 'the proof').then(proved, () => false), 'an old bunker sign-in whose signer answers proves itself at the page load, and stays');
+
+  // Two tabs. This one asks the signer for the proof, and somebody else signs in in the other tab before the answer.
+  // The profile that the other tab asks for at its page load comes last of all: it may not write its account back.
+  const other = await openPage(browser, again);
+  await other.s('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      const real = window.fetch, held = (window.__held = []);
+      window.fetch = async (...args) => {
+        const answer = await real(...args);
+        if (String(args[0]).includes('/api/nostr/auth/me')) await new Promise((go) => held.push(go));
+        return answer;
+      };
+    })()`,
+  });
+  await other.goto(`${APP}/settings`);
+  await other.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
+  await other.waitFor(`window.__held.length > 0`, 60000, 'the profile of the other tab');
+  await sleep(3000); // Its own renewal
+  await makeOld(q);
+  const before = await q.evaluate<Record<string, string>>(`({ ...localStorage })`);
+  holder.answerAfterMs = 6000;
+  const asked = holder.heard.length;
+  await q.s('Page.bringToFront'); // Chrome slows the timers of a hidden tab
+  await q.goto(`${APP}/`);
+  await until(() => holder.heard.length > asked, 40000, 'the question to the signer', 100);
+  await other.evaluate(`__sk.click('^Logout$')`);
+  await other.waitFor(`!localStorage.getItem('nostr_user')`, 20000, 'the log out');
+  const somebody = getPublicKey(generateSecretKey());
+  const theirs = Object.fromEntries(SIGN_IN_KEYS.filter((k) => before[k]).map((k) => [k, before[k].replaceAll(getPublicKey(accountSk), somebody)]));
+  await other.evaluate(`Object.entries(${JSON.stringify(theirs)}).forEach(([k, v]) => localStorage.setItem(k, v))`);
+  await other.evaluate(`window.__held.forEach((go) => go())`);
+  await sleep(holder.answerAfterMs * 2 + 3000); // `connect`, then the account
+  const kept = await q.evaluate<Record<string, string>>(`({ ...localStorage })`);
+  const quiet = !(await q.evaluate<string>(`document.body.innerText`)).includes(SIGN_IN_AGAIN);
+  const changed = Object.keys(theirs).filter((k) => kept[k] !== theirs[k]);
+  check(!!theirs.nostr_user && !changed.length && quiet, `a late proof of an old sign-in, and a late profile, leave the sign-in that was made meanwhile as it is (changed: ${changed.join(', ') || 'nothing'}${quiet ? '' : '; it asks to sign in again'})`);
+  await other.close();
+  holder.answerAfterMs = 0;
+  await q.evaluate(`localStorage.clear()`);
+  await startSignIn(q, 'bunker', link);
+  await q.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'a new bunker sign-in to finish');
+  await q.waitFor(`!!localStorage.getItem('nostr_signer_proved_account')`, 60000, 'its proof');
+
   await makeOld(q);
   holder.close();
   await signInEnds(q, 'an old bunker sign-in whose signer does not answer', 90000);

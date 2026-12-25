@@ -202,7 +202,10 @@ export async function proveSavedSignIn(account: string, limitMs: number): Promis
     }
     const connection = client?.getConnection();
     if (!connection?.proven || connection.pubkey !== account) return false;
-    if (normalizePubkey(getCurrentUserPubkey()) !== account) return false;
+    if (normalizePubkey(getCurrentUserPubkey()) !== account) {
+      await client?.disconnect();
+      return false;
+    }
     saveNIP46Connection(connection);
     return true;
   })();

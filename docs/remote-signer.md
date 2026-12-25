@@ -59,7 +59,9 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   of a pairing link goes into that function and its test in the same PR. Three rules hold:
   - the row of another account stays;
   - nothing puts a connection back: an answer of the signer that comes after a sign-out, also one in another tab,
-    writes nothing (`renewNIP46Connection`, `proveSavedSignIn`);
+    writes nothing (`renewNIP46Connection`, `proveSavedSignIn`, which also closes its client). `nostr-login` writes its
+    record itself, so `logout` ends its signer first, with the package's own event `nlLogout`. A profile answer that comes
+    late writes no user (`stillSignedIn` in `NostrContext.tsx`);
   - the app's own NIP-46 key stays, encrypted (docs/secrets-at-rest.md): it belongs to the browser, not to a sign-in.
 - **When the connection has ended, the sign-in stays and nothing can sign.** `ReconnectResult.ended` says so: a retry
   cannot help, so the toast has no "Reconnect" and the notice on /favorites opens the sign-in (`signer-ended`).
@@ -82,12 +84,14 @@ camera (Chad, 2026-12-24). The code comes from Boost Me Bitch (its #1038). Test:
   it is, and the camera stays on.
 - **One code, one attempt.** The code stays in view and its secret is good once, so the camera is off before the connect
   starts. Do not move `stop()` after `onLink`.
+- **A scan says what it does.** It has no button press at the end, so a `role="status"` line outside the scanner says
+  "Connecting to your signer…", and the error box of the dialog is a `role="alert"`.
 - **Mounted is on, unmounted is off.** The cleanup of `Camera` stops the track. Every way out must unmount it: Stop, Back,
   ✕, Escape, a found link, a page in the background, a camera that the phone takes away.
 - **No audio track, ever.** Asking for one moves iOS to its recording session, and the song stops.
 - **The picture and the text of a code stay on the phone.** No message quotes a code (it can be a private key), and nothing
-  logs, stores or sends it. The errors and debug lines of `nip46-client.ts` name the relays, never the link: a `bunker://`
-  link holds its secret.
+  logs, stores or sends it. The errors and debug lines of `nip46-client.ts` name the relays, never the link, the
+  parameters of a request or the answer to `connect`: each can hold the secret of the link.
 - **`camera=(self)` in `Permissions-Policy`** (`next.config.js`) is what lets the page ask at all. The camera also needs
   https (or localhost).
 - **The reader is `qr`, an exact pin, on every browser**, because Safari has no `BarcodeDetector`. It loads when the camera

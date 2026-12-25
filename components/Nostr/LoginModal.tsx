@@ -743,7 +743,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
         </div>
 
         {error && (
-          <div className="mb-4 p-3 bg-red-900/30 border border-red-700/50 text-red-200 rounded-lg text-sm">
+          <div role="alert" className="mb-4 p-3 bg-red-900/30 border border-red-700/50 text-red-200 rounded-lg text-sm">
             {error}
           </div>
         )}
@@ -844,6 +844,8 @@ export default function LoginModal({ onClose }: LoginModalProps) {
                 onLink={(link) => { setScanning(false); setBunkerUri(link); void connectUri(link); }}
               />
             )}
+            {/* A scan has no button press at this point, so a screen reader hears it here. */}
+            {canScan && <p role="status" className="sr-only">{isSubmitting ? 'Connecting to your signer…' : ''}</p>}
             {/* Hidden, not removed, while the camera is on: a new field would take the focus and open the keyboard. */}
             <div className={scanning ? 'hidden' : undefined}>
               <label htmlFor="sk-bunker-uri" className="block text-sm font-medium text-gray-300 mb-2">
@@ -856,7 +858,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
                   type="text"
                   value={bunkerUri}
                   onChange={(e) => setBunkerUri(e.target.value)}
-                  placeholder="bunker://... or nostrconnect://..."
+                  placeholder={canScan ? 'bunker://...' : 'bunker://... or nostrconnect://...'}
                   autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -887,7 +889,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
               </button>
               <p className="mt-3 text-xs text-gray-400">
                 Get a URI from your signer app: open nsec.app, Alby.to, Keycast, or Amber → export/share connection.
-                {canScan && ' The camera picture is read on this phone. It is not stored and not sent.'}
+                {canScan && ' The camera picture is read on this device. It is not stored and not sent.'}
               </p>
             </div>
           </div>

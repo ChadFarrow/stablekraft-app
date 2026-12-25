@@ -403,9 +403,8 @@ export class NIP46Client {
         const connectTimeout = bunkerInfo.secret ? undefined : 25000;
         const connectPromise = this.sendRequest('connect', connectParams);
 
-        let response: any;
         if (connectTimeout) {
-          response = await Promise.race([
+          await Promise.race([
             connectPromise,
             new Promise((_, reject) =>
               setTimeout(() => reject(new Error(
@@ -416,9 +415,9 @@ export class NIP46Client {
             ),
           ]);
         } else {
-          response = await connectPromise;
+          await connectPromise;
         }
-        this.debugLog('✅ NIP-46: Connect request acknowledged by signer:', response);
+        this.debugLog('✅ NIP-46: Connect request acknowledged by signer'); // Its answer may be the secret
 
         // Mark as connected after successful connect
         if (this.connection) {
@@ -919,7 +918,7 @@ export class NIP46Client {
       signerPubkey: signerPubkey.slice(0, 16) + '...',
       appPubkey: appPubkey.slice(0, 16) + '...',
       pendingRequestsCount: this.pendingRequests.size,
-      fullRequest: JSON.stringify(request, null, 2),
+      paramCount: params.length, // Not their text: `connect` carries the secret of the link
       note: 'This ID will be used to match the response. Make sure response.id matches exactly.',
     });
 
@@ -1595,8 +1594,8 @@ export class NIP46Client {
         hasSecret: !!this.connection.token,
       });
 
-      const connectResult = await this.sendRequest('connect', connectParams);
-      this.debugLog('✅ NIP-46: Connect request acknowledged:', connectResult);
+      await this.sendRequest('connect', connectParams);
+      this.debugLog('✅ NIP-46: Connect request acknowledged'); // Its answer may be the secret
 
       // Step 2: Get the user's public key
       return this.signedInAs(await this.sendRequest('get_public_key', []));
