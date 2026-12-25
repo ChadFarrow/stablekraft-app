@@ -55,7 +55,21 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const loginType = user?.loginType;
-    if (loginType !== 'nip46' && loginType !== 'nsecbunker') return;
+    const account = user?.nostrPubkey;
+    if (!account || (loginType !== 'nip46' && loginType !== 'nsecbunker')) return;
+
+    // The saved signer ends after 7 days without use, and a visit is use. Most visits ask the
+    // signer nothing and do not even restore it, so ask it here, once a day.
+    const keepSigner = async () => {
+      const { renewalIsDue } = await import('@/lib/nostr/nip46-storage');
+      if (!renewalIsDue(account)) return;
+      const { getUnifiedSigner } = await import('@/lib/nostr/signer');
+      const client = getUnifiedSigner().getNIP46Client();
+      if (client) await client.renewIfAnswered();
+      else await getUnifiedSigner().ensureInitialized(); // A restore asks by itself
+    };
+    const keep = () => void keepSigner().catch((err) => console.warn('⚠️ Could not renew the saved signer:', err));
+    keep();
 
     const handleVisibilityChange = async () => {
       if (document.visibilityState !== 'visible') return;
@@ -73,6 +87,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           const { toast } = await import('@/components/Toast');
           toast.success('Signer reconnected', { duration: 2500 });
         }
+        keep();
       } catch (err) {
         console.warn('NIP-46 reconnect attempt failed:', err);
         const { toast } = await import('@/components/Toast');
@@ -92,7 +107,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [user?.loginType]);
+  }, [user?.loginType, user?.nostrPubkey]);
 
   // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts). Move plain
   // copies from before that on load, signed in or not; a no-op when there are none.

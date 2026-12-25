@@ -37,6 +37,8 @@ export class StandInSigner {
   readonly signerPubkey = getPublicKey(this.signerSk);
   /** Answer with this key instead of the one that the link names. */
   answerSk?: Uint8Array;
+  /** Wait this long before each answer, as a signer app on a phone that has to wake up. */
+  answerAfterMs = 0;
   private sockets = new Map<string, WebSocket>();
   private seenRequests = new Set<string>();
 
@@ -113,7 +115,9 @@ export class StandInSigner {
       { kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', client]], content: nip44.encrypt(JSON.stringify(body), key) },
       sk,
     );
-    for (const ws of this.sockets.values()) if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(['EVENT', event]));
+    setTimeout(() => {
+      for (const ws of this.sockets.values()) if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(['EVENT', event]));
+    }, this.answerAfterMs);
   }
 
   close() {

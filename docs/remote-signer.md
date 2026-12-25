@@ -37,12 +37,15 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
 - **Every restore goes through `restoreSigner`** (`nip46-client.ts`). It refuses a connection without `proven` and
   closes the client when the restore fails; before, each of five callers had its own copy and left the sockets open.
 - **The saved connection ends 7 days after its signer last answered for the account** (`renewNIP46Connection`; Chad,
-  2026-12-24: it stays as long as he uses it). Until then it ended 7 days after the pairing, also with daily use.
-  `restoreSigner` starts the renewal for every restore: a `bunker://` signer has just answered, and any other one is
-  asked for its account in the background, because `authenticate()` gives back the saved account without a question.
-  Amber (`addConnectDefaults` at f147ab8) and Clave (`LightSigner.swift`) answer `get_public_key` without a prompt
-  (their source, read 2026-12-24; not run). A signature that fits the account renews too, for a signer on a phone that
-  slept at the page load.
+  2026-12-24: it stays as long as he uses the app). Until then it ended 7 days after the pairing, also with daily use.
+  - **`restoreSigner` asks the signer for its account, in the background** (`renewIfAnswered`). A restore alone is no
+    answer: `authenticate()` gives back the saved account when a relay is up. Amber (`addConnectDefaults` at f147ab8),
+    Clave (`LightSigner.swift`) and Bunker46 answer `get_public_key` without a prompt (their source, read 2026-12-24;
+    not run).
+  - **A page load does not restore the signer by itself.** `UnifiedSigner` starts when something first needs it, and
+    most visits sign nothing. So `NostrContext` asks on a visit, when the last answer is more than a day old
+    (`renewalIsDue`). Not on each load: a `bunker://` link without a secret can show a prompt for each connection.
+  - A signature that fits the account renews too, for a signer on a phone that slept at the page load.
 - **A renewal changes `expiresAt` in rows that are there, and nothing else.** Never call `saveNIP46Connection` after a
   restore: an answer can come after a sign-out in another tab, and a save puts the connection back
   (`signer-reconnect.ts` did, before its ping). It needs `nostr_user` and a remote login type for the same account, and

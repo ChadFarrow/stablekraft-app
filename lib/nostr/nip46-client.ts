@@ -182,19 +182,15 @@ export class NIP46Client {
   }
 
   /**
-   * After a restore: the saved connection gets a new 7 days when its signer answers for this
-   * account. A bunker:// signer just did. Any other restore opened the relay and asked nobody,
-   * so ask now. The page does not wait for it: a signer app on a phone may sleep.
+   * Ask the signer for its account. The right answer starts the 7 days of the saved connection
+   * again. A restore alone is no answer: except for a bunker:// link it only opens the relay.
+   * Do not make a page wait for this: a signer app on a phone may sleep.
    */
   async renewIfAnswered(): Promise<void> {
     const connection = this.connection;
-    if (!connection) return;
-    if (!connection.signerUrl.startsWith('bunker://')) {
-      if (!this.signerRelays?.alive) return;
-      const account = await this.sendRequest('get_public_key', []).then(accountKey).catch(() => null);
-      if (account !== connection.pubkey) return;
-    }
-    renewNIP46Connection(connection);
+    if (!connection || !this.signerRelays?.alive) return;
+    const account = await this.sendRequest('get_public_key', []).then(accountKey).catch(() => null);
+    if (account === connection.pubkey) renewNIP46Connection(connection);
   }
 
   /** A signature of this account also says that its signer is in use: one that slept at the page load answers only now. */
@@ -2140,8 +2136,8 @@ export class NIP46Client {
 /**
  * The client of a saved sign-in, connected and proved to hold `account`. Every restore
  * comes through here: one that fails leaves no client with open sockets behind, and one
- * without `proven` is refused, unless its `bunker://` signer answers now. One that works starts
- * the 7 days of the saved connection again (renewNIP46Connection).
+ * without `proven` is refused, unless its `bunker://` signer answers now. One that works asks
+ * the signer in the background, and its answer starts the 7 days of the saved connection again.
  */
 export async function restoreSigner(saved: NIP46Connection, account: string | null | undefined): Promise<NIP46Client> {
   if (!saved.proven && !saved.signerUrl.startsWith('bunker://')) throw new OldSignInError();

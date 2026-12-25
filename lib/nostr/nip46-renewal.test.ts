@@ -7,7 +7,7 @@ import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import { CONNECTIONS_BY_PUBKEY_KEY, CONNECTION_KEY } from './signer-sign-in';
-import { loadNIP46Connection, saveNIP46Connection, type NIP46Connection } from './nip46-storage';
+import { loadNIP46Connection, renewalIsDue, saveNIP46Connection, type NIP46Connection } from './nip46-storage';
 
 const DAY = 24 * 60 * 60 * 1000;
 const START = 1_800_000_000_000;
@@ -226,6 +226,18 @@ test('a page load of another kind of sign-in does not renew the signer beside it
   later(6);
   await pageLoad();
   assert.deepEqual(rows(), before);
+});
+
+test('a visit asks the signer once a day, and never for a connection that ended', async () => {
+  signIn(amber);
+  const due = [0, 0.9, 1.1, 6.9, 8].map((day) => (later(day), renewalIsDue(ACCOUNT)));
+  assert.deepEqual(due, [false, false, true, true, false]);
+  assert.equal(renewalIsDue(OTHER), false);
+  signIn(amber);
+  later(10);
+  assert.equal(renewalIsDue(ACCOUNT), true);
+  await pageLoad();
+  assert.equal(renewalIsDue(ACCOUNT), false);
 });
 
 test('a connection without the proof gets no new time', async () => {

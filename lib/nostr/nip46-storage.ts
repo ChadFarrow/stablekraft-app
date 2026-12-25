@@ -31,10 +31,13 @@ export interface NIP46Connection {
    * in nip46-client.ts refuses it. The wallet backup needs it too (mayHoldWalletBackup).
    */
   proven?: boolean;
+  /** Set by a load alone: when the saved connection ends without use. */
+  expiresAt?: number;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a saved connection stays without use. renewNIP46Connection() starts it again. */
-const TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const TOKEN_EXPIRY_MS = 7 * DAY_MS;
 
 export interface StoredConnection {
   signerUrl: string;
@@ -112,6 +115,12 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
   }
 }
 
+/** Did the signer of this account last answer more than a day ago? Then a visit asks it (NostrContext). */
+export function renewalIsDue(account: string): boolean {
+  const saved = loadNIP46Connection(account);
+  return !!saved?.proven && (saved.expiresAt ?? 0) - Date.now() < TOKEN_EXPIRY_MS - DAY_MS;
+}
+
 const samePairing = (a: Partial<StoredConnection>, b: NIP46Connection) =>
   a.pubkey === b.pubkey && a.token === b.token && a.signerAppPubkey === b.signerAppPubkey;
 
@@ -184,6 +193,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
               relays: mostRecent.relays,
               signerAppPubkey: mostRecent.signerAppPubkey, // Restore signer's actual pubkey
               proven: mostRecent.proven,
+              expiresAt: mostRecent.expiresAt,
             };
           }
         }
@@ -224,6 +234,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
       relays: parsed.relays,
       signerAppPubkey: parsed.signerAppPubkey, // Restore signer's actual pubkey
       proven: parsed.proven,
+      expiresAt: parsed.expiresAt,
     };
   } catch (error) {
     console.error('❌ Failed to load NIP-46 connection:', error);
