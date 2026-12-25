@@ -1184,7 +1184,7 @@ export function BoostButton({
         // Check if any errors are keysend-related for cleaner messaging
         const keysendErrors = result.errors.filter(e => e.toLowerCase().includes('keysend'));
         if (keysendErrors.length > 0) {
-          return { error: 'Keysend is not supported by your wallet. Try Alby or Coinos via NWC.', resolvedPubkeys: resolvedNostrPubkeys };
+          return { error: 'Keysend is not supported by your wallet. Try Alby via NWC.', resolvedPubkeys: resolvedNostrPubkeys };
         }
         return { error: result.errors.join(', '), resolvedPubkeys: resolvedNostrPubkeys };
       }
@@ -1397,11 +1397,13 @@ export function BoostButton({
                   : 'Send a Boost ⚡'}
               </h2>
               {/* A 44px target around the 20px glyph, pulled into the corner by the negative
-                  margins so the header keeps its height. px, as the wallet picker's close. */}
+                  margins so the header keeps its height. `relative z-10`: its lower 8px lie over the
+                  scrolling part, which comes later and took the taps there (the target was 35px
+                  high). px, as the wallet picker's close. */}
               <button
                 aria-label="Close boost dialog"
                 onClick={handleCloseModal}
-                className="text-gray-400 hover:text-white flex-shrink-0 flex items-center justify-center"
+                className="relative z-10 text-gray-400 hover:text-white flex-shrink-0 flex items-center justify-center"
                 style={{ width: 44, height: 44, margin: '-10px -10px -10px 0' }}
               >
                 <X size={20} />
@@ -1826,7 +1828,7 @@ export function BoostButton({
               {isConnected && !supportsKeysend && activeValueSplits?.some(s => s.type === 'node') && (
                 <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                  <span>Keysend is not supported by your wallet. Try Alby or Coinos via NWC.</span>
+                  <span>Keysend is not supported by your wallet. Try Alby via NWC.</span>
                 </div>
               )}
             </div>
