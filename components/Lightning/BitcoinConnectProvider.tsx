@@ -945,7 +945,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       }
 
       if (!currentProvider.keysend) {
-        return { error: 'Keysend is not supported by your wallet. Try Alby or Coinos via NWC.' };
+        return { error: 'Keysend is not supported by your wallet. Try Alby via NWC.' };
       }
 
       const keysendPayload = {
@@ -995,7 +995,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         console.log('⚠️ Keysend not implemented by wallet relay, disabling keysend support');
         setKeysendSupported(false);
         return {
-          error: 'Your wallet doesn\'t support keysend payments. This artist only accepts keysend. Try Alby or Coinos.'
+          error: 'Your wallet doesn\'t support keysend payments. This artist only accepts keysend. Try Alby.'
         };
       }
 

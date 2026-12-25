@@ -137,6 +137,7 @@ Built by `buildHelipadMetadata()` in `BoostButton.tsx` — single helper used by
 ## Wallet-Specific Handling
 
 ### Coinos (Custodial)
+- Supported for people who use it, but no text in the app recommends it (Chad, 2026-12-25)
 - Slower — 300ms between split payments
 - 3 retries with 4s/6s/8s delays
 - 30s payment timeouts
@@ -211,7 +212,7 @@ Translates raw Lightning errors into user-friendly messages:
 | Timeout | "Payment timed out - recipient may be experiencing issues" |
 | Invoice Expired | "Invoice has expired - please request a new invoice" |
 | User Rejected | "Payment cancelled by user" |
-| Keysend Not Supported | "Keysend is not supported by your wallet. Try Alby or Coinos via NWC." |
+| Keysend Not Supported | "Keysend is not supported by your wallet. Try Alby via NWC." |
 | Network Error | "Network error - check your connection" |
 | Server Error | "Recipient server error - they may be experiencing downtime" |
 

@@ -472,7 +472,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
               <div className="min-w-0 flex-1">
                 <div className="font-semibold text-white leading-tight">Nostr Wallet Connect</div>
                 <p className="text-xs text-gray-300 mt-0.5">
-                  Paste a connection string from Alby Hub, Coinos, and others.
+                  Paste a connection string from Alby Hub or another wallet.
                 </p>
               </div>
             </button>
