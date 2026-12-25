@@ -1376,7 +1376,8 @@ export function BoostButton({
               2026-12-24). The buttons are a sibling of the scrolling part, not sticky inside it,
               so no field can end up under them. When space is short the middle shrinks first
               (shrink-[1000]), to 140px, then the messages. Only when very large text needs
-              more than that does the card itself scroll (its own overflow-y-auto).
+              more than that does the card itself scroll (its own overflow-y-auto); so only the
+              card has overscroll-contain, and a swipe that starts in the middle goes on to it.
               Measured by lib/boost-modal-layout.browser-probe.mjs. */}
           <div
             ref={boostDialogRef}
@@ -1385,7 +1386,7 @@ export function BoostButton({
             aria-labelledby="sk-boost-title"
             tabIndex={-1}
             onKeyDown={boostDialogKeys.onKeyDown}
-            className="bg-gray-900 rounded-xl max-w-md w-full max-h-[calc(100dvh-32px-var(--sk-safe-top)-var(--sk-safe-bottom))] flex flex-col overflow-y-auto break-words focus:outline-none"
+            className="bg-gray-900 rounded-xl max-w-md w-full max-h-[calc(100dvh-32px-var(--sk-safe-top)-var(--sk-safe-bottom))] flex flex-col overflow-y-auto overscroll-contain break-words focus:outline-none"
           >
             <div className="flex-shrink-0 flex justify-between items-center gap-2 px-[24px] pt-[16px] sm:pt-[24px]">
               <h2 id="sk-boost-title" className="text-xl font-bold text-white min-w-0">
@@ -1407,7 +1408,7 @@ export function BoostButton({
               </button>
             </div>
 
-            <div ref={boostScrollRef} data-boost-scroll className="min-h-[140px] shrink-[1000] overflow-y-auto overscroll-contain scroll-py-[16px] px-[24px]">
+            <div ref={boostScrollRef} data-boost-scroll className="min-h-[140px] shrink-[1000] overflow-y-auto scroll-py-[16px] px-[24px]">
             {/* The two sticky fades are the space above and below the content. While there is
                 more to scroll they lie over it, so the text fades out at the edge. */}
             <div aria-hidden className="sticky top-0 z-10 h-[12px] bg-gradient-to-b from-gray-900 to-transparent pointer-events-none" />
@@ -1765,10 +1766,11 @@ export function BoostButton({
 
             <div aria-hidden className="flex-shrink-0 h-px bg-gray-700" />
             {/* What a person must see at the moment of paying, most important first. It has a
-                height limit and its own scroll, so a long error never pushes the buttons away. */}
+                height limit and its own scroll, so a long error never pushes the buttons away. The
+                ::after is its fade, as in the middle; it is also the space above the buttons. */}
             <div
               data-boost-status
-              className="min-h-[3.5rem] max-h-[30dvh] overflow-y-auto overscroll-contain flex flex-col gap-3 px-[24px] pt-[12px] [&>:only-child]:my-auto empty:min-h-0 empty:pt-0"
+              className="peer min-h-[3.5rem] max-h-[30dvh] overflow-y-auto flex flex-col gap-3 px-[24px] pt-[12px] [&>:only-child]:my-auto after:content-[''] after:sticky after:bottom-0 after:flex-shrink-0 after:h-[12px] after:-mt-3 after:bg-gradient-to-t after:from-gray-900 after:to-transparent after:pointer-events-none empty:min-h-0 empty:pt-0 empty:after:hidden"
             >
               {error && (
                 <div className="p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-200 text-sm">
@@ -1836,7 +1838,7 @@ export function BoostButton({
               // After a payment: the result stays on screen until the person closes
               // it, and Done is the only way forward, so a second tap cannot send
               // the same boost again. The same when no row was confirmed: it may be paid.
-              <div data-boost-actions className="flex-shrink-0 flex flex-wrap gap-3 px-[24px] pt-[12px] pb-[16px] sm:pb-[24px]">
+              <div data-boost-actions className="flex-shrink-0 flex flex-wrap gap-3 px-[24px] pt-[12px] peer-[:not(:empty)]:pt-0 pb-[16px] sm:pb-[24px]">
                 <button
                   onClick={handleCloseModal}
                   className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 text-black rounded-lg font-semibold transition-colors"
@@ -1845,7 +1847,7 @@ export function BoostButton({
                 </button>
               </div>
             ) : (
-              <div data-boost-actions className="flex-shrink-0 flex flex-wrap gap-3 px-[24px] pt-[12px] pb-[16px] sm:pb-[24px]">
+              <div data-boost-actions className="flex-shrink-0 flex flex-wrap gap-3 px-[24px] pt-[12px] peer-[:not(:empty)]:pt-0 pb-[16px] sm:pb-[24px]">
                 <button
                   onClick={handleCloseModal}
                   className="flex-1 py-2 px-[16px] bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors"
