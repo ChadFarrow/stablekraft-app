@@ -59,10 +59,10 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     if (!account || (loginType !== 'nip46' && loginType !== 'nsecbunker')) return;
 
     // The saved signer ends after 7 days without use, and a visit is use. Most visits ask the
-    // signer nothing and do not even restore it, so ask it here, once a day.
+    // signer nothing and do not even restore it, so ask it here: once a day, once an hour while it is silent.
     const keepSigner = async () => {
-      const { renewalIsDue } = await import('@/lib/nostr/nip46-storage');
-      if (!renewalIsDue(account)) return;
+      const { takeRenewalTurn } = await import('@/lib/nostr/nip46-storage');
+      if (!takeRenewalTurn(account)) return;
       const { getUnifiedSigner } = await import('@/lib/nostr/signer');
       const client = getUnifiedSigner().getNIP46Client();
       if (client) await client.renewIfAnswered();

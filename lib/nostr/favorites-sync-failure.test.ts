@@ -33,17 +33,20 @@ test('a signer may add a tag of its own or restamp the time', () => {
 
 test('what went wrong at the signer is named for what it is', () => {
   assert.equal(syncFailureFrom(new SignerRequestError('too-large', 'm')), 'too-large-for-signer');
+  assert.equal(syncFailureFrom(new SignerRequestError('ended', 'm')), 'signer-ended');
   assert.equal(syncFailureFrom(new SignerRequestError('no-answer', 'm')), 'signer');
   assert.equal(syncFailureFrom(new SignerRequestError('unreachable', 'm')), 'signer');
   assert.equal(syncFailureFrom(new Error('NIP-46 error: user rejected')), 'signer');
 });
 
 test('each failure has its own words, and an action that can help', () => {
-  const all: SyncFailure[] = ['relays', 'signer', 'private-half', 'too-large-for-signer', 'too-large-to-encrypt', 'refused', 'app'];
+  const all: SyncFailure[] = ['relays', 'signer', 'signer-ended', 'private-half', 'too-large-for-signer', 'too-large-to-encrypt', 'refused', 'app'];
   assert.equal(new Set(all.map((f) => syncFailureNotice(f).text)).size, all.length);
   // Only one of them may blame the relays for being away.
   assert.deepEqual(all.filter((f) => /Couldn't reach the relays/.test(syncFailureNotice(f).text)), ['relays']);
   // A retry over the same pairing is refused again for the same size.
   assert.equal(syncFailureNotice('too-large-for-signer').action, 'sign-in');
+  // No saved connection is left to retry with.
+  assert.equal(syncFailureNotice('signer-ended').action, 'sign-in');
   assert.equal(syncFailureNotice('signer').action, 'reconnect');
 });

@@ -115,10 +115,21 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
   }
 }
 
-/** Did the signer of this account last answer more than a day ago? Then a visit asks it (NostrContext). */
-export function renewalIsDue(account: string): boolean {
+const ASKED_AT_KEY = 'nostr_signer_asked_at';
+const ASK_AGAIN_MS = 60 * 60 * 1000;
+
+/**
+ * Shall this visit ask the signer of `account`, so that its connection stays (NostrContext)?
+ * Yes when it last answered more than a day ago. A signer that stays silent is asked once an hour,
+ * not on each page load: it may show every question as a prompt.
+ */
+export function takeRenewalTurn(account: string): boolean {
   const saved = loadNIP46Connection(account);
-  return !!saved?.proven && (saved.expiresAt ?? 0) - Date.now() < TOKEN_EXPIRY_MS - DAY_MS;
+  const now = Date.now();
+  if (!saved?.proven || (saved.expiresAt ?? 0) - now >= TOKEN_EXPIRY_MS - DAY_MS) return false;
+  if (Math.abs(now - Number(localStorage.getItem(ASKED_AT_KEY))) < ASK_AGAIN_MS) return false;
+  localStorage.setItem(ASKED_AT_KEY, String(now));
+  return true;
 }
 
 const samePairing = (a: Partial<StoredConnection>, b: NIP46Connection) =>

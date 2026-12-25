@@ -44,11 +44,13 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
     not run).
   - **A page load does not restore the signer by itself.** `UnifiedSigner` starts when something first needs it, and
     most visits sign nothing. So `NostrContext` asks on a visit, when the last answer is more than a day old
-    (`renewalIsDue`). Not on each load: a `bunker://` link without a secret can show a prompt for each connection.
+    (`takeRenewalTurn`), and once an hour while the signer stays silent. Not on each load: a signer can show a prompt
+    for each question, or for each connection over a `bunker://` link without a secret.
   - A signature that fits the account renews too, for a signer on a phone that slept at the page load.
 - **A renewal changes `expiresAt` in rows that are there, and nothing else.** Never call `saveNIP46Connection` after a
   restore: an answer can come after a sign-out in another tab, and a save puts the connection back
-  (`signer-reconnect.ts` did, before its ping). It needs `nostr_user` and a remote login type for the same account, and
+  (`signer-reconnect.ts` did, before its ping). The one save that stays is in `proveSavedSignIn`, to record the proof of
+  an old `bunker://` sign-in. A renewal needs `nostr_user` and a remote login type for the same account, and
   the pairing that the next page load would restore. A sign-out leaves its row in the per-account list, so a row alone
   does not say that somebody is signed in.
 - **When the connection has ended, the sign-in stays and nothing can sign.** `ReconnectResult.ended` says so: a retry
