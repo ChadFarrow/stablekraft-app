@@ -307,6 +307,19 @@ export function BoostButton({
     canClose: !isSending,
   });
 
+  // Where the keyboard makes the window shorter (the Android app), the sheet gets shorter with it:
+  // bring the whole field back above the buttons.
+  const boostScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showModal) return;
+    const keepFieldInView = () => {
+      const field = document.activeElement;
+      if (field && boostScrollRef.current?.contains(field)) field.scrollIntoView({ block: 'nearest' });
+    };
+    window.addEventListener('resize', keepFieldInView);
+    return () => window.removeEventListener('resize', keepFieldInView);
+  }, [showModal]);
+
   // Don't render on server-side
   if (!isClient) {
     return (
@@ -1353,11 +1366,19 @@ export function BoostButton({
           setting can scale the root font size, and at 2x rem padding alone left a
           104px row on a 360px phone. Only the text should grow. Identical at 1x. */}
       {showModal && mounted && typeof window !== 'undefined' && createPortal(
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-[16px]">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center px-[16px] pt-[calc(16px+var(--sk-safe-top))] pb-[calc(16px+var(--sk-safe-bottom))]">
           {/* break-words for the whole card: a title, an error or a status line can carry
               an address or a URL with no break point. It changes nothing that fits. */}
-          {/* 90dvh, not 90vh: vh is the viewport with Safari's toolbar hidden, so the
+          {/* dvh, not vh: vh is the viewport with Safari's toolbar hidden, so the
               card ran under the toolbar while it showed (mobile-layout skill). */}
+          {/* Three parts: the title, a middle that scrolls, and the messages with the buttons.
+              As one scrolling card, Send was cut off at the bottom of an iPhone 11 (reported
+              2026-12-24). The buttons are a sibling of the scrolling part, not sticky inside it,
+              so no field can end up under them. When space is short the middle shrinks first
+              (shrink-[1000]), to 140px, then the messages. Only when very large text needs
+              more than that does the card itself scroll (its own overflow-y-auto); so only the
+              card has overscroll-contain, and a swipe that starts in the middle goes on to it.
+              Measured by lib/boost-modal-layout.browser-probe.mjs. */}
           <div
             ref={boostDialogRef}
             role="dialog"
@@ -1365,11 +1386,11 @@ export function BoostButton({
             aria-labelledby="sk-boost-title"
             tabIndex={-1}
             onKeyDown={boostDialogKeys.onKeyDown}
-            className="bg-gray-900 rounded-xl max-w-md w-full p-[24px] max-h-[90dvh] overflow-y-auto break-words focus:outline-none"
+            className="bg-gray-900 rounded-xl max-w-md w-full max-h-[calc(100dvh-32px-var(--sk-safe-top)-var(--sk-safe-bottom))] flex flex-col overflow-y-auto overscroll-contain break-words focus:outline-none"
           >
-            <div className="flex justify-between items-center gap-2 mb-4">
+            <div className="flex-shrink-0 flex justify-between items-center gap-2 px-[24px] pt-[16px] sm:pt-[24px]">
               <h2 id="sk-boost-title" className="text-xl font-bold text-white min-w-0">
-                {activeValueSplits && activeValueSplits.length > 0 && customAmount && parseInt(customAmount) > 0
+                {activeValueSplits && activeValueSplits.length > 1 && customAmount && parseInt(customAmount) > 0
                   ? `Splitting ${customAmount} sats to ${activeValueSplits.length} recipients ⚡`
                   : customAmount && parseInt(customAmount) > 0
                   ? `Sending ${customAmount} sats ⚡`
@@ -1387,8 +1408,12 @@ export function BoostButton({
               </button>
             </div>
 
+            <div ref={boostScrollRef} data-boost-scroll className="min-h-[140px] shrink-[1000] overflow-y-auto scroll-py-[16px] px-[24px]">
+            {/* The two sticky fades are the space above and below the content. While there is
+                more to scroll they lie over it, so the text fades out at the edge. */}
+            <div aria-hidden className="sticky top-0 z-10 h-[12px] bg-gradient-to-b from-gray-900 to-transparent pointer-events-none" />
             {trackTitle && (
-              <div className="mb-4 p-[12px] bg-gray-800 rounded-lg">
+              <div className="mb-3 sm:mb-4 p-[12px] bg-gray-800 rounded-lg">
                 <p className="text-sm text-gray-400">Boosting</p>
                 <p className="text-white font-semibold">{trackTitle}</p>
                 {artistName && (
@@ -1621,8 +1646,8 @@ export function BoostButton({
             )}
 
             {/* Amount Selection */}
-            <div className="mb-4">
-              <label className="text-sm text-gray-400 mb-2 block">
+            <div className="mb-3 sm:mb-4">
+              <label className="text-sm text-gray-400 mb-1 sm:mb-2 block">
                 Amount (sats)
               </label>
               <input
@@ -1637,10 +1662,15 @@ export function BoostButton({
             </div>
 
             {/* Sender Name */}
-            <div className="mb-4">
-              <label className="text-sm text-gray-400 mb-2 block">
-                Your Name (optional)
-              </label>
+            <div className="mb-3 sm:mb-4">
+              <div className="flex items-baseline justify-between gap-2 mb-1 sm:mb-2">
+                <label className="text-sm text-gray-400 min-w-0">
+                  Your Name (optional)
+                </label>
+                <span className="text-xs text-gray-500 flex-shrink-0">
+                  {senderName.length}/50
+                </span>
+              </div>
               {/* `name` + autoComplete="off": as an unnamed text input this field was
                   fair game for autofill, which happily stuffed it with a saved value
                   from a Nostr login box — an npub, truncated to maxLength. */}
@@ -1657,34 +1687,33 @@ export function BoostButton({
                 className="w-full px-3 py-2 bg-gray-800 text-white rounded-lg focus:outline-none focus:ring-2 focus:ring-yellow-500"
                 maxLength={50}
               />
-              <p className="text-xs text-gray-500 mt-1">
-                {senderName.length}/50
-              </p>
             </div>
 
             {/* Message */}
-            <div className="mb-6">
-              <label className="text-sm text-gray-400 mb-2 block">
-                Message (optional)
-              </label>
+            <div className="mb-3 sm:mb-4">
+              <div className="flex items-baseline justify-between gap-2 mb-1 sm:mb-2">
+                <label className="text-sm text-gray-400 min-w-0">
+                  Message (optional)
+                </label>
+                <span className="text-xs text-gray-500 flex-shrink-0">
+                  {message.length}/{LIGHTNING_CONFIG.boostagram.maxLength}
+                </span>
+              </div>
               <textarea
                 placeholder={LIGHTNING_CONFIG.boostagram.placeholder}
                 value={message}
                 onChange={(e) => setMessage(e.target.value.slice(0, LIGHTNING_CONFIG.boostagram.maxLength))}
-                className="w-full px-3 py-2 bg-gray-800 text-white rounded-lg focus:outline-none focus:ring-2 focus:ring-yellow-500 resize-none"
+                className="w-full px-3 py-2 bg-gray-800 text-white rounded-lg focus:outline-none focus:ring-2 focus:ring-yellow-500 resize-none block"
                 rows={3}
                 maxLength={LIGHTNING_CONFIG.boostagram.maxLength}
               />
-              <p className="text-xs text-gray-500 mt-1">
-                {message.length}/{LIGHTNING_CONFIG.boostagram.maxLength}
-              </p>
             </div>
 
             {/* Post to Nostr. The row renders whether or not you are signed in — while
                 it was hidden for signed-out users its absence read as a missing
                 feature rather than as an unmet prerequisite. */}
             {LIGHTNING_CONFIG.features.nostrIntegration && (trackId || feedId) && (
-              <div className="mb-6">
+              <div>
                 <div className="flex items-center gap-2">
                   <input
                     id="postToNostr"
@@ -1712,114 +1741,8 @@ export function BoostButton({
               </div>
             )}
 
-            {/* Keysend Warning - show when wallet is connected but doesn't support keysend */}
-            {isConnected && !supportsKeysend && activeValueSplits?.some(s => s.type === 'node') && (
-              <div className="mb-4 p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                <span>Keysend is not supported by your wallet. Try Alby or Coinos via NWC.</span>
-              </div>
-            )}
-
-            {/* Error Messages */}
-            {error && (
-              <div className="mb-4 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-200 text-sm">
-                {error}
-              </div>
-            )}
-
-            {/* Nostr Status */}
-            {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && (
-              <div className="mb-4">
-                {(nostrStatus === 'connecting' || nostrStatus === 'signing') && (
-                  <div className="p-3 bg-blue-900/50 border border-blue-700 rounded-lg text-blue-200 text-sm flex items-center gap-2">
-                    <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
-                    <span>{nostrStatus === 'signing' ? 'Waiting for your signer to sign the Nostr note...' : 'Posting to Nostr...'}</span>
-                  </div>
-                )}
-                {nostrStatus === 'success' && (
-                  <div className="p-3 bg-green-900/50 border border-green-700 rounded-lg text-green-200 text-sm flex items-center gap-2">
-                    <Check className="w-4 h-4" />
-                    <span>Boost posted to Nostr successfully!</span>
-                  </div>
-                )}
-                {nostrStatus === 'failed' && nostrError && (
-                  <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
-                    <div className="font-semibold mb-1">⚠️ Boost payment succeeded, but Nostr posting failed:</div>
-                    <div>{nostrError}</div>
-                    <div className="mt-2 text-xs text-yellow-300/80">
-                      Tip: Try logging out and reconnecting your signer to restore the connection.
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Action Buttons. flex-wrap: with large text "Send 1000000 sats" and Cancel
-                cannot share a narrow line, and without the wrap they pushed the dialog
-                sideways. At normal sizes they still sit side by side. */}
-            {(success || hasUnknownPaymentOutcome(error)) && !isSending ? (
-              // After a payment: the result stays on screen until the person closes
-              // it, and Done is the only way forward, so a second tap cannot send
-              // the same boost again. The same when no row was confirmed: it may be paid.
-              <div className="flex flex-wrap gap-3">
-                {!success ? null : !resultLine || resultLine.tone === 'success' ? (
-                  <p role="status" className="w-full text-sm text-green-300 flex items-center gap-2">
-                    <Check size={16} className="flex-shrink-0" />
-                    <span>Boost sent.</span>
-                  </p>
-                ) : (
-                  // A split boost counts as sent when one row is paid; say plainly
-                  // which rows were not paid and which may have been.
-                  <p role="status" className="w-full text-sm text-yellow-200 flex items-start gap-2">
-                    <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
-                    <span>{resultLine.text}</span>
-                  </p>
-                )}
-                {feeNote && <p role="status" className="w-full text-xs text-gray-400">{feeNote}</p>}
-                <button
-                  onClick={handleCloseModal}
-                  className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 text-black rounded-lg font-semibold transition-colors"
-                >
-                  Done
-                </button>
-              </div>
-            ) : (
-            <div className="flex flex-wrap gap-3">
-              <button
-                onClick={handleCloseModal}
-                className="flex-1 py-2 px-[16px] bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors"
-              >
-                {isSending ? 'Close' : 'Cancel'}
-              </button>
-              <button
-                onClick={sendBoost}
-                disabled={isSending || success || !customAmount || parseInt(customAmount) < 1 || !hasValidV4V}
-                className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 disabled:bg-gray-700 disabled:text-gray-500 text-black rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
-              >
-                {isSending ? (
-                  <>
-                    <div className="w-[16px] h-[16px] border-2 border-black/30 border-t-black rounded-full animate-spin" />
-                    <span>Sending...</span>
-                  </>
-                ) : !hasValidV4V ? (
-                  <>
-                    <AlertCircle size={16} />
-                    <span>No V4V Info</span>
-                  </>
-                ) : (
-                  <>
-                    <Send size={16} />
-                    <span>
-                      Send {customAmount} sats
-                    </span>
-                  </>
-                )}
-              </button>
-            </div>
-            )}
-
-            {/* <podcast:funding> — the feed's non-Lightning support links. Under
-                the boost, never instead of it; placement is a first draft. */}
+            {/* <podcast:funding> — the feed's non-Lightning support links. The
+                last thing in the scrolling part, so they never push the boost's buttons away. */}
             {supportLinks.length > 0 && (
               <div className="mt-4 pt-4 border-t border-gray-700" data-testid="boost-funding-links">
                 <p className="text-xs text-gray-400 mb-2">Other ways to support</p>
@@ -1836,6 +1759,125 @@ export function BoostButton({
                     </a>
                   ))}
                 </div>
+              </div>
+            )}
+            <div aria-hidden className="sticky bottom-0 z-10 h-[16px] bg-gradient-to-t from-gray-900 to-transparent pointer-events-none" />
+            </div>
+
+            <div aria-hidden className="flex-shrink-0 h-px bg-gray-700" />
+            {/* What a person must see at the moment of paying, most important first. It has a
+                height limit and its own scroll, so a long error never pushes the buttons away. The
+                ::after is its fade, as in the middle; it is also the space above the buttons. */}
+            <div
+              data-boost-status
+              className="peer min-h-[3.5rem] max-h-[30dvh] overflow-y-auto flex flex-col gap-3 px-[24px] pt-[12px] [&>:only-child]:my-auto after:content-[''] after:sticky after:bottom-0 after:flex-shrink-0 after:h-[12px] after:-mt-3 after:bg-gradient-to-t after:from-gray-900 after:to-transparent after:pointer-events-none empty:min-h-0 empty:pt-0 empty:after:hidden"
+            >
+              {error && (
+                <div className="p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-200 text-sm">
+                  {error}
+                </div>
+              )}
+
+              {success && !isSending && (!resultLine || resultLine.tone === 'success' ? (
+                <p role="status" className="w-full text-sm text-green-300 flex items-center gap-2">
+                  <Check size={16} className="flex-shrink-0" />
+                  <span>Boost sent.</span>
+                </p>
+              ) : (
+                // A split boost counts as sent when one row is paid; say plainly
+                // which rows were not paid and which may have been.
+                <p role="status" className="w-full text-sm text-yellow-200 flex items-start gap-2">
+                  <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
+                  <span>{resultLine.text}</span>
+                </p>
+              ))}
+              {(success || hasUnknownPaymentOutcome(error)) && !isSending && feeNote && (
+                <p role="status" className="w-full text-xs text-gray-400">{feeNote}</p>
+              )}
+
+              {/* Nostr Status */}
+              {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && (
+                <>
+                  {(nostrStatus === 'connecting' || nostrStatus === 'signing') && (
+                    <div className="p-3 bg-blue-900/50 border border-blue-700 rounded-lg text-blue-200 text-sm flex items-center gap-2">
+                      <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
+                      <span>{nostrStatus === 'signing' ? 'Waiting for your signer to sign the Nostr note...' : 'Posting to Nostr...'}</span>
+                    </div>
+                  )}
+                  {nostrStatus === 'success' && (
+                    <div className="p-3 bg-green-900/50 border border-green-700 rounded-lg text-green-200 text-sm flex items-center gap-2">
+                      <Check className="w-4 h-4" />
+                      <span>Boost posted to Nostr successfully!</span>
+                    </div>
+                  )}
+                  {nostrStatus === 'failed' && nostrError && (
+                    <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
+                      <div className="font-semibold mb-1">⚠️ Boost payment succeeded, but Nostr posting failed:</div>
+                      <div>{nostrError}</div>
+                      <div className="mt-2 text-xs text-yellow-300/80">
+                        Tip: Try logging out and reconnecting your signer to restore the connection.
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Keysend Warning - show when wallet is connected but doesn't support keysend */}
+              {isConnected && !supportsKeysend && activeValueSplits?.some(s => s.type === 'node') && (
+                <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span>Keysend is not supported by your wallet. Try Alby or Coinos via NWC.</span>
+                </div>
+              )}
+            </div>
+
+            {/* Action Buttons. flex-wrap: with large text "Send 1000000 sats" and Cancel
+                cannot share a narrow line, and without the wrap they pushed the dialog
+                sideways. At normal sizes they still sit side by side. */}
+            {(success || hasUnknownPaymentOutcome(error)) && !isSending ? (
+              // After a payment: the result stays on screen until the person closes
+              // it, and Done is the only way forward, so a second tap cannot send
+              // the same boost again. The same when no row was confirmed: it may be paid.
+              <div data-boost-actions className="flex-shrink-0 flex flex-wrap gap-3 px-[24px] pt-[12px] peer-[:not(:empty)]:pt-0 pb-[16px] sm:pb-[24px]">
+                <button
+                  onClick={handleCloseModal}
+                  className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 text-black rounded-lg font-semibold transition-colors"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <div data-boost-actions className="flex-shrink-0 flex flex-wrap gap-3 px-[24px] pt-[12px] peer-[:not(:empty)]:pt-0 pb-[16px] sm:pb-[24px]">
+                <button
+                  onClick={handleCloseModal}
+                  className="flex-1 py-2 px-[16px] bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors"
+                >
+                  {isSending ? 'Close' : 'Cancel'}
+                </button>
+                <button
+                  onClick={sendBoost}
+                  disabled={isSending || success || !customAmount || parseInt(customAmount) < 1 || !hasValidV4V}
+                  className="flex-1 py-2 px-[16px] bg-yellow-500 hover:bg-yellow-400 disabled:bg-gray-700 disabled:text-gray-500 text-black rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
+                >
+                  {isSending ? (
+                    <>
+                      <div className="w-[16px] h-[16px] border-2 border-black/30 border-t-black rounded-full animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : !hasValidV4V ? (
+                    <>
+                      <AlertCircle size={16} />
+                      <span>No V4V Info</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send size={16} />
+                      <span>
+                        Send {customAmount} sats
+                      </span>
+                    </>
+                  )}
+                </button>
               </div>
             )}
           </div>
