@@ -121,3 +121,9 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   row names that one feed: "Individual tracks" mixes feeds, and an album-wide feed there would name the wrong feed on
   the other songs' boosts (#259 to #264). `download-group-album.test.ts` asserts that the props Now Playing hands
   `BoostButton` from `/downloads` equal the album page's; `npm run e2e:downloads-boost` drives it in a browser.
+- **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
+  button for this is off the bottom of the screen"). The title, the messages (`data-boost-status`: the error, the
+  result, the fee note, the Nostr status, the keysend warning) and the buttons (`data-boost-actions`) are siblings of
+  `data-boost-scroll`. A new thing that a person must see when they pay goes in `data-boost-status`, else it hides in
+  the scroll; a new field goes in `data-boost-scroll`. Do not make the buttons sticky inside the scrolling part: a
+  field then ends up under them. `lib/boost-modal-layout.browser-probe.mjs` measures it at five screen sizes.
