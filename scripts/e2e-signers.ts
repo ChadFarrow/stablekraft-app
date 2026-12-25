@@ -1726,6 +1726,14 @@ async function pairingSecret(ctx: Ctx, nak: string) {
     const sk = generateSecretKey();
     const signer = new StandInSigner(sk);
     cleanups.push({ name: 'stop the stand-in signer', fn: () => signer.close() });
+    // With one relay there is a second tab. The dialog looks every 2 s for the row of its pairing; here it waits for `__look`.
+    const second = relays && (await openPage(browser, browserContextId));
+    if (second) {
+      await second.goto(`${APP}/settings`);
+      await p.s('Page.addScriptToEvaluateOnNewDocument', {
+        source: `{ const real = window.setInterval; window.setInterval = (f, ms, ...rest) => real(ms === 2000 ? () => window.__look && f() : f, ms, ...rest); }`,
+      });
+    }
     const link = await freshAmberLink(p);
     if (!relays) {
       const state = `['nostr_nip46_connection', 'nostr_user', 'nostr_login_type', 'nostr_pending_nwc_backup_offer'].filter((k) => localStorage.getItem(k))`;
@@ -1749,7 +1757,19 @@ async function pairingSecret(ctx: Ctx, nak: string) {
       const over = await p.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
       check(over <= 0, 'no overflow at phone width');
     }
-    await amberSignIn(p, signer, getPublicKey(sk), { link, relays });
+    const LIST = `localStorage.getItem('nostr_nip46_connections_by_pubkey')`;
+    const loadsMeanwhile = async (tab: Page) => {
+      await tab.waitFor(`!!${LIST}`, 60000, 'the row of the pairing');
+      await tab.goto(`${APP}/`);
+      const cleared = await tab.waitFor(`!${LIST} && !localStorage.getItem('nostr_user')`, 30000, 'the clean-up').then(() => true, () => false);
+      check(cleared && (await tab.evaluate<boolean>(`!!localStorage.getItem('nostr_nip46_connection')`)), 'a page load in another tab, with nobody signed in yet, clears the saved list and leaves the row of the pairing');
+      await p.evaluate(`window.__look = true`);
+    };
+    await Promise.all([amberSignIn(p, signer, getPublicKey(sk), { link, relays }), second && loadsMeanwhile(second)]);
+    if (second) {
+      check((await second.evaluate<string>(`${LIST} || ''`)).includes(getPublicKey(sk)), 'and that sign-in finishes, and is saved');
+      await second.close();
+    }
     note(`paired over ${name}`);
     const saved = () => p.evaluate<{ signerAppPubkey?: string; proven?: boolean; pubkey?: string }>(`JSON.parse(localStorage.getItem('nostr_nip46_connection'))`);
     const isSaved = async (when: string) => {

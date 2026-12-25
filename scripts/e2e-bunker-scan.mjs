@@ -9,8 +9,9 @@
  *
  *   scan     the tap opens the camera, with no audio track; the signer gets ONE connect, with the
  *            camera off before it, though the code stays in view while the signer takes 3 s; a song
- *            goes on; signed in. Then the sign-out: nothing of the link is left in the browser. A link
- *            that the signer refuses shows the error of a paste, and nothing tries again.
+ *            goes on; signed in. Then the sign-out: nothing of the link is left in the browser, and a
+ *            page load with nobody signed in clears saved connections. A link that the signer refuses
+ *            shows the error of a paste, and nothing tries again.
  *   wrong    a nostrconnect:// code: one line says what it is, the camera stays on, and its text is
  *            nowhere. Stop, Back, a page in the background, a camera that is taken away, Escape and ✕
  *            each stop the track. A picture of the code signs in. The sizes at 390x844 and 375x667.
@@ -326,6 +327,28 @@ const lanes = {
     await sleep(2_500);
     const after = await held();
     p.check(!after.link.length && !after.keys.length, 'and nothing puts it back, also after a page load', after);
+
+    // Nobody is signed in now, and connections of two accounts stand in every place that can hold one.
+    const loadWith = async (minutes) => {
+      await p.js((link, account, connectedAt) => {
+        const row = (pubkey) => ({ signerUrl: link, token: '', pubkey, proven: true, connectedAt, expiresAt: Date.now() + 5 * 86_400_000 });
+        const other = 'f'.repeat(64);
+        const put = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+        put('nostr_nip46_connection', row(account));
+        put('nostr_nip46_connections_by_pubkey', { [account]: [row(account)], [other]: [row(other)] });
+        put('__nostrlogin_nip46', { pubkey: account, bunkerUrl: link });
+        for (const key of ['__nostrlogin_accounts', '__nostrlogin_recent']) put(key, [{ pubkey: other, bunkerUrl: link }]);
+        put('sk_data_saver', 1);
+      }, signer.link, signer.account, Date.now() - minutes * 60_000);
+      const stood = (await held()).keys.length;
+      await p.page.reload({ waitUntil: 'load' });
+      await sleep(2_500);
+      return { stood, stand: (await held()).keys, setting: await p.js(() => localStorage.getItem('sk_data_saver')) };
+    };
+    const young = await loadWith(1);
+    p.check(young.stood === 5 && young.stand.join() === 'nostr_nip46_connection', 'a page load with nobody signed in keeps only the row of a pairing that is a minute old', young);
+    const old = await loadWith(60);
+    p.check(old.stood === 5 && !old.stand.length && old.setting === '1', 'and clears every saved signer connection that is older, and no setting', old);
 
     signer.heard.length = 0;
     signer.refuse = true;

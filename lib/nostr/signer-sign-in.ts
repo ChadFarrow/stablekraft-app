@@ -1,5 +1,6 @@
 /**
- * The saved sign-in of this browser: does it still hold at page load, and what a sign-out removes.
+ * The saved sign-in of this browser: does it still hold at page load, and what a sign-out and a
+ * page load with nobody signed in remove.
  *
  * A remote-signer sign-in needs `proven` (nip46-storage.ts), which is recorded since
  * 2026-12-19. One from before that ends at the next page load and the user signs in again
@@ -86,6 +87,20 @@ export function clearSignIn(account?: string | null): void {
     localStorage.removeItem(key);
   }
   sessionStorage.removeItem(PENDING_PAIRING_KEY);
+}
+
+/** The dialog of another tab waits for the row of its pairing (Nip46Connect.tsx), and looks late when it is in the background. */
+const PAIRING_MS = 10 * 60_000;
+
+/**
+ * A page load: with nobody signed in, no saved signer connection is in use, so all of them go.
+ * The current one stays while it is this young: another tab may be about to sign in with it.
+ */
+export function clearUnusedConnections(): void {
+  if (localStorage.getItem(USER_KEY)) return;
+  const pairedAt = read<SavedConnection>(CONNECTION_KEY)?.connectedAt ?? 0;
+  if (Math.abs(Date.now() - pairedAt) > PAIRING_MS) localStorage.removeItem(CONNECTION_KEY);
+  for (const key of [CONNECTIONS_BY_PUBKEY_KEY, NOSTR_LOGIN_CURRENT, ...NOSTR_LOGIN_LISTS]) localStorage.removeItem(key);
 }
 
 /** Write back what is left of a list, or remove it when nothing is. */

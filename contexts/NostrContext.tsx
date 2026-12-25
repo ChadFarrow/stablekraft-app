@@ -5,7 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip65';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
-import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, savedSignIn } from '@/lib/nostr/signer-sign-in';
+import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, clearUnusedConnections, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
 export interface NostrUser {
@@ -300,6 +300,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           console.error('❌ NostrContext: Failed to parse user data:', parseError);
         }
       } else {
+        clearUnusedConnections();
         if (process.env.NODE_ENV === 'development') {
           console.log('ℹ️ NostrContext: No stored user found');
         }

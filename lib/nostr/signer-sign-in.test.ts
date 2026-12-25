@@ -4,7 +4,8 @@
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { CONNECTIONS_BY_PUBKEY_KEY, CONNECTION_KEY, PROVED_ACCOUNT_KEY, clearSignIn, savedSignIn } from './signer-sign-in';
+import { CONNECTIONS_BY_PUBKEY_KEY, CONNECTION_KEY, PROVED_ACCOUNT_KEY, clearSignIn, clearUnusedConnections, savedSignIn } from './signer-sign-in';
+import { ENCRYPTED_MARKER_KEY } from './nip46-app-keys';
 
 const ACCOUNT = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
@@ -149,4 +150,52 @@ test('a second sign-out, a sign-out with nothing saved and one with a broken lis
   store.set(CONNECTIONS_BY_PUBKEY_KEY, `{"${ACCOUNT}": [{"signerUrl": "${LINK}`);
   clearSignIn(ACCOUNT);
   assert.equal(store.size, 0, 'nobody can read that list, so it goes');
+});
+
+/** Connections of two accounts, in every place that can hold one, with nobody signed in. */
+const nobodySignedIn = (connectedAt: number) => {
+  signedInWithBunker();
+  for (const key of ['nostr_user', 'nostr_login_type', PROVED_ACCOUNT_KEY, 'nostr_signer_asked_at']) store.delete(key);
+  store.set(CONNECTION_KEY, JSON.stringify(row(ACCOUNT, { connectedAt })));
+  store.set(CONNECTIONS_BY_PUBKEY_KEY, JSON.stringify({ [ACCOUNT]: [row(ACCOUNT, { connectedAt })], [OTHER]: [row(OTHER, { connectedAt })] }));
+};
+const HOUR = 60 * 60_000;
+
+test('a page load with nobody signed in clears every saved signer connection, and nothing else', () => {
+  const kept = [['sk_data_saver', '1'], ['nostr_favorites_mode', 'private'], [ENCRYPTED_MARKER_KEY, '1']];
+  for (const [key, value] of kept) store.set(key, value);
+  nobodySignedIn(Date.now() - HOUR);
+  clearUnusedConnections();
+  assert.deepEqual([...store], kept);
+  clearUnusedConnections();
+  assert.deepEqual([...store], kept, 'a second load does no harm');
+});
+
+test('a page load with somebody signed in clears no connection, of that account or of another', () => {
+  for (const type of ['nsecbunker', 'extension']) {
+    nobodySignedIn(Date.now() - HOUR);
+    store.set('nostr_user', JSON.stringify({ nostrPubkey: ACCOUNT }));
+    store.set('nostr_login_type', type);
+    const before = everything();
+    clearUnusedConnections();
+    assert.equal(everything(), before, type);
+  }
+});
+
+test('the row of a pairing that another tab is finishing stays, until a later page load', () => {
+  nobodySignedIn(Date.now() - 60_000);
+  const pairing = store.get(CONNECTION_KEY);
+  clearUnusedConnections();
+  assert.deepEqual([...store], [[CONNECTION_KEY, pairing]]);
+  for (const connectedAt of [Date.now() - 11 * 60_000, Date.now() + HOUR, undefined]) {
+    store.set(CONNECTION_KEY, JSON.stringify(row(ACCOUNT, { connectedAt })));
+    clearUnusedConnections();
+    assert.equal(store.size, 0, `connected at ${connectedAt}`);
+  }
+});
+
+test('a page load with nobody signed in also clears rows that nobody can read', () => {
+  for (const key of [CONNECTION_KEY, CONNECTIONS_BY_PUBKEY_KEY, '__nostrlogin_accounts']) store.set(key, `{"${ACCOUNT}": [{"signerUrl": "${LINK}`);
+  clearUnusedConnections();
+  assert.equal(store.size, 0);
 });
