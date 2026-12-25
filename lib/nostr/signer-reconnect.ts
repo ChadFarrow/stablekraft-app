@@ -12,7 +12,12 @@ export interface ReconnectResult {
   success: boolean;
   error?: string;
   signerType?: string;
+  /** No saved connection is left to restore. Only a new sign-in helps, not a retry. */
+  ended?: boolean;
 }
+
+const CONNECTION_ENDED =
+  'Your signer is no longer connected. A connection ends after 7 days without use. Log out, then sign in with your signer again.';
 
 /**
  * Get current user's pubkey from localStorage
@@ -50,7 +55,7 @@ async function restoreNIP46Connection(
   console.log('🔄 NIP-46/nsecBunker signer not available, attempting to restore connection...');
 
   try {
-    const { loadNIP46Connection, saveNIP46Connection } = await import('./nip46-storage');
+    const { loadNIP46Connection } = await import('./nip46-storage');
     const { restoreSigner } = await import('./nip46-client');
 
     // Debug: Check what's in localStorage
@@ -73,10 +78,7 @@ async function restoreNIP46Connection(
 
     if (!savedConnection) {
       console.warn('⚠️ No saved NIP-46/nsecBunker connection found');
-      return {
-        success: false,
-        error: 'Nostr connection lost. Please log out and reconnect your signer.'
-      };
+      return { success: false, ended: true, error: CONNECTION_ENDED };
     }
 
     // Validate connection matches current user
@@ -121,13 +123,6 @@ async function restoreNIP46Connection(
           error: `Authentication failed: ${errorMsg}. Please try reconnecting your signer.`
         };
       }
-    }
-
-    // Save the connection, with the account that the signer named. restore() compared it with ours.
-    const connection = client.getConnection();
-    if (connection) {
-      saveNIP46Connection(connection);
-      console.log('💾 Saved restored connection to localStorage');
     }
 
     // Register with unified signer
@@ -486,8 +481,8 @@ export async function ensureSignerAvailable(): Promise<ReconnectResult> {
     // it via verifyNIP46Connection() before falling back to the localStorage-
     // based restore. The in-memory client has all connection info (signerUrl,
     // token, signerAppPubkey) so reconnecting through it is more reliable than
-    // re-reading from storage, and it avoids the misleading "Nostr connection
-    // lost. Please log out and reconnect your signer." error when the saved
+    // re-reading from storage, and it avoids the misleading "Your signer is
+    // no longer connected" (CONNECTION_ENDED) when the saved
     // connection is technically present but loadNIP46Connection() returns null
     // (e.g. pubkey-mismatch fallthrough, ITP, etc.).
     if (signer.getNIP46Client()) {

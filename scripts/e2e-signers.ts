@@ -29,6 +29,7 @@
  *
  * `pairingSecret` holds the rule of a pairing link: only the answer with its secret
  * is a sign-in, once, over one relay or two, and the wallet backup needs that proof.
+ * `usedSigner` moves the clock of the page: 7 days without use end a signer, use does not.
  *
  * NOTHING HERE CAN REACH PRODUCTION, and the script checks that rather than
  * assuming it:
@@ -1366,7 +1367,11 @@ async function amberLink(p: Page): Promise<string> {
     `[...document.querySelectorAll('input[readonly]')].map((i) => i.value).find((v) => v.startsWith('nostrconnect://')) || ''`,
     30000,
     'the pairing link for Amber',
-  );
+  ).catch(async (e) => {
+    const dialog = await p.evaluate<string>(`document.querySelector('[role="dialog"]')?.innerText ?? 'no dialog'`);
+    console.log([dialog, ...p.consoleLines.slice(-20)].join('\n').replace(/^/gm, '     | '));
+    throw e;
+  });
 }
 
 async function freshAmberLink(p: Page): Promise<string> {
@@ -1415,6 +1420,47 @@ async function screenshots(p: Page, name: string) {
   }
 }
 
+const DAY = 24 * 60 * 60 * 1000;
+const clocks = new WeakMap<Page, string>();
+/**
+ * From the next page load on, the clock of this page is `days` ahead. The signer and the server keep
+ * the real time, and the server refuses a login from the future: put the clock back before a sign-in.
+ */
+async function moveClock(p: Page, days: number) {
+  const before = clocks.get(p);
+  if (before) await p.s('Page.removeScriptToEvaluateOnNewDocument', { identifier: before });
+  const { identifier } = await p.s('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      window.__skAhead = ${days * DAY};
+      const real = Date, now = () => real.now() + window.__skAhead;
+      window.Date = new Proxy(real, {
+        construct: (T, args) => (args.length ? new T(...args) : new T(now())),
+        apply: () => new real(now()).toString(),
+        get: (T, key) => (key === 'now' ? now : Reflect.get(T, key)),
+      });
+    })()`,
+  });
+  clocks.set(p, identifier);
+}
+/**
+ * The real time again, also in the page that is open. The end of each saved signer moves back too:
+ * one that has ended must not start to live again.
+ */
+async function clockBack(p: Page) {
+  await moveClock(p, 0);
+  await p.evaluate(`(() => {
+    const back = (row) => ({ ...row, expiresAt: row.expiresAt - window.__skAhead });
+    const change = (key, how) => {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (saved) localStorage.setItem(key, JSON.stringify(how(saved)));
+    };
+    change('nostr_nip46_connection', back);
+    change('nostr_nip46_connections_by_pubkey', (all) => Object.fromEntries(Object.entries(all).map(([k, rows]) => [k, rows.map(back)])));
+    window.__skAhead = 0;
+  })()`);
+}
+
+const ENDED = 'Your signer is no longer connected. A connection ends after 7 days without use.';
 const RESTORE = 'Restore from Nostr';
 
 /** Load the app again, open the wallet picker, and look for `text` in it. */
@@ -1560,7 +1606,14 @@ async function largeList(album: Album) {
     check(box.over <= 0 && box.h >= 24 && box.w >= 24, `${name}: no overflow at phone width, the button is ${Math.round(box.w)} by ${Math.round(box.h)} px`);
     if (!shown) diag();
   };
-  const pressNotice = () => p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
+  // This account has no display name, so NostrContext reads its profile again (auth/me, about 3 s) and the
+  // answer loads /favorites anew. A dialog that the notice opened before that answer is gone after it.
+  const pressNotice = async () => {
+    await p.waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/nostr/auth/me'))`, 30000, 'the second profile read');
+    await sleep(1500);
+    await p.waitFor(`${noticeText} !== ''`, 30000, 'the notice');
+    await p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
+  };
   const noticeGone = (name: string) =>
     p.waitFor(`${noticeText} === ''`, 60000, name).then(() => true).catch(() => false).then((gone) => check(gone, name));
   const shot = (name: string) => screenshots(p, name);
@@ -1588,6 +1641,22 @@ async function largeList(album: Album) {
   await openFavorites();
   await sleep(4000);
   await noticeGone('the notice is gone after the new pairing');
+
+  // 8 days without use: there is no signer to retry with, so the notice opens the sign-in.
+  await moveClock(p, 8);
+  await openOnPhone();
+  await tapAlbum(false);
+  await openFavorites();
+  await noticeSays(ENDED, 'the notice for a signer that was not used for 8 days');
+  await shot('favorites-signer-ended');
+  await clockBack(p);
+  await pressNotice();
+  await amberSignIn(p, signer, pk);
+  const again = await until(async () => { const e = await newestList(pk); return has(entriesOf(e), feedTag(album.guid)) ? null : e; }, 60000, 'the removal').catch(() => null);
+  check(!!again && keepsTheirs(again), '"Sign in again" connects the signer, and the change that waited is published with every other entry');
+  await openOnPhone();
+  await tapAlbum(true);
+  check(!!(await listWith(feedTag(album.guid), 45000)), 'and the next heart tap is published');
 
   // A publish replaces the list, so an answer that is not the list that was asked for must go nowhere.
   const whole = await newestList(pk);
@@ -1644,7 +1713,7 @@ async function largeList(album: Album) {
  * The pairing link carries a secret, and the signer that returns it is the
  * signer (NIP-46). Anything else leaves the link open and changes nothing.
  */
-async function pairingSecret(ctx: Ctx) {
+async function pairingSecret(ctx: Ctx, nak: string) {
   section('A pairing link takes the answer with its secret, and no other');
   const browser = await Browser.launch('pairing');
   const other = new StandInSigner(generateSecretKey());
@@ -1737,7 +1806,7 @@ async function pairingSecret(ctx: Ctx) {
     await sleep(3000);
   }
   await warm.close();
-  await Promise.all([pairs('two relays'), pairs('one relay', [RELAY_WSS]), bunkerOtherKey(browser), bunkerAccount(browser)]);
+  await Promise.all([pairs('two relays'), pairs('one relay', [RELAY_WSS]), bunkerOtherKey(browser), bunkerAccount(browser), usedSigner(browser), usedSigner(browser, nak)]);
   await browser.close();
 }
 
@@ -1800,6 +1869,92 @@ async function bunkerAccount(browser: Browser) {
   holder.userSk = generateSecretKey();
   await signInEnds(q, 'an old bunker sign-in whose signer holds another account', 90000);
   await q.close();
+}
+
+/** A signer stays for 7 days after its last answer, not after the pairing: the stand-in for Amber, or a real `nak bunker`. */
+async function usedSigner(browser: Browser, nak?: string) {
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const p = await openPage(browser, browserContextId);
+  const sk = generateSecretKey();
+  const amber = new StandInSigner(sk);
+  cleanups.push({ name: 'stop the stand-in signer', fn: () => amber.close() });
+  const name = nak ? 'nak bunker' : 'Amber';
+  if (nak) {
+    const secret = crypto.randomBytes(16).toString('hex');
+    const log = path.join(RUN, 'nak-used.log');
+    start('nak bunker', nak, ['bunker', '-s', secret, RELAY_WS], { env: { NOSTR_SECRET_KEY: Buffer.from(sk).toString('hex') }, log });
+    await until(() => tail(log, 50).includes('bunker://'), 20000, 'nak to print its bunker URI');
+    await startSignIn(p, 'bunker', `bunker://${getPublicKey(sk)}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${secret}`);
+    await p.waitFor(`localStorage.getItem('nostr_login_type') === 'nsecbunker'`, 60000, 'the bunker sign-in to finish');
+  } else {
+    await amberSignIn(p, amber, getPublicKey(sk), { link: await freshAmberLink(p) });
+  }
+  const saved = () => p.evaluate<{ current: number | null; list: number[]; user: boolean }>(`(() => {
+    const read = (k) => JSON.parse(localStorage.getItem(k) || 'null');
+    return {
+      current: read('nostr_nip46_connection')?.expiresAt ?? null,
+      list: (read('nostr_nip46_connections_by_pubkey')?.['${getPublicKey(sk)}'] ?? []).map((c) => c.expiresAt),
+      user: !!read('nostr_user'),
+    };
+  })()`);
+  const load = async (day: number) => {
+    await moveClock(p, day);
+    await p.goto(`${APP}/`);
+  };
+  /** Saved until `day` + 7, in both places. Only a page load on that day can write that time. */
+  const until7 = (day: number) => async () => {
+    const { current, list } = await saved();
+    const end = STARTED + (day + 7) * DAY;
+    return current !== null && current > end && list.length === 1 && list[0] === current;
+  };
+  for (const day of [6, 12]) {
+    await load(day);
+    const renewed = await until(until7(day), 25000, 'the new time').catch(() => false);
+    check(!!renewed, `${name}: a page load on day ${day} keeps the signer until day ${day + 7}`);
+  }
+  if (!nak) {
+    // Two tabs. The signer wakes up slowly, and the user signs out in the other tab before it answers.
+    const other = await openPage(browser, browserContextId);
+    await moveClock(other, 12);
+    await other.goto(`${APP}/settings`);
+    await other.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
+    // Its own page load renews first, so that the time below can change only through the late answer.
+    const { current: earlier } = await saved();
+    await until(async () => ((await saved()).current ?? 0) > (earlier ?? 0), 40000, 'the renewal of the other tab', 100);
+    const before = await saved();
+    const answerAfterMs = 6000;
+    amber.answerAfterMs = answerAfterMs;
+    const asked = amber.heard.length;
+    await p.s('Page.bringToFront'); // Chrome slows the timers of a hidden tab
+    await load(13);
+    await until(() => amber.heard.length > asked, 40000, 'the question to the signer', 100);
+    await other.evaluate(`__sk.click('^Logout$')`);
+    await sleep(answerAfterMs + 3000);
+    await other.close();
+    const after = await saved();
+    check(!after.user && after.current === null && after.list.join() === before.list.join(), 'Amber: a sign-out in another tab stays a sign-out when the answer comes after it');
+    amber.answerAfterMs = 0;
+    await clockBack(p);
+    await amberSignIn(p, amber, getPublicKey(sk), { link: await freshAmberLink(p) });
+  }
+  // 8 days after the last use. The sign-in is there and its signer is not: the app must say what to do, and that must work.
+  await moveClock(p, nak ? 20 : 8);
+  await p.goto(`${APP}/settings`);
+  const RECONNECT = '^Rebuild the NIP-46 signer connection';
+  await p.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
+  await sleep(3000);
+  await p.evaluate(`__sk.click('${RECONNECT}')`);
+  const said = await p.waitFor(`document.body.innerText.includes(${JSON.stringify(`${ENDED} Log out, then sign in with your signer again.`)})`, 40000, 'the message').then(() => true, () => false);
+  check(said && (await saved()).current === null, `${name}: after 8 days without use the signer is gone, and "Reconnect signer" says what to do`);
+  await screenshots(p, `signer-ended-${nak ? 'bunker' : 'amber'}`);
+  if (!nak) {
+    await p.evaluate(`__sk.click('^Logout$')`);
+    await p.waitFor(`!localStorage.getItem('nostr_user')`, 20000, 'the log out');
+    await clockBack(p);
+    await amberSignIn(p, amber, getPublicKey(sk), { link: await freshAmberLink(p) });
+    check((await saved()).current !== null, 'Amber: a log out and a new sign-in connect the signer again');
+  }
+  await p.close();
 }
 
 // ---------------------------------------------------------------------------
@@ -1890,7 +2045,7 @@ async function main() {
   // The large list first. It restarts
   // the relays, which empties them, so the list of the other parts is seeded after it.
   if (runs('large')) await largeList(albums[0]);
-  if (runs('pairing')) await pairingSecret(ctx);
+  if (runs('pairing')) await pairingSecret(ctx, nak);
   if (ONLY === 'large' || ONLY === 'pairing') return;
   await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
   ok("another app's list seeded under the throwaway key");

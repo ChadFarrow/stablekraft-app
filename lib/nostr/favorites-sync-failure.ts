@@ -14,6 +14,8 @@ export type SyncFailure =
   | 'relays'
   /** The signer is away, did not answer, said no, or answered with something else. */
   | 'signer'
+  /** The connection to the signer ended: 7 days without use. */
+  | 'signer-ended'
   /** The session cannot decrypt, or the private half is not a favorites list. */
   | 'private-half'
   /** The signer's relay refuses a request this large. Only a new pairing helps. */
@@ -26,7 +28,8 @@ export type SyncFailure =
   | 'app';
 
 export function syncFailureFrom(error: unknown): SyncFailure {
-  return error instanceof SignerRequestError && error.failure === 'too-large' ? 'too-large-for-signer' : 'signer';
+  if (!(error instanceof SignerRequestError)) return 'signer';
+  return error.failure === 'too-large' ? 'too-large-for-signer' : error.failure === 'ended' ? 'signer-ended' : 'signer';
 }
 
 /**
@@ -60,6 +63,8 @@ export function syncFailureNotice(failure: SyncFailure | null): SyncFailureNotic
   switch (failure) {
     case 'signer':
       return { text: `Your signer didn't sign the favorites list. Open your signer app, then retry. ${safe}`, action: 'reconnect', label: 'Retry' };
+    case 'signer-ended':
+      return { text: `Your signer is no longer connected. A connection ends after 7 days without use. Sign in with your signer again. ${safe}`, action: 'sign-in', label: 'Sign in again' };
     case 'private-half':
       return { text: `This sign-in can't open the private part of your favorites list. Sign in with a signer that can decrypt it. ${safe}`, action: 'sign-in', label: 'Sign in again' };
     case 'too-large-for-signer':

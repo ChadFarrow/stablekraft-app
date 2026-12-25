@@ -79,7 +79,9 @@ export type SignerFailure =
   /** The request went out and nothing came back. */
   | 'no-answer'
   /** The request reached no relay that the signer listens on. */
-  | 'unreachable';
+  | 'unreachable'
+  /** The saved connection ended, so there is no signer to ask. Only a new sign-in helps. */
+  | 'ended';
 
 /** Why a remote signer did not sign, for a caller that must say so. */
 export class SignerRequestError extends Error {

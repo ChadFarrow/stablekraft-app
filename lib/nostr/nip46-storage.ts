@@ -31,9 +31,13 @@ export interface NIP46Connection {
    * in nip46-client.ts refuses it. The wallet backup needs it too (mayHoldWalletBackup).
    */
   proven?: boolean;
+  /** Set by a load alone: when the saved connection ends without use. */
+  expiresAt?: number;
 }
 
-const TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long a saved connection stays without use. renewNIP46Connection() starts it again. */
+const TOKEN_EXPIRY_MS = 7 * DAY_MS;
 
 export interface StoredConnection {
   signerUrl: string;
@@ -111,6 +115,59 @@ export function saveNIP46Connection(connection: NIP46Connection): void {
   }
 }
 
+const ASKED_AT_KEY = 'nostr_signer_asked_at';
+const ASK_AGAIN_MS = 60 * 60 * 1000;
+
+/**
+ * Shall this visit ask the signer of `account`, so that its connection stays (NostrContext)?
+ * Yes when it last answered more than a day ago. A signer that stays silent is asked once an hour,
+ * not on each page load: it may show every question as a prompt.
+ */
+export function takeRenewalTurn(account: string): boolean {
+  const saved = loadNIP46Connection(account);
+  const now = Date.now();
+  if (!saved?.proven || (saved.expiresAt ?? 0) - now >= TOKEN_EXPIRY_MS - DAY_MS) return false;
+  if (Math.abs(now - Number(localStorage.getItem(ASKED_AT_KEY))) < ASK_AGAIN_MS) return false;
+  localStorage.setItem(ASKED_AT_KEY, String(now));
+  return true;
+}
+
+const samePairing = (a: Partial<StoredConnection>, b: NIP46Connection) =>
+  a.pubkey === b.pubkey && a.token === b.token && a.signerAppPubkey === b.signerAppPubkey;
+
+/**
+ * The signer of `connection` answered for its account just now: its 7 days start again.
+ *
+ * Not saveNIP46Connection(): the user may have signed out or paired again since the signer was
+ * asked, also in another tab, and a save would put the old connection back. This changes the
+ * time of rows that are there, and only of the pairing that the next page load would restore.
+ */
+export function renewNIP46Connection(connection: NIP46Connection): void {
+  const account = connection.pubkey;
+  if (typeof window === 'undefined' || !account) return;
+
+  try {
+    const signedIn = JSON.parse(localStorage.getItem('nostr_user') || 'null')?.nostrPubkey;
+    const loginType = localStorage.getItem('nostr_login_type');
+    if (signedIn !== account || (loginType !== 'nip46' && loginType !== 'nsecbunker')) return;
+
+    const current = loadNIP46Connection(account);
+    if (!current?.proven || !samePairing(current, connection)) return;
+
+    const expiresAt = Date.now() + TOKEN_EXPIRY_MS;
+    const renewed = (row: StoredConnection) => (samePairing(row, connection) ? { ...row, expiresAt } : row);
+    const byPubkey = JSON.parse(localStorage.getItem(STORAGE_KEY_BY_PUBKEY) || '{}');
+    if (byPubkey[account]) {
+      byPubkey[account] = byPubkey[account].map(renewed);
+      localStorage.setItem(STORAGE_KEY_BY_PUBKEY, JSON.stringify(byPubkey));
+    }
+    const latest = localStorage.getItem(STORAGE_KEY);
+    if (latest) localStorage.setItem(STORAGE_KEY, JSON.stringify(renewed(JSON.parse(latest))));
+  } catch (error) {
+    console.warn('⚠️ NIP-46: Could not renew the saved connection:', error);
+  }
+}
+
 /**
  * Load NIP-46 connection from localStorage
  * If userPubkey is provided, loads the most recent connection for that user account
@@ -147,6 +204,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
               relays: mostRecent.relays,
               signerAppPubkey: mostRecent.signerAppPubkey, // Restore signer's actual pubkey
               proven: mostRecent.proven,
+              expiresAt: mostRecent.expiresAt,
             };
           }
         }
@@ -187,6 +245,7 @@ export function loadNIP46Connection(userPubkey?: string): NIP46Connection | null
       relays: parsed.relays,
       signerAppPubkey: parsed.signerAppPubkey, // Restore signer's actual pubkey
       proven: parsed.proven,
+      expiresAt: parsed.expiresAt,
     };
   } catch (error) {
     console.error('❌ Failed to load NIP-46 connection:', error);
