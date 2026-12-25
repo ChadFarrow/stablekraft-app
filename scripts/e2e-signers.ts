@@ -1367,7 +1367,11 @@ async function amberLink(p: Page): Promise<string> {
     `[...document.querySelectorAll('input[readonly]')].map((i) => i.value).find((v) => v.startsWith('nostrconnect://')) || ''`,
     30000,
     'the pairing link for Amber',
-  );
+  ).catch(async (e) => {
+    const dialog = await p.evaluate<string>(`document.querySelector('[role="dialog"]')?.innerText ?? 'no dialog'`);
+    console.log([dialog, ...p.consoleLines.slice(-20)].join('\n').replace(/^/gm, '     | '));
+    throw e;
+  });
 }
 
 async function freshAmberLink(p: Page): Promise<string> {
@@ -1438,10 +1442,22 @@ async function moveClock(p: Page, days: number) {
   });
   clocks.set(p, identifier);
 }
-/** The real time again, also in the page that is open. */
+/**
+ * The real time again, also in the page that is open. The end of each saved signer moves back too:
+ * one that has ended must not start to live again.
+ */
 async function clockBack(p: Page) {
   await moveClock(p, 0);
-  await p.evaluate('window.__skAhead = 0');
+  await p.evaluate(`(() => {
+    const back = (row) => ({ ...row, expiresAt: row.expiresAt - window.__skAhead });
+    const change = (key, how) => {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (saved) localStorage.setItem(key, JSON.stringify(how(saved)));
+    };
+    change('nostr_nip46_connection', back);
+    change('nostr_nip46_connections_by_pubkey', (all) => Object.fromEntries(Object.entries(all).map(([k, rows]) => [k, rows.map(back)])));
+    window.__skAhead = 0;
+  })()`);
 }
 
 const ENDED = 'Your signer is no longer connected. A connection ends after 7 days without use.';
@@ -1590,7 +1606,14 @@ async function largeList(album: Album) {
     check(box.over <= 0 && box.h >= 24 && box.w >= 24, `${name}: no overflow at phone width, the button is ${Math.round(box.w)} by ${Math.round(box.h)} px`);
     if (!shown) diag();
   };
-  const pressNotice = () => p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
+  // This account has no display name, so NostrContext reads its profile again (auth/me, about 3 s) and the
+  // answer loads /favorites anew. A dialog that the notice opened before that answer is gone after it.
+  const pressNotice = async () => {
+    await p.waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/nostr/auth/me'))`, 30000, 'the second profile read');
+    await sleep(1500);
+    await p.waitFor(`${noticeText} !== ''`, 30000, 'the notice');
+    await p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
+  };
   const noticeGone = (name: string) =>
     p.waitFor(`${noticeText} === ''`, 60000, name).then(() => true).catch(() => false).then((gone) => check(gone, name));
   const shot = (name: string) => screenshots(p, name);
@@ -1912,8 +1935,6 @@ async function usedSigner(browser: Browser, nak?: string) {
     check(!after.user && after.current === null && after.list.join() === before.list.join(), 'Amber: a sign-out in another tab stays a sign-out when the answer comes after it');
     amber.answerAfterMs = 0;
     await clockBack(p);
-    // The sign-out leaves this row until its 7 days are over. With the clock back it would outlive the new one.
-    await p.evaluate(`localStorage.removeItem('nostr_nip46_connections_by_pubkey')`);
     await amberSignIn(p, amber, getPublicKey(sk), { link: await freshAmberLink(p) });
   }
   // 8 days after the last use. The sign-in is there and its signer is not: the app must say what to do, and that must work.
