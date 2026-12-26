@@ -45,7 +45,8 @@ import type { Filter } from 'nostr-tools';
 
 import { installNodeWebSocket } from './node-websocket';
 import { readReplaceableEvent } from './relay-read';
-import { SINGLE_LIST_KIND, LIST_ALT } from './favorites-single-list';
+import { EMPTY_PARSED, SINGLE_LIST_KIND, LIST_ALT, fetchSingleList } from './favorites-single-list';
+import { repairPlan } from './favorites-privacy';
 import { showId } from './pc20-identifiers';
 
 // See NODE VERSION above. On Node 20 this is the difference between this file
@@ -242,6 +243,32 @@ test('each relay that returned a copy is a row, with ITS newest copy (vector 35 
   assert.equal(rowOf(stale)?.event.id, old.id, "the stale relay's row is not its own copy");
   assert.equal(rowOf(fresh)?.event.id, newest.id, "the current relay's row is not its newest copy");
   assert.equal(rowOf(fresh)!.event, r.event, 'the row holds the very event the read chose');
+
+  // An event in hand makes the read trustworthy. It does not say that every relay was heard.
+  assert.equal(r.trustworthy, true);
+  assert.equal(r.everyRelayAnswered, false, 'a silent relay can hold a copy that nobody compared');
+  assert.equal((await read([stale, fresh, empty], 3000)).everyRelayAnswered, true);
+  assert.equal((await read([stale, fresh, 'ws://127.0.0.1:1'], 3000)).everyRelayAnswered, false, 'a dead relay');
+});
+
+test('the old-copy rule over two reads: a relay that was silent at first keeps its twenty (Reed 1)', async () => {
+  const many = Array.from({ length: 20 }, (_, i) => showId(`${String(i).padStart(8, '0')}-ccf0-5f69-a609-6b82873eab3c`));
+  const wiped = makeEvent(mySk, 2000, [many[0]]);
+  const [b, c, older] = await Promise.all([
+    startRelay({ mode: 'serve', events: [wiped] }),
+    startRelay({ mode: 'serve', events: [wiped] }),
+    startRelay({ mode: 'serve', events: [makeEvent(mySk, 1500, [many[0]])] }),
+  ]);
+  const silent = await startRelay({ mode: 'silent' });
+  const twenty = await startRelay({ mode: 'serve', events: [makeEvent(mySk, 1000, many)] });
+  const plan = async (relays: string[]) => repairPlan(await fetchSingleList(myPubkey, relays), EMPTY_PARSED);
+
+  assert.deepEqual((await plan([silent, b, c, older])).relays, [], 'the first read: one relay did not answer');
+  assert.deepEqual((await plan([twenty, b, c, older])).relays, [], 'the second read: the wipe went over the twenty');
+  // Without the twenty there is nothing to lose, and the older copy is repaired.
+  const ok = await plan([b, c, older]);
+  assert.deepEqual(ok.relays, [older]);
+  assert.equal(ok.event?.id, wiped.id);
 });
 
 test('one live relay is enough — a silent one alongside it does not lose the event', async () => {

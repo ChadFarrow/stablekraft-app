@@ -72,10 +72,12 @@ export const nextCreatedAt = (read: { created_at?: number } | null, now: number)
 
 /**
  * The real old-copy rule (vector 35): what `favorites-sync-client.ts` sends back
- * after a read, and to which relays. The event is the read object itself.
+ * after a read, and to which relays. The event is the read object itself. The
+ * check that sets `cleared` is this app's own (`repairPlan`), so the suite hands
+ * its answer in.
  */
 export const resend = <T extends { id: string; created_at: number }>(
-  copies: { relay: string; event: T }[]
+  copies: { relay: string; event: T; cleared?: boolean }[]
 ): { event: T | null; relays: string[] } => resendPlan(copies ?? []);
 
 // --- the signer stand-in ----------------------------------------------------

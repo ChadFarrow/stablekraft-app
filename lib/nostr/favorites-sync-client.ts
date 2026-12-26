@@ -53,6 +53,7 @@ import {
   publishGate,
   publishPlan,
   reconcileInput,
+  repairPlan,
   seedModeFromWire,
   withdrawalPlan,
   type FavoritesPrivacy,
@@ -428,50 +429,44 @@ async function publishToRelays(event: any, relayUrls: string[]): Promise<SyncFai
 const resentToRelay = new Set<string>();
 
 /**
- * THE OLD-COPY RULE (PC20-Nostr `pc20-favorites.md`, "Which copy is the list";
- * vector 35). A relay that was down when the list was published keeps its old
- * copy, and an app that reads only that relay reads an old list. So when a read
- * finds a relay holding an older copy, send that relay the newest event we read
- * — THE SAME SIGNED EVENT: no new `created_at`, no new signature, no signer
- * prompt. A relay replaces a copy only with a newer one, so it cannot lose an
- * entry, and it is not a publish under rule 5 because nothing is signed.
+ * Send the list this read found to the relays that hold an older copy of it, when
+ * `repairPlan` has no doubt: the same signed event, so nothing is signed and no
+ * signer is asked. It is not a publish under rule 5.
  *
- * Only relays that RETURNED an older copy are sent it, and only relays from the
- * read set, which is the publish set (`resolveRelays`) — so under
- * `dev:isolated` it can reach a loopback relay only. Only a device that writes
- * the list sends it: a stored mode of `'off'` (the user said stop, the withdraw
- * included) or no answer yet sends nothing. Each (relay, event) pair is sent at
- * most once per page, so a relay that refuses it is not asked on every read.
- * Fire and forget: the read sits on the path to the signing prompt, and a late
- * arrival is harmless.
+ * Called only where a sync finds that the relays already hold its list. A sync
+ * that publishes sends its own newer list to every relay, and one that refused
+ * has a doubt already. The account and the mode are asked again here, because the
+ * user can change both while a relay or a signer is slow. The relays are the read
+ * set, which is the publish set (`resolveRelays`), so `dev:isolated` reaches
+ * loopback only. Each (relay, event) pair is sent at most once per page, so a relay
+ * that refuses it is not asked on every sync.
  */
-function resendToOlderCopies(pubkey: string, read: SingleList): void {
-  const plan = read.resend;
-  if (!plan || plan.relays.length === 0 || typeof window === 'undefined') return;
-  const mode = getFavoritesPrivacy(pubkey);
+async function repairOlderCopies(
+  pubkey: string,
+  read: SingleList,
+  privateHalf: PrivateHalf,
+  mode: ListHalf
+): Promise<void> {
+  const { event, relays: behind, held } = repairPlan(read, isUsable(privateHalf) ? privateHalf.list : null);
+  // `warn`, not `log`: production strips `log`. Not on screen: the user lost nothing.
+  if (held) console.warn(`🔁 Favorites: a relay holds an older copy of the list, and it stays — ${held}`);
+  if (!event || behind.length === 0) return;
+
+  const { getCurrentUserPubkey } = await import('./signer-reconnect');
   const relays = resendTargets({
-    plan,
+    plan: { event, relays: behind },
     pubkey,
-    writes: mode === 'public' || mode === 'private',
+    writes: getCurrentUserPubkey() === pubkey && getFavoritesPrivacy(pubkey) === mode,
     sent: resentToRelay,
   });
   if (relays.length === 0) return;
-  for (const r of relays) resentToRelay.add(resentKey(r, plan.event.id));
-  void publishToRelays(plan.event, relays)
-    .then((refused) =>
-      // `warn`, not `log`: production strips `log`.
-      console.warn(
-        `🔁 Favorites: sent the newest list (${plan.event.id.slice(0, 8)}…) unchanged to ${relays.length} relay(s) holding an older copy — ${!refused ? 'stored' : 'not stored'}`
-      )
-    )
-    .catch(() => {});
-}
-
-/** `fetchSingleList`, then the old-copy rule on what it found. */
-async function readSingleList(pubkey: string, relayUrls: string[]): Promise<SingleList> {
-  const read = await fetchSingleList(pubkey, relayUrls);
-  resendToOlderCopies(pubkey, read);
-  return read;
+  for (const r of relays) resentToRelay.add(resentKey(r, event.id));
+  // The seven signed fields only: a relay can add one of its own to the JSON.
+  const { id, pubkey: author, created_at, kind, tags, content, sig } = event;
+  const refused = await publishToRelays({ id, pubkey: author, created_at, kind, tags, content, sig }, relays);
+  console.warn(
+    `🔁 Favorites: sent the newest list (${id.slice(0, 8)}…) unchanged to ${relays.length} relay(s) holding an older copy — ${!refused ? 'stored' : 'not stored'}`
+  );
 }
 
 const SINGLE_LIST_DIGEST_PREFIX = 'sk_single_list_digest';
@@ -878,6 +873,12 @@ async function publishSingleList(
         JSON.stringify(frameForCompare(read.tags, statedVisibility(read.tags)));
 
     if (typeof window !== 'undefined' && (localStorage.getItem(key) === digest || relayHasThis)) {
+      // Not awaited: a slow relay must not hold the sync open.
+      if (relayHasThis) {
+        void repairOlderCopies(pubkey, read, privateHalf, mode).catch((error) =>
+          console.warn('⚠️ Favorites: could not repair an older copy —', error)
+        );
+      }
       rememberPublished(pubkey, plan.baseline);
       // AND THE COUNTS, for the same reason and it is not a detail. A settled
       // account takes this branch on every load, so writing them only after a
@@ -1042,7 +1043,7 @@ export async function syncSharedFavoritesNow(opts: {
           failure = 'app';
           throw error;
         }),
-        timer.time('read', readSingleList(opts.pubkey, relayUrls)),
+        timer.time('read', fetchSingleList(opts.pubkey, relayUrls)),
       ]);
     } catch (error) {
       console.warn('⚠️ Favorites: could not load what to publish —', error);
@@ -1169,7 +1170,7 @@ export async function withdrawFromSharedFavorites(opts: {
   setFavoritesPrivacy(opts.pubkey, 'off');
 
   const relayUrls = resolveRelays(opts.relays);
-  const read = await readSingleList(opts.pubkey, relayUrls);
+  const read = await fetchSingleList(opts.pubkey, relayUrls);
   if (!read.trustworthy) {
     console.warn('⚠️ Favorites: relay read was degraded — not withdrawing');
     setSyncHealth('write', 'relays');
@@ -1319,7 +1320,7 @@ async function runPull(opts: {
   relays?: string[];
 }): Promise<PullResult> {
   const relayUrls = resolveRelays(opts.relays);
-  const shared = await readSingleList(opts.pubkey, relayUrls);
+  const shared = await fetchSingleList(opts.pubkey, relayUrls);
   if (!shared.trustworthy) {
     console.warn('⚠️ Favorites: relay read was degraded — not reconciling');
     setSyncHealth('read', 'relays');

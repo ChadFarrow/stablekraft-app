@@ -53,11 +53,12 @@
  *
  * Ports: app 3011, relays 7791 and 7793, their TLS proxies 7792 and 7794
  * (E2E_APP_PORT, E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07,
- * nip46, item-first, pairing or large runs one part. item-first is PC20-Nostr #59:
+ * nip46, item-first, old-copy, pairing or large runs one part. item-first is PC20-Nostr #59:
  * an item-first tag another app wrote is read with its own feed, matched by the
  * pair, and carried byte for byte with no feed-first twin; then the old-copy
  * phase (vector 35: the second relay, behind and then on a tie, gets the newest
- * event back unchanged). On a failure the app, relay and nak logs are
+ * event back unchanged). old-copy is the other side of that rule: when the older
+ * copy can be the last good list, nothing is sent. On a failure the app, relay and nak logs are
  * kept in $TMPDIR/sk-e2e-signers-logs and the path is printed.
  */
 
@@ -100,7 +101,7 @@ const DIST_DIR = '.next-e2e-signers';
 const TOOLS = process.env.E2E_TOOLS_DIR || path.join(os.homedir(), '.cache', 'stablekraft-e2e');
 const HEADED = process.env.E2E_HEADED === '1';
 const ONLY = process.env.E2E_ONLY || '';
-const PARTS = ['nip07', 'nip46', 'item-first', 'pairing', 'large'];
+const PARTS = ['nip07', 'nip46', 'item-first', 'old-copy', 'pairing', 'large'];
 if (ONLY && !PARTS.includes(ONLY)) throw new Error(`E2E_ONLY must be one of ${PARTS.join(', ')}, not ${ONLY}`);
 const runs = (part: string) => !ONLY || ONLY === part;
 
@@ -1424,6 +1425,30 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
   carried(pushed, 'after the push');
   checkForeign(ctx, pushed, 'public');
 
+  section('Item-first: the pages after the sync, at phone and desktop width');
+  for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]] as const) {
+    await p.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+    const over = () => p.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    await p.goto(`${APP}/favorites`);
+    await p.waitFor(`!!__sk.find('^(Tracks|Songs)', 'i', '[role=tab]')`, 60000, 'the tracks tab');
+    await sleep(1500);
+    await p.evaluate(`__sk.click('^(Tracks|Songs)', 'i', '[role=tab]')`);
+    const shown = await p.waitFor(`__sk.text().includes(${JSON.stringify(held.title)})`, 30000, 'the synced track').then(() => true, () => false);
+    check(shown && !(await p.evaluate<boolean>(`__sk.text().includes(${JSON.stringify(wrong.title)})`)), `${name}: Favorites lists "${held.title}" and not "${wrong.title}"`);
+    check((await over()) <= 0, `${name}: Favorites has no overflow`);
+    await picture(p, `favorites-${name}`);
+    await p.goto(`${APP}/album/${A.id}`);
+    await p.waitFor(`__sk.hearts([]).length > 0 && __sk.text().includes(${JSON.stringify(held.title)})`, 60000, 'the album page');
+    await sleep(3000);
+    const hearts = await heartsOf(p, A);
+    // The phone layout draws the album's heart alone; the track hearts are in a menu.
+    const right = hearts.every((h) => h.on === (h.owner === held.title)) && hearts.some((h) => h.owner === (mobile ? 'album' : held.title));
+    check(right, `${name}: on the album page only "${held.title}" has a full heart (${hearts.length} drawn)`);
+    check((await over()) <= 0, `${name}: the album page has no overflow`);
+    await picture(p, `album-${name}`);
+  }
+  await p.s('Emulation.clearDeviceMetricsOverride');
+
   section('Item-first: favorite a new track of the same album here');
   await openAlbum(p, A);
   await waitHeart(p, A, held.title, true, 30000);
@@ -1516,6 +1541,132 @@ async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
   check((await readList(ctx))?.event.id === winner.id, 'and still no new publish');
 }
 
+/**
+ * The old-copy rule in doubt: an older copy can be the last good one of a list that
+ * was wiped, and the send destroys it. The first two cases are Reed Bender's, from
+ * the review of ReedBTC/onlyboosts#5. The main relay always holds the newest list
+ * and the second one the older copy; three relays at once are in the unit tests.
+ */
+async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
+  section('Old copy in doubt: sign in');
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const p = await openPage(browser, browserContextId);
+  ctx.diag = undefined;
+  // The Amber card needs a phone.
+  await p.s('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await p.s('Emulation.setUserAgentOverride', {
+    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36',
+  });
+  const signer = new StandInSigner(ctx.sk);
+  cleanups.push({ name: 'stop the stand-in signer', fn: () => signer.close() });
+
+  // Podcasts of another app: this app holds none of them, so only the read can miss them.
+  const feeds = Array.from({ length: 81 }, () => feedTag(crypto.randomUUID()));
+  const K = ['k', 'podcast:guid'];
+  const publicList = (n: number) => ({ tags: [['alt', LIST_ALT], ['medium', 'podcast'], ...feeds.slice(0, n), K], content: '' });
+  const privateList = (n: number) => ({
+    tags: [['alt', LIST_ALT], ['visibility', 'private']],
+    content: nip44.encrypt(JSON.stringify([['medium', 'podcast'], ...feeds.slice(0, n)]), ctx.convo),
+  });
+  type List = ReturnType<typeof publicList>;
+  let at = Math.max(Math.floor(Date.now() / 1000), (await newestList(ctx.pk))?.created_at ?? 0);
+  const sign = (list: List) => finalizeEvent({ kind: SINGLE_LIST_KIND, created_at: ++at, ...list }, ctx.sk);
+  const held = async (url: string) => (await relayRequest({ kinds: [SINGLE_LIST_KIND], authors: [ctx.pk] }, url))[0] ?? null;
+  const put = async (older: List, newest: List) => {
+    const events = { older: sign(older), newest: sign(newest) };
+    await relayPublish(events.older, BIG_WS);
+    await relayPublish(events.newest, RELAY_WS);
+    return events;
+  };
+  const setMode = (mode: 'public' | 'private') => p.evaluate(`localStorage.setItem('sk_favorites_privacy:${ctx.pk}', '${mode}')`);
+  /** Load a page and wait for its sync to end. Returns what the page said about older copies. */
+  const load = async (ends = 'favorites sync:') => {
+    const since = (Date.now() - STARTED) / 1000;
+    const lines = (text: string) => p.consoleLines.filter((l) => l.includes(text) && parseFloat(l) >= since);
+    await p.goto(`${APP}/favorites`);
+    await until(() => lines(ends).length > 0, 60000, `the page to say "${ends}"`);
+    await sleep(3000);
+    return lines('older copy').join('\n');
+  };
+  /** `sent`: the second relay has the newest list. Else it has its own copy still. Nothing is published or signed. */
+  const expect = async (events: { older: Event; newest: Event }, sent: boolean, what: string) => {
+    const [main, second] = await Promise.all([held(RELAY_WS), held(BIG_WS)]);
+    check(second?.id === (sent ? events.newest.id : events.older.id), `${what}: the relay with the older copy ${sent ? 'got the newest list' : 'keeps it'}`);
+    if (main?.id !== events.newest.id) bad(`${what}: the main relay has another list, so the page published one`);
+  };
+
+  const first = sign(publicList(5));
+  await Promise.all([relayPublish(first, RELAY_WS), relayPublish(first, BIG_WS)]);
+  await p.goto(`${APP}/`);
+  await openMenu(p);
+  await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
+  await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
+  await amberSignIn(p, signer, ctx.pk);
+  await load();
+  const signs = signer.heard.filter((m) => m === 'sign_event').length;
+
+  section('Old copy in doubt: no doubt, so it is sent');
+  let events = await put(publicList(5), publicList(6));
+  await load();
+  await expect(events, true, 'one entry added');
+
+  section('Old copy in doubt: Reed 1, twenty favorites on a relay that is silent at first, and a wipe to one');
+  events = await put(publicList(20), publicList(1));
+  relayProcs[1].kill('SIGSTOP');
+  await load().finally(() => relayProcs[1].kill('SIGCONT'));
+  await expect(events, false, 'the first load, that relay silent');
+  await p.evaluate(`localStorage.removeItem('sk_relay_unreachable')`); // held back for 5 minutes otherwise
+  check((await load()).includes('19 of the 20 entries'), 'the second load compared the two, and says what is missing');
+  await expect(events, false, 'the second load, every relay answering');
+
+  section('Old copy in doubt: half of the list removed');
+  events = await put(publicList(40), publicList(20));
+  check((await load()).includes('20 of the 40 entries'), 'the page says what is missing');
+  await expect(events, false, 'half removed');
+
+  section('Old copy in doubt: another account signs in while the page reads');
+  events = await put(publicList(40), publicList(41));
+  const { identifier } = await p.s('Page.addScriptToEvaluateOnNewDocument', {
+    source: `{ const send = WebSocket.prototype.send; WebSocket.prototype.send = function (data) {
+      if (String(data).startsWith('["REQ"') && String(data).includes('${SINGLE_LIST_KIND}') && !window.__was) {
+        window.__was = localStorage.getItem('nostr_user');
+        localStorage.setItem('nostr_user', JSON.stringify({ ...JSON.parse(window.__was), nostrPubkey: '${getPublicKey(LARGE_SK)}' }));
+      }
+      return send.call(this, data);
+    }; }`,
+  });
+  await load();
+  await expect(events, false, 'the account changed in the middle of the read');
+  await p.s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await p.evaluate(`localStorage.setItem('nostr_user', window.__was)`);
+  await load();
+  await expect(events, true, 'the first account again');
+
+  section('Old copy in doubt: Reed 2, encrypted: 81 favorites, and a newer list of 3');
+  events = await put(privateList(81), privateList(3));
+  await setMode('private');
+  for (const which of ['first', 'second']) {
+    check((await load()).includes('another encrypted half'), `the ${which} load says that it cannot compare them`);
+    await expect(events, false, `the ${which} load`);
+  }
+
+  section('Old copy in doubt: a signer that does not open the encrypted list');
+  // A public list that went private: the older copy is one that everybody can read.
+  events = { older: sign(publicList(5)), newest: sign(privateList(6)) };
+  // The second relay holds the 81 of before, which is older than both.
+  await relayPublish(events.older, BIG_WS);
+  await relayPublish(events.newest, RELAY_WS);
+  signer.mood = 'no-decrypt';
+  await load('could not decrypt');
+  await expect(events, false, 'the list did not open');
+  signer.mood = 'answer';
+  await load();
+  await expect(events, true, 'the list opened');
+
+  check(signer.heard.filter((m) => m === 'sign_event').length === signs, 'no signature was asked for in all of this');
+  await p.close();
+}
+
 // ---------------------------------------------------------------------------
 // A list whose signing request no longer fits a strfry relay
 // ---------------------------------------------------------------------------
@@ -1587,15 +1738,20 @@ async function signInEnds(p: Page, what: string, limitMs = 60000) {
   check(left.length === 0 && session === 401, `nothing of it is left: saved keys ${left.join(', ') || 'none'}, the server session answers ${session}`);
 }
 
+/** One picture in $E2E_SCREENS. Nothing without it. */
+async function picture(p: Page, name: string) {
+  if (!process.env.E2E_SCREENS) return;
+  const { data } = await p.s('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(process.env.E2E_SCREENS, `${name}.png`), Buffer.from(data, 'base64'));
+}
+
 /** Desktop and phone pictures in $E2E_SCREENS. Nothing without it. */
 async function screenshots(p: Page, name: string) {
-  const dir = process.env.E2E_SCREENS;
-  if (!dir) return;
+  if (!process.env.E2E_SCREENS) return;
   for (const [kind, width, height, mobile] of [['desktop', 1280, 800, false], ['phone', 390, 844, true]] as const) {
     await p.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
     await sleep(400);
-    const { data } = await p.s('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(path.join(dir, `${name}-${kind}.png`), Buffer.from(data, 'base64'));
+    await picture(p, `${name}-${kind}`);
   }
 }
 
@@ -2361,6 +2517,7 @@ async function main() {
     await resendPhase(ctx, p, nakLog);
     await p.close();
   }
+  if (runs('old-copy')) await oldCopyDoubts(ctx, browser);
 
   section('Isolation');
   check(

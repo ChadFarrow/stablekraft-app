@@ -22,6 +22,8 @@ export type SignerMood =
   | 'silent'
   /** The user tapped Reject. */
   | 'reject'
+  /** Signs, but does not open anything encrypted. */
+  | 'no-decrypt'
   /** Signs a list with half of its entries gone, as a reply cut short would be. */
   | 'half-the-list';
 
@@ -101,6 +103,7 @@ export class StandInSigner {
       if (this.mood === 'half-the-list' && asked.kind === 10333) asked.tags = asked.tags.slice(0, asked.tags.length / 2);
       return answer(JSON.stringify(finalizeEvent(asked, this.userSk)));
     }
+    if (this.mood === 'no-decrypt' && req.method === 'nip44_decrypt') return this.send(event.pubkey, { id: req.id, result: '', error: 'user rejected' });
     const self = nip44.getConversationKey(this.userSk, req.params[0]);
     if (req.method === 'nip44_encrypt') return answer(nip44.encrypt(req.params[1], self));
     if (req.method === 'nip44_decrypt') return answer(nip44.decrypt(req.params[1], self));

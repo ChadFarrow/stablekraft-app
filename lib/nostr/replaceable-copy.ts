@@ -56,6 +56,12 @@ export function nextCreatedAt(readCreatedAt: number | null | undefined, now: num
 export interface RelayCopy<T extends Copy> {
   relay: string;
   event: T;
+  /**
+   * The app's own safety check compared this copy with the newest one ON THIS
+   * READ and has no doubt. Absent is a no: the send destroys the copy, and it can
+   * be the last good one of a list wiped by mistake. See `repairPlan`.
+   */
+  cleared?: boolean;
 }
 
 /**
@@ -67,8 +73,11 @@ export interface RelayCopy<T extends Copy> {
  * same `id`, `created_at`, `sig`, tags and `content`: nothing is signed again,
  * and no signer is asked. It goes to every relay whose copy is not that event,
  * which is the same test as `newestCopy`: an older `created_at`, or the same
- * one with a higher `id`. A relay replaces a copy only with a newer one, so the
- * send cannot lose an entry.
+ * one with a higher `id`.
+ *
+ * ONLY OVER A `cleared` COPY. The send cannot lose an entry of the newest list,
+ * but it destroys the older copy, and a row that says nothing is not sent to:
+ * forget the check and you lose a repair, not a list.
  *
  * A relay that answered with no copy, or did not answer, is not a row, and this
  * says nothing about it: the rule covers an OLDER copy, not a missing one.
@@ -79,18 +88,17 @@ export function resendPlan<T extends Copy>(
   const rows = (copies ?? []).filter((c): c is RelayCopy<T> => !!c && !!c.event);
   const event = newestCopy(rows.map((c) => c.event));
   if (!event) return { event: null, relays: [] };
-  const relays = rows.filter((c) => c.event.id !== event.id).map((c) => c.relay);
+  const relays = rows.filter((c) => c.cleared === true && c.event.id !== event.id).map((c) => c.relay);
   return { event, relays: [...new Set(relays)] };
 }
 
 /**
  * The relays a device actually sends to, out of a `resendPlan`.
  *
- * Nothing unless this device WRITES the list (`writes`: a stored mode of public
- * or private — not `'off'`, which the withdraw sets first, and not "not answered
- * yet"), nothing for an event another key signed, and never a (relay, event)
- * pair already in `sent`. Pure, so the gate is pinned by a test rather than
- * stated in a comment.
+ * Nothing unless this device WRITES the list (`writes`: the account is still the
+ * one signed in, and its stored mode is still the one the sync ran with), nothing
+ * for an event another key signed, and never a (relay, event) pair already in
+ * `sent`. Pure, so the gate is pinned by a test rather than stated in a comment.
  */
 export function resendTargets(opts: {
   plan: { event: { id: string; pubkey: string }; relays: string[] } | null | undefined;

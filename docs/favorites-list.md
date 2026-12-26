@@ -62,17 +62,27 @@ Note: "This file used to state" names `CLAUDE.md`.
   publish paths sign with `nextListTime(read.updatedAt)`, which is `nextCreatedAt` = `max(now, read.created_at + 1)`,
   so the conformance suite tests the rule that ships; before 2026-12-19 they signed with `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
   newer, may still answer OK, and the published record then claims a list that never landed.
-- **An older copy on a relay gets the newest event back, UNCHANGED** (spec vector 35, the old-copy rule,
-  `resendPlan` and `resendTargets` in `lib/nostr/replaceable-copy.ts`). `readReplaceableEvent` returns one row per relay that returned
-  a copy (`copies`: that relay's own newest), `fetchSingleList` decides the plan (`SingleList.resend`) and does
-  NOT send, and `readSingleList` in `favorites-sync-client.ts` sends: the very event read — same `id`, `sig`,
-  `created_at`, tags and `content`, no signer call — to each relay whose copy is older or a tie with a higher
-  `id`. Reading never sends, so `favorites.relay-probe.ts` and `e2e:favorites` stay read-only. Only a device with
-  a stored mode of public or private sends (`'off'` and "not answered yet" send nothing; the withdraw sets `'off'`
-  first), only to relays in the read set (which is the publish set, so `dev:isolated` reaches loopback only), each
-  (relay, event) once per page, fire and forget. A relay that returned no copy is not sent anything: the rule
-  covers an OLDER copy, not a missing one. Pins: `replaceable-copy.test.ts`, `relay-read.test.ts`, conformance
-  vector 35, `npm run e2e:signers` old-copy phase (the second local relay is behind, then on a tie; it times out without the send).
+- **An older copy on a relay gets the newest event back, UNCHANGED, and only when nothing is in doubt** (spec vector
+  35, the old-copy rule). A relay that was down at a publish keeps its old copy. `repairOlderCopies` in
+  `favorites-sync-client.ts` sends it the very event read: same `id`, `sig`, `created_at`, tags and `content`, no
+  signer call. **But the older copy can be the last good list**, when the newest one is a wipe by another app, and
+  the send destroys it. So `repairPlan` (`lib/nostr/favorites-privacy.ts`) sends to NO relay unless, on this same
+  read, every relay answered (`everyRelayAnswered`, much stricter than `trustworthy`), both halves of the newest list
+  are open, each older copy has no encrypted half or the same bytes, and the newest list keeps more than half of
+  what each older copy names. An older encrypted half is never opened for this (that asks the signer), so a private
+  list whose encrypted half changed is not repaired. Neither is any list while one relay of the set is dead: a relay
+  with an old copy is a small fault, a wiped list is a big one.
+  - **A copy from an earlier read, or what this device saved, is no evidence**: the earlier read can have saved the
+    wipe. Until 2026-12-25 this app sent after every read with no comparison, and lost the list in both cases that
+    Reed Bender found on OnlyBoosts (ReedBTC/onlyboosts#5): 20 entries on a relay that was silent at first and a newer
+    wipe to 1; and 81, 2 and 3 encrypted entries on three relays.
+  - The one call is in `publishSingleList`, where the relays already hold what this device would publish. A sync that
+    publishes sends its own list to every relay, and one that refused has a doubt already. The signed-in account and
+    the stored mode are asked again right before the send. Each (relay, event) goes once per page, and only to relays in the
+    read set (which is the publish set, so `dev:isolated` reaches loopback only).
+  - A relay that returned no copy is not sent anything: the rule covers an OLDER copy, not a missing one.
+  - Pins: `favorites-privacy.test.ts` (Reed 1, Reed 2), `relay-read.test.ts`, `replaceable-copy.test.ts`, conformance
+    vector 35, `npm run e2e:signers` (item-first: the send; old-copy: each doubt).
 - **No URL in what this app writes** (spec 5b705e1b). A feed entry is two elements, the feed-first item spends
   position 2 on the item, and when item-first writing is turned on (step 4) its hint is `""`. A hint another
   writer put there is carried byte for byte. **Size warning, not a rule:** a private list of more than 40,960 bytes

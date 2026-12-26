@@ -50,18 +50,18 @@ test('an older copy on a relay gets the newest event back, unchanged (vector 35)
   const bytes = JSON.stringify(best);
 
   const out = resendPlan([
-    { relay: 'wss://stale.example', event: oldest },
-    { relay: 'wss://current.example', event: best },
-    { relay: 'wss://tie.example', event: tieHigh },
+    { relay: 'wss://stale.example', event: oldest, cleared: true },
+    { relay: 'wss://current.example', event: best, cleared: true },
+    { relay: 'wss://tie.example', event: tieHigh, cleared: true },
   ]);
   assert.equal(out.event, best, 'the event sent back is not the one read');
   assert.equal(JSON.stringify(best), bytes, 'the read event was changed');
   assert.deepEqual([...out.relays].sort(), ['wss://stale.example', 'wss://tie.example']);
 
   const reversed = resendPlan([
-    { relay: 'wss://tie.example', event: tieHigh },
-    { relay: 'wss://current.example', event: best },
-    { relay: 'wss://stale.example', event: oldest },
+    { relay: 'wss://tie.example', event: tieHigh, cleared: true },
+    { relay: 'wss://current.example', event: best, cleared: true },
+    { relay: 'wss://stale.example', event: oldest, cleared: true },
   ]);
   assert.equal(reversed.event, best, 'the first copy to arrive was sent');
   assert.deepEqual([...reversed.relays].sort(), ['wss://stale.example', 'wss://tie.example']);
@@ -69,8 +69,8 @@ test('an older copy on a relay gets the newest event back, unchanged (vector 35)
   // Every relay current, or no copy at all: nothing is sent.
   assert.deepEqual(
     resendPlan([
-      { relay: 'wss://one.example', event: best },
-      { relay: 'wss://two.example', event: { ...best } },
+      { relay: 'wss://one.example', event: best, cleared: true },
+      { relay: 'wss://two.example', event: { ...best }, cleared: true },
     ]).relays,
     []
   );
@@ -79,12 +79,23 @@ test('an older copy on a relay gets the newest event back, unchanged (vector 35)
   // A relay listed twice is sent once.
   assert.deepEqual(
     resendPlan([
-      { relay: 'wss://stale.example', event: oldest },
-      { relay: 'wss://stale.example', event: oldest },
-      { relay: 'wss://current.example', event: best },
+      { relay: 'wss://stale.example', event: oldest, cleared: true },
+      { relay: 'wss://stale.example', event: oldest, cleared: true },
+      { relay: 'wss://current.example', event: best, cleared: true },
     ]).relays,
     ['wss://stale.example']
   );
+
+  // Only over a copy the app's own check cleared on this read. No answer is a no.
+  const three = (...cleared: (boolean | undefined)[]) =>
+    resendPlan([
+      { relay: 'wss://stale.example', event: oldest, cleared: cleared[0] },
+      { relay: 'wss://tie.example', event: tieHigh, cleared: cleared[1] },
+      { relay: 'wss://current.example', event: best },
+    ]).relays;
+  assert.deepEqual(three(), [], 'a copy that no check compared was written over');
+  assert.deepEqual(three(false, false), []);
+  assert.deepEqual(three(false, true), ['wss://tie.example']);
 });
 
 test('only a device that writes the list sends, only its own event, and each relay once', () => {
@@ -92,7 +103,7 @@ test('only a device that writes the list sends, only its own event, and each rel
   const plan = { event: { id: ID('c'), pubkey: PK }, relays: ['wss://a.example', 'wss://b.example'] };
   const none = new Set<string>();
   assert.deepEqual(resendTargets({ plan, pubkey: PK, writes: true, sent: none }), plan.relays);
-  // Mode 'off' (the withdraw sets it first) or not answered yet: nothing.
+  // Another account signed in meanwhile, or the mode changed: nothing.
   assert.deepEqual(resendTargets({ plan, pubkey: PK, writes: false, sent: none }), []);
   // Another key's event: nothing.
   assert.deepEqual(resendTargets({ plan, pubkey: 'e'.repeat(64), writes: true, sent: none }), []);

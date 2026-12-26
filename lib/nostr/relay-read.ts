@@ -71,6 +71,13 @@ export interface TrustedRead {
    * these to find a relay that is behind; nothing here sends anything.
    */
   copies: RelayCopy<Event>[];
+  /**
+   * Every relay we were given connected and sent a real EOSE. Much stricter than
+   * `trustworthy`, which one relay with an event satisfies: it says that no relay
+   * holds a copy we did not see. A silent relay, a dead one and one held back for
+   * health each make it false.
+   */
+  everyRelayAnswered: boolean;
 }
 
 /**
@@ -152,7 +159,7 @@ export async function readReplaceableEvent(opts: {
 }): Promise<TrustedRead> {
   const { pubkey, relays, filter } = opts;
   const timeoutMs = opts.timeoutMs ?? RELAY_QUERY_TIMEOUT_MS;
-  const empty: TrustedRead = { event: null, trustworthy: false, copies: [] };
+  const empty: TrustedRead = { event: null, trustworthy: false, copies: [], everyRelayAnswered: false };
   if (!pubkey || relays.length === 0) return empty;
 
   // Relays that failed us in the last few minutes, held back so they cannot
@@ -275,14 +282,15 @@ export async function readReplaceableEvent(opts: {
 
     const event = best as Event | null;
     const copies = [...perRelay].map(([relay, copy]) => ({ relay, event: copy }));
+    const everyRelayAnswered = failed.length === 0 && skipped.length === 0;
     if (!event) {
       // Trustworthy only if every relay we actually reached said "I have
       // nothing", and there was at least one. A bare timeout, a hung relay, or
       // no connectivity at all is not evidence of anything.
-      return { event: null, trustworthy: reached > 0 && answered === reached, copies };
+      return { event: null, trustworthy: reached > 0 && answered === reached, copies, everyRelayAnswered };
     }
     // An event in hand is its own proof the query worked.
-    return { event, trustworthy: true, copies };
+    return { event, trustworthy: true, copies, everyRelayAnswered };
   } catch {
     return empty;
   } finally {
