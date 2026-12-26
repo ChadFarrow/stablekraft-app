@@ -1759,15 +1759,19 @@ async function twoAccounts(ctx: Ctx, browser: Browser) {
   const { browserContextId } = await browser.send('Target.createBrowserContext');
   const first = await openPage(browser, browserContextId);
   ctx.diag = async () => first.consoleLines.slice(-25).join('\n');
-  // The request for the favorites of this account waits while `__hold` is set.
+  // The request for the favorites of this account waits while `__hold` is set. And `next dev`
+  // may not reload this tab when the other one opens a new page: the tab must stay as it is.
   await first.s('Page.addScriptToEvaluateOnNewDocument', {
-    source: `(() => { const real = window.fetch; window.__waiting = 0; window.fetch = async (...args) => {
+    source: `(() => { window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, args) => String(args[0]).includes('webpack-hmr')
+      ? Object.assign(new EventTarget(), { readyState: 0, send() {}, close() {} }) : new Real(...args) });
+      const real = window.fetch; window.__waiting = 0; window.fetch = async (...args) => {
       if (window.__hold && String(args[0]).includes('/api/favorites/sync-items')) { window.__waiting++; while (window.__hold) await new Promise((go) => setTimeout(go, 50)); }
       return real(...args);
     }; })()`,
   });
   const signer = await amberAccount(first, ctx.sk);
   const signs = () => signer.heard.filter((m) => m === 'sign_event').length;
+  await first.goto(`${APP}/favorites`); // compiled now, so the later visit is no new build
   await openAlbum(first, A);
   await tapHeart(first, A, 'album');
   await waitList(ctx, (v) => has(v.pub, feedTag(A.guid)), A.title);
