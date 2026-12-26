@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { normalizePubkey } from '@/lib/nostr/normalize';
-import { requireUser } from '@/lib/auth/require-user';
+import { otherAccountResponse, requireUser } from '@/lib/auth/require-user';
 
 export interface UnpublishedFavorite {
   type: 'track' | 'album';
@@ -21,6 +21,8 @@ export interface UnpublishedFavorite {
 export async function GET(request: NextRequest) {
   try {
     const userId = requireUser(request);
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
     const forceParam = request.nextUrl.searchParams.get('force');
     const forceNip51 = forceParam === 'true';
     const forceAll = forceParam === 'all';
@@ -161,6 +163,8 @@ export async function GET(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!userId) {
       return NextResponse.json({

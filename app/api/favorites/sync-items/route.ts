@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { requireUser } from '@/lib/auth/require-user';
+import { otherAccountResponse, requireUser, sessionExpiredResponse } from '@/lib/auth/require-user';
 import {
   favoriteForTrack,
   resolveFavoriteFeeds,
@@ -40,8 +40,12 @@ import {
 export async function GET(request: NextRequest) {
   try {
     const userId = requireUser(request);
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
     if (!userId) {
-      return NextResponse.json({ albums: [], tracks: [] });
+      // Never an empty list: the caller would publish it, and take this user's entries
+      // off the shared list because the sign-in ended in another tab.
+      return sessionExpiredResponse();
     }
 
     const [favoriteAlbums, favoriteTracks] = await Promise.all([

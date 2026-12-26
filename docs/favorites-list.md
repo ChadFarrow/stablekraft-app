@@ -147,6 +147,19 @@ Note: "This file used to state" names `CLAUDE.md`.
   `sk_single_list_published:<pubkey>` record that makes those answerable is written on the digest-**unchanged**
   path too, or it never bootstraps; and the **inbound reconcile applies the same filter**, because it runs
   *before* the push and otherwise re-creates what the publish has not yet removed → `favorites-cross-app`.
+- **A song that is suppressed takes its feed with it, when no other song of that feed stays** (`suppressOwnRemovals`,
+  2026-12-26). The feed is on `shows` only to place the song, or is unknowable (the legacy form), and
+  `/api/favorites/sync-shared` reads a feed with no song under it as an album favorite. A reload between the removal
+  of the only song and the push therefore added the album, and the push then published it. A feed that this device
+  holds as a favorite keeps its entry. If another app did favorite the album, it arrives after our push. Pins:
+  `favorites-single-list.test.ts`, `E2E_ONLY=removed-song`.
+- **A page keeps the account it was opened with; the session cookie belongs to the whole browser** (2026-12-26). After a
+  sign-in in a second tab the first one got the favorites of the second account, saved its hearts there, and could sign
+  them into the list of the first. Every handler under `app/api/favorites/` therefore starts with
+  `otherAccountResponse(request)`: 409 when the account that the page names in its header is not the one of the session.
+  The header authorizes nothing, it can only refuse. `/api/favorites/sync-items` answers 401 without a session, never an
+  empty list: its caller publishes what it gets, so "signed out" read as "no favorites" emptied the list. Pins:
+  `lib/auth/favorites-account.test.ts` (it finds every handler by itself), `E2E_ONLY=two-accounts`.
 - **A list is always newer than the one it replaces** (`nextListTime`, 2026-12-19): the clock, or the time of the list
   that was read plus one. Of two replaceable events with one `created_at` a relay keeps the LOWER ID, so the second
   of two taps in one second could be lost, and a list from a device with a fast clock beat every later

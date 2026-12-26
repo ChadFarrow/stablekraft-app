@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { buildFeedIdEquivalence, feedLookupWhere, flattenFeedIdEquivalence, pickFavoriteRowForWrite } from '@/lib/favorite-feed-ids';
 import { getSessionIdFromRequest } from '@/lib/session-utils';
-import { requireUser } from '@/lib/auth/require-user';
+import { otherAccountResponse, requireUser } from '@/lib/auth/require-user';
 import { getPublisherInfo } from '@/lib/url-utils';
 import { podcastIndexAPI } from '@/lib/podcast-index-api';
 import { normalizePubkey } from '@/lib/nostr/normalize';
@@ -34,6 +34,8 @@ export async function GET(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request);
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     // Build where clause - support both session and user
     const where: any = {};
@@ -402,6 +404,8 @@ export async function POST(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json(
@@ -556,6 +560,8 @@ export async function DELETE(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json(
@@ -652,6 +658,8 @@ export async function PATCH(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json(

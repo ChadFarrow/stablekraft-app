@@ -1499,25 +1499,37 @@ export function suppressOwnRemovals<
   const publishedFeeds = new Set(published.feeds);
   const publishedItems = new Set(published.items);
 
+  // THE CLAIM IS THE PAIR NOW, so this has to build one. A track carries the
+  // feed it came from (`partitionSingleList`), and `claimedItem` also accepts
+  // the bare form a record written before the pair still holds. Comparing the
+  // item guid against a paired claim misses every time, and this filter is
+  // what stops a removal in flight being read back as another app's addition —
+  // the loop that re-created a deleted row two minutes later.
+  const tracks = incoming.tracks.filter(
+    (t) =>
+      !(
+        (t.feedGuid === undefined
+          ? claimsAnyItem(publishedItems, t.itemGuid)
+          : claimedItem(publishedItems, t.itemGuid, t.feedGuid)) &&
+        !localItems.has(t.itemGuid)
+      )
+  );
+
+  // A feed whose LAST song goes here must go with it, unless the album itself is
+  // a favorite on this device. A feed with songs under it does not say that the
+  // album was favorited, and `/api/favorites/sync-shared` reads one with none as
+  // exactly that: a reload right after removing a song then added its album. If
+  // another app did favorite the album, it arrives after the push that is due.
+  const emptied = new Set(incoming.tracks.map((t) => t.feedGuid));
+  for (const t of tracks) emptied.delete(t.feedGuid);
+  for (const g of local) if (g.favorited !== false) emptied.delete(g.feedGuid);
+
   return {
     shows: incoming.shows.filter(
-      (s) => !(publishedFeeds.has(s.feedGuid) && !localFeeds.has(s.feedGuid))
+      (s) =>
+        !(publishedFeeds.has(s.feedGuid) && !localFeeds.has(s.feedGuid)) && !emptied.has(s.feedGuid)
     ),
-    // THE CLAIM IS THE PAIR NOW, so this has to build one. A track carries the
-    // feed it came from (`partitionSingleList`), and `claimedItem` also accepts
-    // the bare form a record written before the pair still holds. Comparing the
-    // item guid against a paired claim misses every time, and this filter is
-    // what stops a removal in flight being read back as another app's addition —
-    // the loop that re-created a deleted row two minutes later.
-    tracks: incoming.tracks.filter(
-      (t) =>
-        !(
-          (t.feedGuid === undefined
-            ? claimsAnyItem(publishedItems, t.itemGuid)
-            : claimedItem(publishedItems, t.itemGuid, t.feedGuid)) &&
-          !localItems.has(t.itemGuid)
-        )
-    ),
+    tracks,
   };
 }
 
