@@ -448,7 +448,8 @@ async function repairOlderCopies(
   mode: ListHalf
 ): Promise<void> {
   const { event, relays: behind, held } = repairPlan(read, isUsable(privateHalf) ? privateHalf.list : null);
-  // `warn`, not `log`: production strips `log`. Not on screen: the user lost nothing.
+  // `warn`, not `log`: production strips `log`. Not on screen: no favorite is lost. (A public copy
+  // from before a move to Private can stay readable on that relay; the move itself was sent to every relay.)
   if (held) console.warn(`🔁 Favorites: a relay holds an older copy of the list, and it stays — ${held}`);
   if (!event || behind.length === 0) return;
 
