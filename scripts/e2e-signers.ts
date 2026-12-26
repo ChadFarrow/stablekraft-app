@@ -1440,7 +1440,7 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
     const hearts = await heartsOf(p, A);
     // The phone layout draws the album's heart alone; the track hearts are in a menu.
     const right = hearts.every((h) => h.on === (h.owner === held.title)) && hearts.some((h) => h.owner === (mobile ? 'album' : held.title));
-    check(right, `${name}: on the album page only "${held.title}" has a full heart (${hearts.length} drawn)`);
+    check(right, `${name}: ${mobile ? 'the album heart is empty: a song was saved, not the album' : `only "${held.title}" has a full heart on the album page (${hearts.length} drawn)`}`);
     check((await over()) <= 0, `${name}: the album page has no overflow`);
     await picture(p, `album-${name}`);
   }
