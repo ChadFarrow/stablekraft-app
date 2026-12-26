@@ -726,11 +726,12 @@ const nextConfig = {
           {
             // Nothing here uses these, and an injected iframe or script should
             // not be able to either. Deliberately NOT disabling `autoplay` —
-            // the audio element and the Android WebView need it.
+            // the audio element and the Android WebView need it. The camera is for
+            // this site's own pages: the sign-in scans a bunker:// QR code with it.
             key: 'Permissions-Policy',
             value: [
               'accelerometer=()',
-              'camera=()',
+              'camera=(self)',
               'display-capture=()',
               'geolocation=()',
               'gyroscope=()',

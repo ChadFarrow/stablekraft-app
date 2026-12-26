@@ -12,6 +12,8 @@ Playback state, track transitions and background audio. Payments triggered by pl
 ```
 npx tsx --test lib/playback-state.test.ts           # resume-where-you-left-off: session/position records
 npx tsx --test lib/album-rewind.test.ts             # end-of-album rewind index (skips unavailable tracks)
+npm run test:one -- lib/signal-wait.test.ts         # a song that loses the signal: wait, go on, give up
+npm run e2e:signal-wait                             # the same in a real browser, on a production build
 ```
 
 ---
@@ -31,11 +33,16 @@ When an album finishes with repeat off, `playNextTrack` rewinds to the first **a
 
 ---
 
+## A lost signal — wait 45 s, never run through the album (`lib/signal-wait.ts`)
+Read `docs/signal-wait.md` before you touch `handleError`, `handlePause`, `checkForStall`, `pause`, `resume`, `seek`, or a path that starts or stops a song. In short: a lost signal and a 404 look the same to the browser, so the player asks our own server; the element's clock is not the listener's place during a wait (a wrong clock in state is a VTS payment); and every new start or stop must end a wait (`clearSignal()`).
+
+---
+
 ## iOS PWA Background Audio (`contexts/AudioContext.tsx`)
 Three-layer strategy: (1) preload at 15s before end, (2) proactive timer at 5s before end, (3) visibility change safety net. `trackEndProcessedRef` prevents double-advance. **Critical**: do not auto-resume if user explicitly paused. All three layers sit inside a `nextTrack` existence check, so none of them fire on the last track with repeat off — end of album is reached only via `handleEnded` or a manual/lock-screen Next.
 
 - **Ask "does this element already hold this URL?" with `holdsSource()` (`lib/media-source.ts`), never `el.src === url`.** `el.src` reads back absolute and serialized, and every proxied track is the RELATIVE `/api/proxy-audio?url=…`, so the raw compare is false for most of the catalog and the code behind it reloads. Three places did: the 15s warm-up, the Android 5s idle preload, and the ping-pong `alreadyLoaded` reuse. `lib/media-source.test.ts` fails on any raw `.src ===` left in `AudioContext.tsx`.
-- **The media listeners are bound ONCE; the handlers they call are refreshed after every render.** Three effects, in this order: *Media event handlers* (no dependency list — it rebuilds `handlePlay` … `handleWaiting` and stores them in `mediaHandlersRef`, so they always read the latest `chapters`, `isPlaying`, `radioMode`, `publishNip38StatusDebounced`; it binds nothing), *Media event listeners* (`[]` — 9 events × 3 elements, each listener calls `mediaHandlersRef.current[type]`), and *HLS teardown* (keyed on track, album, mode and queue). Until 2026-11-17 one effect did all three with `publishNip38StatusDebounced` in its deps, which depends on `currentTime`: on every `timeupdate` it removed and re-added all 27 listeners (101 + 101 calls a second while playing), rebuilt the 15s warm-up (~55 requests per song change; it now has its own effect, `dropPreloader`), and ran the HLS teardown — so pausing an HLS video destroyed its stream (src emptied, position 0, Play did nothing). **Do not add a dependency list to the handler effect** (it would freeze the handlers between its changes) **and do not put DOM work in it** (it runs ~4 times a second). Add a new media event to `MEDIA_EVENTS` and the handler table; TypeScript fails if one is missing. `lib/media-listeners.test.ts` pins the structure.
+- **The media listeners are bound ONCE; the handlers they call are refreshed after every render.** Three effects, in this order: *Media event handlers* (no dependency list — it rebuilds `handlePlay` … `handleWaiting` and stores them in `mediaHandlersRef`, so they always read the latest `chapters`, `isPlaying`, `radioMode`, `publishNip38StatusDebounced`; it binds nothing), *Media event listeners* (`[]` — 10 events × 3 elements, each listener calls `mediaHandlersRef.current[type]`), and *HLS teardown* (keyed on track, album, mode and queue). Until 2026-11-17 one effect did all three with `publishNip38StatusDebounced` in its deps, which depends on `currentTime`: on every `timeupdate` it removed and re-added all 27 listeners (101 + 101 calls a second while playing), rebuilt the 15s warm-up (~55 requests per song change; it now has its own effect, `dropPreloader`), and ran the HLS teardown — so pausing an HLS video destroyed its stream (src emptied, position 0, Play did nothing). **Do not add a dependency list to the handler effect** (it would freeze the handlers between its changes) **and do not put DOM work in it** (it runs ~4 times a second). Add a new media event to `MEDIA_EVENTS` and the handler table; TypeScript fails if one is missing. `lib/media-listeners.test.ts` pins the structure.
 - **The iOS proactive advance timer is still cleared after every render, on purpose.** The old per-tick cleanup cleared it, so while the page renders it is cleared soon after it is set and can fire only when rendering stops — the iOS background case it was written for. #162 (`fireEarlyOnIOS`) was tuned on an iPhone with that in place. Letting the timer survive is a real change to iOS background playback: decide it separately, and test it on an iPhone.
 
 ---

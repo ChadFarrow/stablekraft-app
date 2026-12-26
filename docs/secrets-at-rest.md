@@ -86,7 +86,7 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
   quota) is rethrown, never taken for "unreadable": it may pass, and the record may hold keys other pairings still use.
   Every restore path uses `ensureAppKeysLoaded()`, which never discards. `setCurrent`/`clearCurrent` before the load
   throw NOT LOADED for the same reason `getOrCreate` does: a write then would replace the saved keys.
-- **No private key in sessionStorage.** `nip46_pending_connection` carries the public key only.
+- **No private key in sessionStorage.** `nip46_pending_connection` carries the public key and a relay only.
 - **One wrap key per origin, made with `add`, not `put`,** so two tabs on a first visit cannot each write
   one and leave a record nobody can decrypt.
 

@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { compressedJson } from '@/lib/compressed-json';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { parseSearchQuery, buildTsQuery, normalizeQuery, buildFieldFilters } from '@/lib/search-utils';
 import { fuzzySearchTracks, fuzzySearchAlbums, fuzzySearchArtists, calculateThreshold } from '@/lib/fuzzy-search';
 import { searchPlaylists, getPlaylistUrls, getAllPlaylistIds } from '@/lib/playlist/configs';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { getBlacklistedFeedIds, BLACKLISTED_FEED_URLS, isHenrikFlymanWavlakeMirror } from '@/lib/feed-exclusions';
 import { CACHE_TTL, getSearchCache } from '@/lib/caches/search-cache';
 
@@ -88,6 +90,11 @@ export async function GET(request: NextRequest) {
       console.log(`🔍 Search request: query="${query}", type="${type}", limit=${limit}`);
     }
 
+    // An album on Wavlake and on another host is one result (lib/catalog/self-hosted-first.ts). The
+    // fuzzy searches ask the same rule in lib/fuzzy-search.ts.
+    const superseded = await getSupersededCopies();
+    const hiddenIds = [...superseded.keys()];
+
     const fieldFilters = buildFieldFilters(parsedQuery);
     const tsQuery = buildTsQuery(parsedQuery);
 
@@ -162,7 +169,7 @@ export async function GET(request: NextRequest) {
           where: {
             AND: [
               ...whereConditions,
-              { feedId: { notIn: ['lnurl-testing-podcast', 'lnurl-test-feed', 'podtards-test'] } }
+              { feedId: { notIn: ['lnurl-testing-podcast', 'lnurl-test-feed', 'podtards-test', ...hiddenIds] } }
             ]
           },
           include: {
@@ -252,7 +259,7 @@ export async function GET(request: NextRequest) {
         });
 
         // Filter out Bowl After Bowl podcast content (but keep Bowl Covers) and test feeds
-        const filteredAlbums = albums.filter(album => {
+        const filteredAlbums = visibleCopies(albums, superseded).filter(album => {
           // Exclude test feeds
           if (album.id === 'lnurl-testing-podcast' || album.id === 'lnurl-test-feed' || album.id === 'podtards-test') {
             return false;
@@ -321,6 +328,7 @@ export async function GET(request: NextRequest) {
         // Fallback to exact match search with case-insensitive grouping
         // Use raw SQL to GROUP BY LOWER(artist) to avoid duplicates like "eardiod" vs "Eardiod"
         const searchPattern = `%${query}%`;
+        const notHidden = hiddenIds.length > 0 ? Prisma.sql`AND f.id NOT IN (${Prisma.join(hiddenIds)})` : Prisma.empty;
         const artistResults = await prisma.$queryRaw<Array<{
           name: string;
           image: string | null;
@@ -343,6 +351,7 @@ export async function GET(request: NextRequest) {
           WHERE f.status = 'active'
             AND f."markedDead" = false
             AND f."blocked" = false
+            ${notHidden}
             AND f.artist IS NOT NULL
             AND f.artist ILIKE ${searchPattern}
           GROUP BY LOWER(f.artist)

@@ -18,7 +18,7 @@ import {
 const H = 60 * 60 * 1000;
 const D = 24 * H;
 const NOW = Date.parse('2026-11-01T15:00:00Z');
-const CUTOFF = NOW - 24 * H; // maxAgeHours=24
+const CUTOFF = NOW - 20 * H; // maxAgeHours=20, as the nightly Step 2 passes
 const LOOKBACK = 60 * D;
 const sec = (ms: number) => Math.floor(ms / 1000);
 const feed = (over: Partial<WavlakeCandidate> = {}): WavlakeCandidate => ({
@@ -134,6 +134,13 @@ test('the workflow calls again while work remains, and never waits past Railway\
   assert.ok(maxTime < 300, `--max-time ${maxTime} must be under Railway's 300 s`);
   assert.match(step, /\.remaining/, 'the loop must read `remaining`');
   assert.match(step, /errorSummary/, 'the log must show what failed, not just how many');
+});
+
+// GitHub starts the nightly hours early or late. With 24, a run that started earlier than the
+// day before found nearly every feed "read today" and skipped it (11 of 30 runs to 2026-12-22).
+test('the nightly Step 2 reads a feed again after 20 hours, not 24', () => {
+  const wf = readFileSync(new URL('../../.github/workflows/refresh-playlists.yml', import.meta.url), 'utf8');
+  assert.deepEqual([...wf.matchAll(/maxAgeHours=(\d+)/g)].map((m) => m[1]), ['20'], 'one call passes it, with 20');
 });
 
 // A hidden feed (`markedDead`) whose last refresh said 404/410 is not fetched. Before this,

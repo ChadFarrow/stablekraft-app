@@ -2,6 +2,9 @@ import { Metadata } from 'next';
 import PublisherDetailClient from './PublisherDetailClient';
 import { getPublisherInfo, generateAlbumSlug } from '@/lib/url-utils';
 import { USER_AGENT } from '@/lib/user-agent';
+import { decodeHtmlEntities } from '@/lib/decode-entities';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
 import { isBlacklistedFeedId, isBlacklistedFeedUrl, isHenrikFlymanWavlakeMirror } from '@/lib/feed-exclusions';
 import { isListMedium } from '@/lib/playlist/musicl-feed';
@@ -731,6 +734,87 @@ async function loadPublisherData(publisherId: string) {
     }
     console.log(`✅ After merging publisherId albums: ${relatedFeeds.length} total Official Releases`);
 
+    // Artist matching: Find additional albums not linked via remote items or publisherId
+    // Use artist from the publisher feed we found, OR from the known publisher mapping
+    let artistOnlyFeeds: typeof relatedFeeds = [];
+    if (artistName) {
+      console.log(`🔍 Finding additional albums via artist matching for: "${artistName}"`);
+
+      // Generate artist name variants to handle URL transformations like "and" → "&"
+      const artistVariants = [artistName];
+      // Try with & instead of And (for URLs like "lies-and-sets" → "Lies & Sets")
+      const withAmpersand = artistName.replace(/\bAnd\b/gi, '&');
+      if (withAmpersand !== artistName) {
+        artistVariants.push(withAmpersand);
+      }
+      // Try with + instead of Plus
+      const withPlus = artistName.replace(/\bPlus\b/gi, '+');
+      if (withPlus !== artistName) {
+        artistVariants.push(withPlus);
+      }
+
+      // Use ONLY exact matches with the artist name variants
+      // This is critical to prevent false matches - NO contains matching!
+      const allArtistFeeds = await prisma.feed.findMany({
+        where: {
+          OR: artistVariants.map(variant => ({
+            artist: { equals: variant, mode: 'insensitive' as const }
+          })),
+          type: { in: ['album', 'music', 'podcast'] },
+          status: 'active',
+          markedDead: false,
+          blocked: false
+        },
+          select: {
+            id: true,
+            title: true,
+            artist: true,
+            description: true,
+            image: true,
+            lastFetched: true,
+            oldestItemPubdate: true,
+            createdAt: true,
+            originalUrl: true,
+            Track: {
+              where: {
+                audioUrl: { not: '' }
+              },
+              orderBy: [
+                { trackOrder: 'asc' },
+                { publishedAt: 'asc' },
+                { createdAt: 'asc' }
+              ],
+              select: {
+                id: true,
+                title: true,
+                duration: true,
+                audioUrl: true,
+                trackOrder: true,
+                publishedAt: true
+              }
+            }
+          },
+          orderBy: [
+            { title: 'asc' }
+          ]
+        });
+
+      // Filter out albums already in GUID results to get artist-only matches,
+      // and drop blacklisted feeds (e.g. Henrik Flyman's dead Wavlake mirrors)
+      // so they don't reappear under "More from Artist" via name matching.
+      const guidIds = new Set(relatedFeeds.map(f => f.id));
+      artistOnlyFeeds = allArtistFeeds.filter(feed => !guidIds.has(feed.id) && keepFeed(feed));
+
+      console.log(`✅ Found ${relatedFeeds.length} GUID-matched albums, ${artistOnlyFeeds.length} additional artist-matched albums`);
+    }
+
+    // An album on Wavlake and on another host: one copy, by the shared rule (lib/catalog/self-hosted-first.ts).
+    // Over both lists at once, before the sections: the shown copy can be under "More from Artist" only.
+    const onPage = visibleCopies([...relatedFeeds, ...artistOnlyFeeds].filter(f => f.Track.length > 0), await getSupersededCopies());
+    const onPageIds = new Set(onPage.map(f => f.id));
+    relatedFeeds = relatedFeeds.filter(f => onPageIds.has(f.id));
+    artistOnlyFeeds = artistOnlyFeeds.filter(f => onPageIds.has(f.id));
+
     // --- Build per-feed sections for multi-feed publishers ---
     // Group each album in relatedFeeds by its source publisher feed
     const feedSectionMap = new Map<string, { feed: typeof publisherFeed; albums: typeof relatedFeeds }>();
@@ -871,80 +955,6 @@ async function loadPublisherData(publisherId: string) {
 
     console.log(`📂 Built ${feedSections.length} feed sections: ${feedSections.map(s => `${s.feedTitle} (${s.albums.length})`).join(', ')}`);
 
-    // Artist matching: Find additional albums not linked via remote items or publisherId
-    // Use artist from the publisher feed we found, OR from the known publisher mapping
-    let artistOnlyFeeds: typeof relatedFeeds = [];
-    if (artistName) {
-      console.log(`🔍 Finding additional albums via artist matching for: "${artistName}"`);
-
-      // Generate artist name variants to handle URL transformations like "and" → "&"
-      const artistVariants = [artistName];
-      // Try with & instead of And (for URLs like "lies-and-sets" → "Lies & Sets")
-      const withAmpersand = artistName.replace(/\bAnd\b/gi, '&');
-      if (withAmpersand !== artistName) {
-        artistVariants.push(withAmpersand);
-      }
-      // Try with + instead of Plus
-      const withPlus = artistName.replace(/\bPlus\b/gi, '+');
-      if (withPlus !== artistName) {
-        artistVariants.push(withPlus);
-      }
-
-      // Use ONLY exact matches with the artist name variants
-      // This is critical to prevent false matches - NO contains matching!
-      const allArtistFeeds = await prisma.feed.findMany({
-        where: {
-          OR: artistVariants.map(variant => ({
-            artist: { equals: variant, mode: 'insensitive' as const }
-          })),
-          type: { in: ['album', 'music', 'podcast'] },
-          status: 'active',
-          markedDead: false,
-          blocked: false
-        },
-          select: {
-            id: true,
-            title: true,
-            artist: true,
-            description: true,
-            image: true,
-            lastFetched: true,
-            oldestItemPubdate: true,
-            createdAt: true,
-            originalUrl: true,
-            Track: {
-              where: {
-                audioUrl: { not: '' }
-              },
-              orderBy: [
-                { trackOrder: 'asc' },
-                { publishedAt: 'asc' },
-                { createdAt: 'asc' }
-              ],
-              select: {
-                id: true,
-                title: true,
-                duration: true,
-                audioUrl: true,
-                trackOrder: true,
-                publishedAt: true
-              }
-            }
-          },
-          orderBy: [
-            { title: 'asc' }
-          ]
-        });
-
-      // Filter out albums already in GUID results to get artist-only matches,
-      // and drop blacklisted feeds (e.g. Henrik Flyman's dead Wavlake mirrors)
-      // so they don't reappear under "More from Artist" via name matching.
-      const guidIds = new Set(relatedFeeds.map(f => f.id));
-      artistOnlyFeeds = allArtistFeeds.filter(feed => !guidIds.has(feed.id) && keepFeed(feed));
-
-      console.log(`✅ Found ${relatedFeeds.length} GUID-matched albums, ${artistOnlyFeeds.length} additional artist-matched albums`);
-    }
-
     // Helper function to convert duration to MM:SS format
     const formatDurationToString = (duration: number | null | string | undefined): string => {
       if (!duration) return '0:00';
@@ -1039,7 +1049,8 @@ async function loadPublisherData(publisherId: string) {
     // Convert to expected format
     const data = {
       publisherInfo: {
-        name: publisherInfo?.name || publisherFeed.title || publisherId,
+        // The artist, as on the artist card: a publisher feed's own title can be "Longy - Everything" or "Albums".
+        name: publisherInfo?.name || decodeHtmlEntities(publisherFeed.artist || publisherFeed.title || publisherId),
         description: publisherFeed.description || `${albums.length} releases`,
         image: feedImage || publisherFeed.image || null, // Use XML image, fallback to database image
         publisherFeedImage: feedImage || publisherFeed.image || null, // Explicit publisher feed image with fallback

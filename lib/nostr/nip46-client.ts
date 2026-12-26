@@ -5,14 +5,14 @@
  * Protocol: https://github.com/nostr-protocol/nips/blob/master/46.md
  */
 
-import { Event, getEventHash, EventTemplate, finalizeEvent } from 'nostr-tools';
+import { Event, getEventHash, EventTemplate, finalizeEvent, verifyEvent } from 'nostr-tools';
 import { nip44 } from 'nostr-tools';
 import { paceRequest } from './nip46-pacing';
 import { PAIRING_LIMIT_MS, accountKey, OldSignInError, readSignerEvent, SignerAccountError, SignerKeyError, WrongSignerError, type SignerMessage } from './nip46-pairing';
 import { NostrClient } from './client';
 import { RelayManager } from './relay';
 import { SignerRelays, SignerRequestError, refusedRequestError, replyOutgrowsRequest } from './nip46-relays';
-import { saveNIP46Connection, getOrCreateAppKeyPair, NIP46Connection, ensureAppKeysLoaded } from './nip46-storage';
+import { saveNIP46Connection, renewNIP46Connection, getOrCreateAppKeyPair, NIP46Connection, ensureAppKeysLoaded } from './nip46-storage';
 import { publicKeyToNpub, hexToBytes } from './keys';
 import { isIOS } from '@/lib/utils/device';
 
@@ -181,6 +181,24 @@ export class NIP46Client {
     if (this.connection && saved.proven) this.connection.proven = true;
   }
 
+  /**
+   * Ask the signer for its account. The right answer starts the 7 days of the saved connection
+   * again. A restore alone is no answer: except for a bunker:// link it only opens the relay.
+   * Do not make a page wait for this: a signer app on a phone may sleep.
+   */
+  async renewIfAnswered(): Promise<void> {
+    const connection = this.connection;
+    if (!connection || !this.signerRelays?.alive) return;
+    const account = await this.sendRequest('get_public_key', []).then(accountKey).catch(() => null);
+    if (account === connection.pubkey) renewNIP46Connection(connection);
+  }
+
+  /** A signature of this account also says that its signer is in use: one that slept at the page load answers only now. */
+  private inUse(event: Event): Event {
+    if (this.connection && event.pubkey === this.connection.pubkey && verifyEvent(event)) renewNIP46Connection(this.connection);
+    return event;
+  }
+
   /** Open a pairing for `token`, until the signer returns it or the time is up. */
   private startPairing(token: string): void {
     if (!token) throw new Error('This connection link has no secret, so the signer cannot be recognised. Make a new link.');
@@ -296,10 +314,10 @@ export class NIP46Client {
       } catch (err) {
         console.error('❌ NIP-46: Failed to parse bunker:// URI as last resort:', err);
       }
-      throw new Error(`Failed to extract relay URL from bunker:// URI: ${this.connection.signerUrl}`);
+      throw new Error('Failed to extract relay URL from bunker:// URI'); // Never quote the link: it carries its secret
     }
 
-    throw new Error(`Invalid relay URL: ${this.connection.signerUrl}. Expected wss://, nostrconnect://, or bunker:// URI.`);
+    throw new Error('Invalid relay URL. Expected wss://, nostrconnect://, or bunker:// URI.');
   }
 
   /**
@@ -385,9 +403,8 @@ export class NIP46Client {
         const connectTimeout = bunkerInfo.secret ? undefined : 25000;
         const connectPromise = this.sendRequest('connect', connectParams);
 
-        let response: any;
         if (connectTimeout) {
-          response = await Promise.race([
+          await Promise.race([
             connectPromise,
             new Promise((_, reject) =>
               setTimeout(() => reject(new Error(
@@ -398,9 +415,9 @@ export class NIP46Client {
             ),
           ]);
         } else {
-          response = await connectPromise;
+          await connectPromise;
         }
-        this.debugLog('✅ NIP-46: Connect request acknowledged by signer:', response);
+        this.debugLog('✅ NIP-46: Connect request acknowledged by signer'); // Its answer may be the secret
 
         // Mark as connected after successful connect
         if (this.connection) {
@@ -836,7 +853,6 @@ export class NIP46Client {
         // Debug: Log what we're checking
         this.debugLog('🔍 NIP-46: Checking relay connection status:', {
           relayUrl: relayUrl,
-          signerUrl: this.connection.signerUrl,
           hasRelayUrlField: !!(this.connection as any).relayUrl,
           relayUrlField: (this.connection as any).relayUrl,
         });
@@ -902,7 +918,7 @@ export class NIP46Client {
       signerPubkey: signerPubkey.slice(0, 16) + '...',
       appPubkey: appPubkey.slice(0, 16) + '...',
       pendingRequestsCount: this.pendingRequests.size,
-      fullRequest: JSON.stringify(request, null, 2),
+      paramCount: params.length, // Not their text: `connect` carries the secret of the link
       note: 'This ID will be used to match the response. Make sure response.id matches exactly.',
     });
 
@@ -958,7 +974,7 @@ export class NIP46Client {
             lastEventReceived: this.lastEventTime > 0 ? `${Math.floor((Date.now() - this.lastEventTime) / 1000)}s ago` : 'never',
             pendingRequestsCount: this.pendingRequests.size,
             subscriptionActive: !!this.relaySubscription,
-            relayUrl: this.connection?.signerUrl,
+            relays: this.getRelayUrls(),
             warning: this.eventCounter === 0 
               ? '⚠️ No events received at all - subscription might not be working'
               : this.lastEventTime > 0 && Date.now() - this.lastEventTime > 60000
@@ -1193,16 +1209,16 @@ export class NIP46Client {
           const invalidRelays = publishRelays.filter(relay => !relay.startsWith('wss://') && !relay.startsWith('ws://'));
           if (invalidRelays.length > 0) {
             console.error('❌ NIP-46: Invalid relay URLs detected in publishRelays!', {
-              invalidRelays,
-              allRelays: publishRelays,
+              invalidRelays: invalidRelays.length, // Not their text: a bunker:// link carries its secret
+              allRelays: publishRelays.length,
               primaryRelay,
             });
             // Fix invalid relays by using getRelayUrl() or parsing bunker:// URIs
             publishRelays = publishRelays.map(relay => {
               if (relay.startsWith('bunker://')) {
-                console.warn(`⚠️ NIP-46: Found bunker:// URI in publishRelays, fixing: ${relay}`);
+                console.warn(`⚠️ NIP-46: Found bunker:// URI in publishRelays, fixing it`);
                 const fixedRelay = this.getRelayUrl();
-                this.debugLog(`✅ NIP-46: Fixed relay URL: ${relay} -> ${fixedRelay}`);
+                this.debugLog(`✅ NIP-46: Fixed relay URL: ${fixedRelay}`);
                 return fixedRelay;
               }
               if (!relay.startsWith('wss://') && !relay.startsWith('ws://')) {
@@ -1289,7 +1305,7 @@ export class NIP46Client {
               value: tag[1]?.slice(0, 16) + '...',
               fullTag: tag,
             })),
-            relayUrl: this.connection?.signerUrl,
+            relays: this.getRelayUrls(),
             eventPubkey: requestEvent.pubkey.slice(0, 16) + '...',
             subscriptionActive: !!this.relaySubscription,
             pendingRequestsCount: this.pendingRequests.size,
@@ -1578,8 +1594,8 @@ export class NIP46Client {
         hasSecret: !!this.connection.token,
       });
 
-      const connectResult = await this.sendRequest('connect', connectParams);
-      this.debugLog('✅ NIP-46: Connect request acknowledged:', connectResult);
+      await this.sendRequest('connect', connectParams);
+      this.debugLog('✅ NIP-46: Connect request acknowledged'); // Its answer may be the secret
 
       // Step 2: Get the user's public key
       return this.signedInAs(await this.sendRequest('get_public_key', []));
@@ -1590,11 +1606,10 @@ export class NIP46Client {
       // Provide helpful error message
       throw new Error(
         `Bunker connection failed: ${errorMessage}\n\n` +
-        'Please ensure:\n' +
-        '1. Amber app is open on your device\n' +
-        '2. Amber is connected to the relay: ' + this.getRelayUrl() + '\n' +
-        '3. Approve the connection request when it appears in Amber\n' +
-        '4. The secret in the bunker:// URI is correct'
+        'Please check:\n' +
+        '1. Your signer is running and connected to the relay: ' + this.getRelayUrl() + '\n' +
+        '2. You approved the connection request, if your signer shows one\n' +
+        '3. The bunker:// link is new. A link can work only once and only for a short time, so you may need to make a new link in your signer'
       );
     }
   }
@@ -1949,7 +1964,7 @@ export class NIP46Client {
       // Validate the event structure
       if (fullSignedEvent.sig && typeof fullSignedEvent.sig === 'string' && fullSignedEvent.sig.length >= 64 && /^[a-f0-9]+$/i.test(fullSignedEvent.sig)) {
         this.debugLog('✅ NIP-46: Full event signature is valid, returning complete event from signer');
-        return fullSignedEvent as Event;
+        return this.inUse(fullSignedEvent as Event);
       } else {
         console.warn('⚠️ NIP-46: Full event from signer has invalid signature, falling back to reconstruction:', {
           sigLength: fullSignedEvent.sig?.length,
@@ -2010,7 +2025,7 @@ export class NIP46Client {
       note: 'Compare this structure with working app examples (like the kind 30315 event you showed) to ensure format matches.',
     });
 
-    return signedEvent;
+    return this.inUse(signedEvent);
   }
 
   /**
@@ -2119,7 +2134,8 @@ export class NIP46Client {
 /**
  * The client of a saved sign-in, connected and proved to hold `account`. Every restore
  * comes through here: one that fails leaves no client with open sockets behind, and one
- * without `proven` is refused, unless its `bunker://` signer answers now.
+ * without `proven` is refused, unless its `bunker://` signer answers now. One that works asks
+ * the signer in the background, and its answer starts the 7 days of the saved connection again.
  */
 export async function restoreSigner(saved: NIP46Connection, account: string | null | undefined): Promise<NIP46Client> {
   if (!saved.proven && !saved.signerUrl.startsWith('bunker://')) throw new OldSignInError();
@@ -2128,6 +2144,7 @@ export async function restoreSigner(saved: NIP46Connection, account: string | nu
     await client.restore(saved, account);
     await client.authenticate();
     if (!client.getConnection()?.proven) throw new OldSignInError();
+    void client.renewIfAnswered();
     return client;
   } catch (error) {
     await client.disconnect().catch(() => {});

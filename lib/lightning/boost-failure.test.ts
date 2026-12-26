@@ -23,6 +23,10 @@ const REAL_MESSAGES: Array<[string, string, boolean]> = [
   ['Network error - check your connection', 'network', false],
   // BoostButton guards
   ['No Value4Value configuration found for this track', 'no-v4v-config', false],
+  ['Keysend is not supported by your wallet. Try Alby via NWC.', 'keysend-unsupported', true],
+  ["Your wallet doesn't support keysend payments. This artist only accepts keysend. Try Alby.", 'keysend-unsupported', true],
+  ["Your wallet doesn't support keysend. This artist only accepts keysend payments. Try Alby.", 'keysend-unsupported', true],
+  // The wording until 2026-12-25: stored reports and pages that are still open carry it.
   ['Keysend is not supported by your wallet. Try Alby or Coinos via NWC.', 'keysend-unsupported', true],
   ['Lightning Address payment failed: bad callback', 'lnurl-error', false],
 ];
@@ -71,7 +75,7 @@ test('keysend-unsupported still matches the phrasings wallets actually use', () 
   for (const message of [
     'Keysend not supported',
     "Your wallet doesn't support keysend",
-    'Keysend is not supported by your wallet. Try Alby or Coinos via NWC.',
+    'Keysend is not supported by your wallet. Try Alby via NWC.',
     'keysend not implemented',
     'pay_keysend not implemented',
   ]) {

@@ -39,6 +39,25 @@ const SINGLE: Split[] = [
   { name: 'TheArtistWhoseNameNeverEndsAndHasNoSpaces', address: 'an-extremely-long-wallet-name-for-layout-tests@example.invalid', split: 100, type: 'lnaddress' },
 ];
 
+// The report of 2026-12-24 (an iPhone 11): one recipient, and Cancel and Send cut off at the bottom.
+const REPORT_ONE: Split[] = [{ name: 'Abi Muir', address: 'abimuir@xmpl.invalid', split: 100, type: 'lnaddress' }];
+
+const MANY: Split[] = Array.from({ length: 12 }, (_, i) => ({
+  name: `Recipient ${i + 1}`,
+  address: `recipient${i + 1}@xmpl.invalid`,
+  split: i === 0 ? 45 : 5,
+  type: 'lnaddress',
+}));
+
+const SPLITS: Record<BoostModalCase, Split[]> = {
+  splits: REPORTED,
+  long: LONG,
+  single: SINGLE,
+  lnaddress: [],
+  report: REPORT_ONE,
+  many: MANY,
+};
+
 // The dialog is portaled to <body>, but React events still bubble through the
 // React tree, so a capture handler here sees its clicks first. It swallows the
 // Send button's: with a wallet connected on this origin the dialog opens without
@@ -53,8 +72,8 @@ function blockSend(e: MouseEvent) {
 }
 
 export default function BoostModalFixture({ variant }: { variant: BoostModalCase }) {
-  const valueSplits =
-    variant === 'splits' ? REPORTED : variant === 'long' ? LONG : variant === 'single' ? SINGLE : [];
+  // A feed id shows the "Post this boost to Nostr" row, as every real page does. No request is made for it.
+  const isReport = variant === 'report' || variant === 'many';
 
   return (
     <div className="min-h-screen p-4 text-white" data-boost-fixture={variant} onClickCapture={blockSend}>
@@ -63,9 +82,10 @@ export default function BoostModalFixture({ variant }: { variant: BoostModalCase
           opens the boost dialog. */}
       <BoostButton
         autoOpen
-        trackTitle="Kulture Collection (Live at the Lodge)"
-        artistName="The Doerfels"
-        valueSplits={valueSplits}
+        trackTitle={isReport ? 'Abi Muir' : 'Kulture Collection (Live at the Lodge)'}
+        artistName={isReport ? 'Abi Muir' : 'The Doerfels'}
+        feedId={isReport ? 'sandbox-feed' : undefined}
+        valueSplits={SPLITS[variant]}
         lightningAddress={
           variant === 'lnaddress'
             ? 'averyveryverylongwalletnamewithoutanybreaksatall@example.invalid'

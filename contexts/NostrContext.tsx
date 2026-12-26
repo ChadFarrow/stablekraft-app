@@ -5,7 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip65';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
-import { PROVED_ACCOUNT_KEY, PROVE_LIMIT_MS, SIGN_IN_AGAIN, savedSignIn } from '@/lib/nostr/signer-sign-in';
+import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, clearUnusedConnections, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
 export interface NostrUser {
@@ -41,6 +41,16 @@ const NostrContext = createContext<NostrContextType>({
 
 const NOSTR_USER_KEY = 'nostr_user';
 
+/** Ask this after each wait, before a write: a log out, here or in another tab, may have ended the sign-in meanwhile. */
+function stillSignedIn(account: string): boolean {
+  try {
+    const now = JSON.parse(localStorage.getItem(NOSTR_USER_KEY) || 'null')?.nostrPubkey;
+    return !!now && (normalizePubkey(now) ?? now) === (normalizePubkey(account) ?? account);
+  } catch {
+    return false;
+  }
+}
+
 export function NostrProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<NostrUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -55,7 +65,21 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const loginType = user?.loginType;
-    if (loginType !== 'nip46' && loginType !== 'nsecbunker') return;
+    const account = user?.nostrPubkey;
+    if (!account || (loginType !== 'nip46' && loginType !== 'nsecbunker')) return;
+
+    // The saved signer ends after 7 days without use, and a visit is use. Most visits ask the
+    // signer nothing and do not even restore it, so ask it here: once a day, once an hour while it is silent.
+    const keepSigner = async () => {
+      const { takeRenewalTurn } = await import('@/lib/nostr/nip46-storage');
+      if (!takeRenewalTurn(account)) return;
+      const { getUnifiedSigner } = await import('@/lib/nostr/signer');
+      const client = getUnifiedSigner().getNIP46Client();
+      if (client) await client.renewIfAnswered();
+      else await getUnifiedSigner().ensureInitialized(); // A restore asks by itself
+    };
+    const keep = () => void keepSigner().catch((err) => console.warn('⚠️ Could not renew the saved signer:', err));
+    keep();
 
     const handleVisibilityChange = async () => {
       if (document.visibilityState !== 'visible') return;
@@ -73,6 +97,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           const { toast } = await import('@/components/Toast');
           toast.success('Signer reconnected', { duration: 2500 });
         }
+        keep();
       } catch (err) {
         console.warn('NIP-46 reconnect attempt failed:', err);
         const { toast } = await import('@/components/Toast');
@@ -92,7 +117,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [user?.loginType]);
+  }, [user?.loginType, user?.nostrPubkey]);
 
   // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts). Move plain
   // copies from before that on load, signed in or not; a no-op when there are none.
@@ -164,10 +189,11 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id, user?.nostrPubkey, user?.loginType, (user?.relays || []).join(',')]);
 
   // Logout
+  const shownAccount = useRef<string | undefined>(undefined);
+  shownAccount.current = user?.nostrPubkey;
   const logout = useCallback(() => {
-    localStorage.removeItem(NOSTR_USER_KEY);
-    localStorage.removeItem('nostr_login_type'); // Remove login type
-    localStorage.removeItem(PROVED_ACCOUNT_KEY);
+    document.dispatchEvent(new Event('nlLogout')); // nostr-login ends its own signer first, when it is loaded
+    clearSignIn(shownAccount.current); // The user, the login type and the saved signer connection
     clearStoredUserRelays(); // Clear NIP-65 relay list
     setUser(null);
 
@@ -178,13 +204,6 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
       });
     }).catch(err => {
       console.warn('Failed to import signer module on logout:', err);
-    });
-
-    // Clear saved NIP-46 connection data from localStorage
-    import('@/lib/nostr/nip46-storage').then(({ clearNIP46Connection }) => {
-      clearNIP46Connection();
-    }).catch(err => {
-      console.warn('Failed to clear NIP-46 connection on logout:', err);
     });
 
     // Call logout API
@@ -205,6 +224,8 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     if (ask) {
       const { proveSavedSignIn } = await import('@/lib/nostr/signer-reconnect');
       if (await proveSavedSignIn(account, PROVE_LIMIT_MS)) return savedSignIn(account, loginType) === 'holds';
+      // Signed out in another tab meanwhile, or signed in there with another account: nothing to end.
+      if (!stillSignedIn(account)) return false;
     }
     const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
     const ended = await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => null);
@@ -279,6 +300,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           console.error('❌ NostrContext: Failed to parse user data:', parseError);
         }
       } else {
+        clearUnusedConnections();
         if (process.env.NODE_ENV === 'development') {
           console.log('ℹ️ NostrContext: No stored user found');
         }
@@ -330,6 +352,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           if (storedLoginType && !data.user.loginType) {
             data.user.loginType = storedLoginType;
           }
+          if (!stillSignedIn(user.nostrPubkey)) return;
           setUser(data.user);
           localStorage.setItem(NOSTR_USER_KEY, JSON.stringify(data.user));
         }
@@ -412,6 +435,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
           if (currentLoginType && !data.user.loginType) {
             data.user.loginType = currentLoginType;
           }
+          if (!stillSignedIn(user.nostrPubkey)) return;
           setUser(data.user);
           localStorage.setItem(NOSTR_USER_KEY, JSON.stringify(data.user));
         }

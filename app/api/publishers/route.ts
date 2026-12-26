@@ -1,6 +1,9 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { corsHeaders } from '@/lib/cors';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
+import { byHandoverThenAge } from '@/lib/feeds/publisher-handover';
 import { generateAlbumSlug } from '@/lib/url-utils';
 
 export async function GET(request: NextRequest) {
@@ -32,10 +35,13 @@ export async function GET(request: NextRequest) {
       }
     });
 
+    // An artist with more than one publisher feed gets one card: the first row below.
+    publisherFeeds.sort(byHandoverThenAge);
+
     console.log(`📊 Found ${publisherFeeds.length} publisher feeds`);
 
     // Get all album feeds with track counts and images, grouped by artist
-    const albumFeeds = await prisma.feed.findMany({
+    const allAlbumFeeds = await prisma.feed.findMany({
       where: {
         type: { in: ['album', 'music'] },
         status: 'active',
@@ -57,6 +63,9 @@ export async function GET(request: NextRequest) {
         updatedAt: 'desc'
       }
     });
+
+    // Count what the artist page shows: one copy of an album that is on two hosts.
+    const albumFeeds = visibleCopies(allAlbumFeeds, await getSupersededCopies());
 
     console.log(`📊 Found ${albumFeeds.length} album feeds`);
 

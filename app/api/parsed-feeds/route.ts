@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { corsHeaders } from '@/lib/cors';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
 import { prisma } from '@/lib/prisma';
 
 export async function GET(request: Request) {
@@ -8,7 +10,7 @@ export async function GET(request: Request) {
     console.log('🔍 Database Parsed Feeds API: Getting all feeds with metadata');
     
     // Get all feeds from database with their tracks (excluding test feeds)
-    const feeds = await prisma.feed.findMany({
+    const allFeeds = await prisma.feed.findMany({
       where: {
         type: {
           notIn: ['test'] // Exclude test feeds from main parsed-feeds API
@@ -33,6 +35,8 @@ export async function GET(request: Request) {
       ]
     });
     
+    const feeds = visibleCopies(allFeeds, await getSupersededCopies());
+
     console.log(`📊 Loaded ${feeds.length} feeds from database for parsed-feeds API`);
     
     // Transform database feeds to match the expected parsed-feeds format

@@ -3,6 +3,9 @@ import { isForceRefresh } from '@/lib/admin-route-policy';
 import { compressedJson } from '@/lib/compressed-json';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 import { albumFeedSelect, feedToAlbum } from '@/lib/catalog/album-shape';
+import { getSupersededCopies } from '@/lib/catalog/superseded-copies';
+import { visibleCopies } from '@/lib/catalog/self-hosted-first';
+import { oneTilePerFeed } from '@/lib/catalog/one-tile-per-feed';
 import { prisma } from '@/lib/prisma';
 import { getPlaylistUrls, getAllPlaylistIds } from '@/lib/playlist/configs';
 import { getBlacklistedFeedIds, BLACKLISTED_FEED_URLS, isBowlAfterBowlPodcastEntry, isHenrikFlymanWavlakeMirror } from '@/lib/feed-exclusions';
@@ -199,6 +202,8 @@ export async function GET(request: Request) {
     // the error still surfaces at the await site, where the outer try/catch
     // takes it. Standard idiom for a deliberately-early-started promise.
     msoPublishersPromise.catch(() => {});
+    // Started early for the same reason; it never rejects.
+    const supersededPromise = getSupersededCopies();
 
     // Served from memory; Postgres is asked only for a fingerprint every 15 minutes,
     // and re-read in full only when that changes (or every 6 hours). See
@@ -272,56 +277,29 @@ export async function GET(request: Request) {
           return !msoArtistKeys.has(artistKey);
         });
 
-    // Deduplicate albums with same title and artist (keep the one with more tracks or from preferred source)
-    const deduplicatedAlbums = (() => {
-      const seen = new Map<string, typeof msoFilteredAlbums[0]>();
-
-      for (const album of msoFilteredAlbums) {
-        // Create a key from normalized title + artist
-        const key = `${album.title?.toLowerCase().trim()}|${album.artist?.toLowerCase().trim()}`;
-        const existing = seen.get(key);
-
-        if (!existing) {
-          seen.set(key, album);
-        } else {
-          // Keep the one with more tracks, or prefer non-Wavlake (artist's own site) as tiebreaker
-          const existingTrackCount = existing.tracks?.length || 0;
-          const newTrackCount = album.tracks?.length || 0;
-          const existingIsWavlake = existing.feedUrl?.includes('wavlake.com');
-          const newIsWavlake = album.feedUrl?.includes('wavlake.com');
-
-          // Prefer more tracks, then non-Wavlake (artist's own hosting) as tiebreaker
-          const shouldReplace =
-            newTrackCount > existingTrackCount ||
-            (existingIsWavlake && !newIsWavlake && newTrackCount >= existingTrackCount);
-
-          if (shouldReplace) {
-            if (process.env.NODE_ENV === 'development') {
-              console.log(`🔄 Dedup: Replacing "${existing.title}" (${existingTrackCount} tracks, wavlake: ${existingIsWavlake}) with (${newTrackCount} tracks, wavlake: ${newIsWavlake})`);
-            }
-            seen.set(key, album);
-          } else if (process.env.NODE_ENV === 'development') {
-            console.log(`🔄 Dedup: Keeping "${existing.title}" (${existingTrackCount} tracks), skipping duplicate (${newTrackCount} tracks)`);
-          }
-        }
-      }
-
-      return Array.from(seen.values());
-    })();
-
-    // Filter out playlist feeds, blacklisted feeds, and podcast feeds from album grid
-    const playlistUrls = getPlaylistUrls();
-    const playlistIds = getAllPlaylistIds();
+    // Feeds that no list shows leave before the copies are compared. After it, such a feed could win
+    // against the copy that is shown, and then the album was gone.
     const blacklistedIds = getBlacklistedFeedIds();
-    const nonPlaylistAlbums = deduplicatedAlbums.filter(album =>
-      !playlistIds.includes(album.id) &&
+    const showableAlbums = msoFilteredAlbums.filter(album =>
       !blacklistedIds.includes(album.id) &&
-      album.type !== 'podcast' &&
-      (!album.feedUrl || !playlistUrls.includes(album.feedUrl)) &&
       (!album.feedUrl || !BLACKLISTED_FEED_URLS.includes(album.feedUrl)) &&
       // Henrik Flyman pulled all his music off Wavlake (self-hosts at
       // henrikflyman.com) — treat any of his lingering Wavlake mirrors as dead.
       !isHenrikFlymanWavlakeMirror({ artist: album.artist, feedUrl: album.feedUrl })
+    );
+
+    // An album on Wavlake and on another host: one copy, by the shared rule (lib/catalog/self-hosted-first.ts).
+    const superseded = await supersededPromise;
+    // Copies on the same side (Wavlake, or the other hosts): one tile for each feed (lib/catalog/one-tile-per-feed.ts).
+    const deduplicatedAlbums = oneTilePerFeed(visibleCopies(showableAlbums, superseded), superseded);
+
+    // Filter out playlist feeds and podcast feeds from album grid
+    const playlistUrls = getPlaylistUrls();
+    const playlistIds = getAllPlaylistIds();
+    const nonPlaylistAlbums = deduplicatedAlbums.filter(album =>
+      !playlistIds.includes(album.id) &&
+      album.type !== 'podcast' &&
+      (!album.feedUrl || !playlistUrls.includes(album.feedUrl))
     );
 
     // Apply filtering

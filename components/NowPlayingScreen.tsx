@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAudio, useAudioTime } from '@/contexts/AudioContext';
 import { SkipBack, SkipForward, Play, Pause, Shuffle, Repeat, ChevronDown, Zap, Share2 } from 'lucide-react';
+import SignalLine from '@/components/SignalLine';
 import { toast } from '@/components/Toast';
 import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
 import { adjustColorBrightness, ensureGoodContrast } from '@/lib/color-utils';
@@ -29,6 +30,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
   const {
     currentPlayingAlbum,
     isPlaying,
+    signalState,
     currentTrackIndex,
     isShuffleMode,
     repeatMode,
@@ -814,9 +816,10 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
           </div>
 
           {/* Time Labels */}
-          <div className="flex justify-between text-sm opacity-60 mt-2">
-            <span>{formatTime(shownTime)}</span>
-            <span>{formatTime(duration)}</span>
+          <div className="flex justify-between gap-3 text-sm mt-2">
+            <span className="opacity-60">{formatTime(shownTime)}</span>
+            <SignalLine state={signalState} className="text-center" />
+            <span className="opacity-60">{formatTime(duration)}</span>
           </div>
         </div>
 

@@ -57,15 +57,19 @@ test('AudioContext skips an unplayable track on purpose, and keeps the phone toa
   const src = readFileSync(new URL('../contexts/AudioContext.tsx', import.meta.url), 'utf8');
   const playAlbum = src.slice(src.indexOf('const playAlbum = async'), src.indexOf('// Play shuffled track function'));
   assert.ok(playAlbum.length > 1000, 'playAlbum not found');
-  // Both failure exits of playAlbum (background transition and full playback) go through the skip.
-  const skips = playAlbum.match(/skipUnplayableTrack\(/g) || [];
-  assert.ok(skips.length >= 2, `expected the skip in both failure exits of playAlbum, found ${skips.length}`);
-  assert.match(playAlbum, /classifyPlaybackFailure\(/);
+  // Both failure exits of playAlbum (background transition and full playback) go through the check
+  // that tells a dead file from a lost signal (docs/signal-wait.md), and a dead file is skipped.
+  const exits = playAlbum.match(/await afterFailedAttempts\(/g) || [];
+  assert.ok(exits.length >= 2, `expected the check in both failure exits of playAlbum, found ${exits.length}`);
+  const check = src.slice(src.indexOf('const afterFailedAttempts = async'), src.indexOf('const attemptAudioPlayback'));
+  assert.match(check, /classifyPlaybackFailure\(/);
+  const dead = src.slice(src.indexOf('const signalDead = '), src.indexOf('const holdPlace = '));
+  assert.match(dead, /skipUnplayableTrack\(/, 'a dead file is no longer skipped');
   // "Tap the play button once more" must not show for a dead file.
   const tapAgain = playAlbum.indexOf('Tap the play button once more');
   assert.ok(tapAgain > 0, 'the autoplay toast is gone');
   const before = playAlbum.slice(Math.max(0, tapAgain - 600), tapAgain);
-  assert.match(before, /unplayable/, 'the autoplay toast is not gated on the failure kind');
+  assert.match(before, /outcome !== 'blocked'\) return/, 'the autoplay toast is not gated on the failure kind');
   // Every attempt function records its error name for the classification.
   for (const fn of ['const attemptAudioPlayback', 'const attemptSeamlessPlayback', 'const attemptPingPongPlayback']) {
     const start = src.indexOf(fn);
@@ -89,7 +93,10 @@ test('every failed-track skip counts toward the same stop, and the skip flag nev
   );
   const handleError = src.slice(src.indexOf('const handleError = (event: Event)'), src.indexOf('// iOS-specific: Handle stalled event'));
   assert.ok(handleError.length > 500, 'handleError not found');
-  assert.match(handleError, /countFailedTrack\(/, 'the error-event skip does not count toward the stop');
+  // The error event has no skip of its own any more: it goes through the same check, and signalDead
+  // (above) skips and counts.
+  assert.match(handleError, /signalActionsRef\.current\?\.lost\(/, 'the error event does not reach the check');
+  assert.doesNotMatch(handleError, /playNextTrackRef/, 'a second skip would not count toward the stop');
   const skip = src.slice(src.indexOf('const skipUnplayableTrack'), src.indexOf('const attemptAudioPlayback'));
   assert.match(skip, /playbackSessionRef\.current !== sessionId\) return/, 'a stale playAlbum must not count or cancel the new session\'s skip');
   // The stop ends the play session, like cueTrackPaused: else the other skip (a pending

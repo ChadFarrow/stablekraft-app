@@ -242,9 +242,9 @@ test('no code outside nip46-app-keys reads or writes the plain app key storage k
   assert.deepEqual(offenders, []);
 });
 
-test('nothing writes a private key into nip46_pending_connection', () => {
+test('nothing writes a private key or the secret of the link into nip46_pending_connection', () => {
   const src = readFileSync(join(ROOT, 'components/Nostr/hooks/useNip46Connection.ts'), 'utf8');
   const block = src.slice(src.indexOf('const connectionInfo = {'), src.indexOf("sessionStorage.setItem('nip46_pending_connection'"));
   assert.ok(block.length > 0);
-  assert.ok(!/privateKey/.test(block), 'the pending-connection record must not carry the private key');
+  assert.ok(!/privateKey|token|secret/i.test(block), 'the pending-connection record is for the debug panel: a public key and a relay');
 });

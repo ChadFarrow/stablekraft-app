@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { declaredGuidFields } from '@/lib/feeds/declared-guid';
 import { prisma } from '@/lib/prisma';
 import { parseRSSFeedWithSegments, calculateTrackOrder, applyParsedItemFields, detectTrackMediaType, staleValueResetFor } from '@/lib/rss-parser-db';
 import { syncOldestItemPubdate } from '@/lib/feed-pubdate';
@@ -23,7 +24,7 @@ export async function POST(
     // Find the feed
     const feed = await prisma.feed.findUnique({
       where: { id },
-      select: { id: true, originalUrl: true, title: true, image: true, guid: true }
+      select: { id: true, type: true, originalUrl: true, title: true, image: true, guid: true }
     });
 
     if (!feed) {
@@ -84,7 +85,7 @@ export async function POST(
           category: parsedFeed.category,
           podcastCategories: parsedFeed.podcastCategories || [],
           explicit: parsedFeed.explicit,
-          ...(parsedFeed.podcastGuid && { guid: parsedFeed.podcastGuid }),
+          ...(await declaredGuidFields(prisma, feed, parsedFeed.podcastGuid)),
           ...(parsedFeed.medium && { medium: parsedFeed.medium.toLowerCase() }),
           ...(parsedFeed.podcastImages && { podcastImages: parsedFeed.podcastImages as any }),
           ...channelPersonsFields(parsedFeed),

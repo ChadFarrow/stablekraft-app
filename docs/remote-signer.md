@@ -1,6 +1,6 @@
 # The remote signer (NIP-46): who it is, its relays, and what a relay refuses
 
-Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/signer-sign-in.ts` (`savedSignIn`), `settleOldSignIn` in `contexts/NostrContext.tsx`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
+Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/signer-sign-in.ts` (`savedSignIn`, `clearSignIn`), `settleOldSignIn` and `logout` in `contexts/NostrContext.tsx`, `lib/nostr/bunker-scan.ts`, `lib/nostr/bunker-qr.ts`, `components/Nostr/BunkerScanner.tsx`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
 
 ## Who the signer is
 
@@ -31,11 +31,46 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   cookie, with one line: "Please sign in again with your signer app." `savedSignIn` decides. A `bunker://` sign-in is
   asked first, for `PROVE_LIMIT_MS`, and stays when its signer answers for the same account. Extension, NIP-55 and
   NIP-05 sign-ins are not touched, and nothing but the sign-in is removed from the browser. The proof of a SIGN-IN is
-  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days. When the
+  `nostr_signer_proved_account`, not the saved connection: that one expires after 7 days without use. When the
   logout request gets no OK, the sign-in is left for the next load, because its cookie could not be ended. A signer
   that answers after the limit saves nothing: a request to it waits 120 s, and the sign-in has ended by then.
 - **Every restore goes through `restoreSigner`** (`nip46-client.ts`). It refuses a connection without `proven` and
   closes the client when the restore fails; before, each of five callers had its own copy and left the sockets open.
+- **The saved connection ends 7 days after its signer last answered for the account** (`renewNIP46Connection`; Chad,
+  2026-12-24: it stays as long as he uses the app). Until then it ended 7 days after the pairing, also with daily use.
+  - **`restoreSigner` asks the signer for its account, in the background** (`renewIfAnswered`). A restore alone is no
+    answer: `authenticate()` gives back the saved account when a relay is up. Amber (`addConnectDefaults` at f147ab8),
+    Clave (`LightSigner.swift`) and Bunker46 answer `get_public_key` without a prompt (their source, read 2026-12-24;
+    not run).
+  - **A page load does not restore the signer by itself.** `UnifiedSigner` starts when something first needs it, and
+    most visits sign nothing. So `NostrContext` asks on a visit, when the last answer is more than a day old
+    (`takeRenewalTurn`), and once an hour while the signer stays silent. Not on each load: a signer can show a prompt
+    for each question, or for each connection over a `bunker://` link without a secret.
+  - A signature that fits the account renews too, for a signer on a phone that slept at the page load.
+- **A renewal changes `expiresAt` in rows that are there, and nothing else.** Never call `saveNIP46Connection` after a
+  restore: an answer can come after a sign-out in another tab, and a save puts the connection back
+  (`signer-reconnect.ts` did, before its ping). The one save that stays is in `proveSavedSignIn`, to record the proof of
+  an old `bunker://` sign-in. A renewal needs `nostr_user` and a remote login type for the same account, and
+  the pairing that the next page load would restore. A row alone does not say that somebody is signed in: the row of
+  another account can stand beside the sign-in.
+- **A sign-out clears the saved signer connection, in one synchronous step** (`clearSignIn` in `signer-sign-in.ts`):
+  the user, the login type, the current connection, each row of that account in the per-account list, the record of an
+  open pairing, and what the `nostr-login` package saved for that account. A new place that holds a connection or a part
+  of a pairing link goes into that function and its test in the same PR. Three rules hold:
+  - the row of another account stays;
+  - nothing puts a connection back: an answer of the signer that comes after a sign-out, also one in another tab,
+    writes nothing (`renewNIP46Connection`, `proveSavedSignIn`, which also closes its client). `nostr-login` writes its
+    record itself, so `logout` ends its signer first, with the package's own event `nlLogout`. A profile answer that comes
+    late writes no user (`stillSignedIn` in `NostrContext.tsx`);
+  - the app's own NIP-46 key stays, encrypted (docs/secrets-at-rest.md): it belongs to the browser, not to a sign-in.
+- **A page load with nobody signed in clears every saved signer connection** (`clearUnusedConnections` in
+  `signer-sign-in.ts`, called by `NostrContext`): the current one, the per-account list of every account, and the records
+  of `nostr-login`. With somebody signed in it changes nothing. One row stays: a current connection that is less than 10
+  minutes old. The sign-in dialog of another tab looks for that row (`Nip46Connect.tsx`, every 2 s, and later in a
+  background tab), and without it that sign-in runs into its time limit. A new place for a connection goes into both
+  functions.
+- **When the connection has ended, the sign-in stays and nothing can sign.** `ReconnectResult.ended` says so: a retry
+  cannot help, so the toast has no "Reconnect" and the notice on /favorites opens the sign-in (`signer-ended`).
 - **The wallet backup is for a sign-in in which a signer signed for the account** (`backupAccess`, `SIGNED_LOGINS`: a
   list of the login types that may, so a new type has none until it is added). It also compares the account of the
   signer with the account of the backup, and `signAndPublish` checks the author of the signed event before it opens a
@@ -43,6 +78,32 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
 - **Only the signer names the account** (`signedInAs`). `restore(saved, account)` tells the client which account is
   signed in, and a signer that names another one ends the restore with `SignerAccountError`. A caller never writes the
   session's account into the connection; after a login it is the author of the event that the signer signed.
+
+## Scan a bunker:// link
+
+A web bunker shows its link as a QR code on a computer. On a phone, "Scan" beside the link field reads that code with the
+camera (Chad, 2026-12-24). The code comes from Boost Me Bitch (its #1038). Test: `lib/nostr/bunker-scan.test.ts` and
+`npm run e2e:bunker-scan`, where Chrome plays a clip as its camera. A real camera and its permission question are in no test.
+
+- **A found link takes the path of a pasted one** (`connectUri` in `LoginModal.tsx`): one connect, the same errors. It
+  accepts only `bunker://` with a key of 64 hex characters. For any other code, `nostrconnect://` too, one line says what
+  it is, and the camera stays on.
+- **One code, one attempt.** The code stays in view and its secret is good once, so the camera is off before the connect
+  starts. Do not move `stop()` after `onLink`.
+- **A scan says what it does.** It has no button press at the end, so a `role="status"` line outside the scanner says
+  "Connecting to your signer…", and the error box of the dialog is a `role="alert"`.
+- **Mounted is on, unmounted is off.** The cleanup of `Camera` stops the track. Every way out must unmount it: Stop, Back,
+  ✕, Escape, a found link, a page in the background, a camera that the phone takes away.
+- **No audio track, ever.** Asking for one moves iOS to its recording session, and the song stops.
+- **The picture and the text of a code stay on the phone.** No message quotes a code (it can be a private key), and nothing
+  logs, stores or sends it. The errors and debug lines of `nip46-client.ts` name the relays, never the link, the
+  parameters of a request or the answer to `connect`: each can hold the secret of the link.
+- **`camera=(self)` in `Permissions-Policy`** (`next.config.js`) is what lets the page ask at all. The camera also needs
+  https (or localhost).
+- **The reader is `qr`, an exact pin, on every browser**, because Safari has no `BarcodeDetector`. It loads when the camera
+  opens. It is plain JavaScript, so the CSP needs nothing for it. After an update of `qr`, run both tests.
+- **Phones and tablets only** (`canScan`), and not in the Android app: its manifest asks for no camera, so that needs a new
+  APK.
 
 ## Its relays
 
@@ -80,8 +141,9 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   plaintext above 65,535 bytes. No relay choice helps there; a smaller or split list is a change of the shared
   format, so it starts in PC20-Nostr.
 
-Tests: `lib/nostr/nip46-pairing.test.ts` and `E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay
-and two, a reload, the wallet backup, and the end of an old sign-in); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
+Tests: `lib/nostr/nip46-renewal.test.ts` (the 7 days, with a moved clock); `lib/nostr/nip46-pairing.test.ts` and
+`E2E_ONLY=pairing npm run e2e:signers` (who the signer is, over one relay and two, a reload, the wallet backup, the end
+of an old sign-in, and page loads on day 6, 12 and 20, and a page load in a second tab during a pairing); `lib/nostr/signer-sign-in.test.ts`; `lib/nostr/nip46-relays.test.ts`, `lib/nostr/favorites-sync-failure.test.ts`, and
 `E2E_ONLY=large npm run e2e:signers` — a stand-in for Amber that pairs from the link, two local relays, one with
 strfry's limit, and a list of 464 entries. It also drives each notice on /favorites and its button
 (`E2E_SCREENS=<folder>` saves screenshots).
