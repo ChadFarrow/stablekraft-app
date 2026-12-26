@@ -1429,10 +1429,7 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
   for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]] as const) {
     await p.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
     const over = () => p.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
-    await p.goto(`${APP}/favorites`);
-    await p.waitFor(`!!__sk.find('^(Tracks|Songs)', 'i', '[role=tab]')`, 60000, 'the tracks tab');
-    await sleep(1500);
-    await p.evaluate(`__sk.click('^(Tracks|Songs)', 'i', '[role=tab]')`);
+    await p.goto(`${APP}/favorites?tab=tracks`);
     const shown = await p.waitFor(`__sk.text().includes(${JSON.stringify(held.title)})`, 30000, 'the synced track').then(() => true, () => false);
     check(shown && !(await p.evaluate<boolean>(`__sk.text().includes(${JSON.stringify(wrong.title)})`)), `${name}: Favorites lists "${held.title}" and not "${wrong.title}"`);
     check((await over()) <= 0, `${name}: Favorites has no overflow`);
@@ -1584,7 +1581,10 @@ async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
     const since = (Date.now() - STARTED) / 1000;
     const lines = (text: string) => p.consoleLines.filter((l) => l.includes(text) && parseFloat(l) >= since);
     await p.goto(`${APP}/favorites`);
-    await until(() => lines(ends).length > 0, 60000, `the page to say "${ends}"`);
+    await until(() => lines(ends).length > 0, 40000, `the page to say "${ends}"`).catch((e) => {
+      console.log(p.consoleLines.slice(-30).join('\n').replace(/^/gm, '     | '));
+      throw e;
+    });
     await sleep(3000);
     return lines('older copy').join('\n');
   };
