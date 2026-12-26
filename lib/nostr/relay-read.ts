@@ -4,6 +4,7 @@ import {
   noteUnreachableRelays,
   partitionByRecentHealth,
 } from './relay-health';
+import { isNewerCopy, type RelayCopy } from './replaceable-copy';
 
 /** `wss://relay.damus.io/` → `relay.damus.io`, for the diagnostic line. */
 function short(url: string): string {
@@ -63,6 +64,20 @@ export interface TrustedRead {
    * looks exactly like the user having deleted everything.
    */
   trustworthy: boolean;
+  /**
+   * One row per relay that returned a copy authored by `pubkey`: the newest copy
+   * THAT relay holds. A relay that answered with nothing, failed, or was held
+   * back for health is not here. The old-copy rule (PC20-Nostr vector 35) reads
+   * these to find a relay that is behind; nothing here sends anything.
+   */
+  copies: RelayCopy<Event>[];
+  /**
+   * Every relay we were given connected and sent a real EOSE. Much stricter than
+   * `trustworthy`, which one relay with an event satisfies: it says that no relay
+   * holds a copy we did not see. A silent relay, a dead one and one held back for
+   * health each make it false.
+   */
+  everyRelayAnswered: boolean;
 }
 
 /**
@@ -80,7 +95,8 @@ export interface TrustedRead {
  *      could be changed by a custom verifier or a version bump.
  *   2. Otherwise the highest `created_at` wins — a relay that is merely behind,
  *      serving a real but stale version, looks exactly as reachable as one that
- *      is current.
+ *      is current. ON A TIE THE LOWEST `id` WINS (NIP-01, spec vector 33), so
+ *      the answer does not depend on which relay happened to answer first.
  *
  * Rule 1 must be applied at INTAKE rather than to the winner. A foreign event
  * with a high `created_at` would otherwise take the `best` slot and displace
@@ -94,8 +110,7 @@ export function preferAuthoredEvent(
   pubkey: string
 ): Event | null {
   if (candidate.pubkey !== pubkey) return best;
-  if (!best || candidate.created_at > best.created_at) return candidate;
-  return best;
+  return isNewerCopy(candidate, best) ? candidate : best;
 }
 
 /**
@@ -144,7 +159,7 @@ export async function readReplaceableEvent(opts: {
 }): Promise<TrustedRead> {
   const { pubkey, relays, filter } = opts;
   const timeoutMs = opts.timeoutMs ?? RELAY_QUERY_TIMEOUT_MS;
-  const empty: TrustedRead = { event: null, trustworthy: false };
+  const empty: TrustedRead = { event: null, trustworthy: false, copies: [], everyRelayAnswered: false };
   if (!pubkey || relays.length === 0) return empty;
 
   // Relays that failed us in the last few minutes, held back so they cannot
@@ -158,6 +173,7 @@ export async function readReplaceableEvent(opts: {
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   let best: Event | null = null;
+  const perRelay = new Map<string, Event>(); // the newest authored copy each relay returned
   let reached = 0; // relays that accepted a connection
   let answered = 0; // ...of those, the ones that sent a REAL eose in time
   const failed: string[] = []; // never connected, or connected and stayed silent
@@ -234,6 +250,8 @@ export async function readReplaceableEvent(opts: {
               eoseTimeout: eoseWait + 1_000,
               onevent(e: Event) {
                 best = preferAuthoredEvent(best, e, pubkey);
+                const mine = preferAuthoredEvent(perRelay.get(url) ?? null, e, pubkey);
+                if (mine) perRelay.set(url, mine);
               },
               oneose() {
                 answered += 1;
@@ -263,14 +281,16 @@ export async function readReplaceableEvent(opts: {
     }
 
     const event = best as Event | null;
+    const copies = [...perRelay].map(([relay, copy]) => ({ relay, event: copy }));
+    const everyRelayAnswered = failed.length === 0 && skipped.length === 0;
     if (!event) {
       // Trustworthy only if every relay we actually reached said "I have
       // nothing", and there was at least one. A bare timeout, a hung relay, or
       // no connectivity at all is not evidence of anything.
-      return { event: null, trustworthy: reached > 0 && answered === reached };
+      return { event: null, trustworthy: reached > 0 && answered === reached, copies, everyRelayAnswered };
     }
     // An event in hand is its own proof the query worked.
-    return { event, trustworthy: true };
+    return { event, trustworthy: true, copies, everyRelayAnswered };
   } catch {
     return empty;
   } finally {

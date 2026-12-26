@@ -34,6 +34,62 @@ Note: "This file used to state" names `CLAUDE.md`.
   legacy form stays mandatory — every list published before the revision writes items that way, and dropping the
   path makes them unresolvable rather than unlabelled → `favorites-cross-app`,
   [`pc20-favorites-feed-guid-migration.md`](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites-feed-guid-migration.md).
+- **The ITEM-FIRST item is READ, carried byte for byte, and never written here yet** (PC20-Nostr #59, rollout step 2).
+  `['i','podcast:item:guid:<item>',<NIP-73 URL hint or ''>,'podcast:guid:<feed>']` is the same entry as the
+  feed-first item — the pair — so it parses to an `item` node (`itemFirstOf`), projects under the feed it names,
+  and the reconcile matches it by that pair. Before 2026-12-13 it parsed as a `loose` node and projected as an
+  ORPHAN: `/api/favorites/sync-shared` then favorited whatever local track had that item guid, under any feed,
+  and the next publish appended a feed-first twin of the same pair beside it (`e2e:signers` item-first phase
+  reproduced both on the old code). Four places read an `i` tag by position and each needed it: the parser,
+  `bandOf` (band 3), band 3's grouping key (`namedFeedOf`: position 3, not 1) and the `k` derivation in BOTH
+  `tagsFromNodes` and `frameForCompare` (`entryKind`) — `tag[2] ?? tag[1]` does not fall back on the empty hint,
+  so a list of only item-first items lost `k podcast:item:guid`, and rule 5 must derive the same `k` or it
+  republishes on every load. **Only a two-element legacy tag is an orphan**: an item identifier with anything
+  after it (a URL hint, an unreadable position 3) is carried and never resolved by its item guid alone. **This
+  app originates item-first only at rollout step 4, after Chad's separate yes** — until then a new item is
+  written feed-first. Pins: the item-first tests in `favorites-single-list.test.ts`, conformance vectors 6, 26,
+  27, 32, `npm run e2e:signers` (`E2E_ONLY=item-first`).
+- **An entry that names its feed is matched by the PAIR, never by the item guid alone.** `Track.guid` is unique
+  in this database, but an item guid is unique only inside its feed, so the one row a guid finds can belong to
+  another album. `matchSharedTracks` (`lib/favorites/shared-track-match.ts`) requires the row's `Feed.guid` to
+  match (letter case ignored; the item guid byte for byte), with no guid-only fallback: a pair we cannot match
+  is reported unresolved. This applies to feed-first entries too, so a track whose feed has a null `Feed.guid`
+  no longer resolves from the list. Only an entry that names no feed (a legacy orphan) still matches by item
+  guid alone.
+- **Which copy is the list, and the `created_at` of the next one** (spec vector 33,
+  `lib/nostr/replaceable-copy.ts`). The read takes the highest `created_at` and, on a tie, the LOWEST `id`
+  (`preferAuthoredEvent` → `isNewerCopy`); before 2026-12-13 a tie went to whichever relay answered first. Both
+  publish paths sign with `nextListTime(read.updatedAt)`, which is `nextCreatedAt` = `max(now, read.created_at + 1)`,
+  so the conformance suite tests the rule that ships; before 2026-12-19 they signed with `now`, so a device whose clock ran behind could sign an event older than the one it read — the relay keeps the
+  newer, may still answer OK, and the published record then claims a list that never landed.
+- **An older copy on a relay gets the newest event back, UNCHANGED, and only when nothing is in doubt** (spec vector
+  35, the old-copy rule). A relay that was down at a publish keeps its old copy. `repairOlderCopies` in
+  `favorites-sync-client.ts` sends it the very event read: same `id`, `sig`, `created_at`, tags and `content`, no
+  signer call. **But the older copy can be the last good list**, when the newest one is a wipe by another app, and
+  the send destroys it. So `repairPlan` (`lib/nostr/favorites-privacy.ts`) sends to NO relay unless, on this same
+  read, every relay answered (`everyRelayAnswered`, much stricter than `trustworthy`), both halves of the newest list
+  are open, each older copy has no encrypted half or the same bytes, and the newest list keeps more than half of
+  what each older copy names (a feed that only places legacy items is not counted, a tag we cannot read is). An older encrypted half is never opened for this (that asks the signer), so a private
+  list whose encrypted half changed is not repaired. Neither is any list while one relay of the set is dead: a relay
+  with an old copy is a small fault, a wiped list is a big one.
+  - **A copy from an earlier read, or what this device saved, is no evidence**: the earlier read can have saved the
+    wipe. Until 2026-12-25 this app sent after every read with no comparison, and lost the list in both cases that
+    Reed Bender found on OnlyBoosts (ReedBTC/onlyboosts#5): 20 entries on a relay that was silent at first and a newer
+    wipe to 1; and 81, 2 and 3 encrypted entries on three relays.
+  - Right before the send the behind relays are read once more, and only the very copy that was compared is written
+    over: a signer can take a minute to open the list, and another app can publish in that time.
+  - The one call is in `publishSingleList`, where the relays already hold what this device would publish. A sync that
+    publishes sends its own list to every relay, and one that refused has a doubt already. The signed-in account and
+    the stored mode are asked again right before the send. Each (relay, event) goes once per page, and only to relays in the
+    read set (which is the publish set, so `dev:isolated` reaches loopback only).
+  - A relay that returned no copy is not sent anything: the rule covers an OLDER copy, not a missing one.
+  - Pins: `favorites-privacy.test.ts` (Reed 1, Reed 2), `relay-read.test.ts`, `replaceable-copy.test.ts`, conformance
+    vector 35, `npm run e2e:signers` (item-first: the send; old-copy: each doubt).
+- **No URL in what this app writes** (spec 5b705e1b). A feed entry is two elements, the feed-first item spends
+  position 2 on the item, and when item-first writing is turned on (step 4) its hint is `""`. A hint another
+  writer put there is carried byte for byte. **Size warning, not a rule:** a private list of more than 40,960 bytes
+  of plaintext makes an event over 65,536 bytes, strfry's default limit, so such relays refuse it. The 60,000-byte
+  refusal (`PRIVATE_PLAINTEXT_MAX`) stays the only cap.
 - **Rule 5 compares the read PUT THROUGH THIS WRITER'S OWN FRAMING, never as it arrived, and that is a different
   question from the digest.** The digest asks "did WE publish exactly this before"; rule 5 asks "does the RELAY
   already hold it" — and only the second notices another app editing the event, while a device that has never

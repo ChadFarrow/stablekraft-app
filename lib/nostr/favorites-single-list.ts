@@ -17,6 +17,12 @@
  * into a followed show and then republishes that. A position 2 we do not
  * recognise makes the whole entry unreadable rather than a feed favorite.
  *
+ * A third form, ITEM-FIRST, is READ and never written here (PC20-Nostr #59):
+ * `['i', 'podcast:item:guid:<item>', <URL hint or ''>, 'podcast:guid:<feed>']`.
+ * It is the same entry as the feed-first item — the pair — and is carried byte
+ * for byte, never converted back and never given a feed-first twin. This app
+ * starts writing it only after every reader ships, on a separate yes.
+ *
  * `medium` is the one thing still positional: it is a running value, applying
  * to every entry after it until the next `medium` tag. An entry before any
  * `medium` tag has an UNKNOWN medium and nothing may default it.
@@ -76,7 +82,7 @@
  * `i`/`k` in pairs sees an empty library rather than an error.
  */
 
-import type { Filter } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
 
 import {
   ITEM_KIND,
@@ -93,6 +99,7 @@ import {
   type FavoriteEntry,
 } from './pc20-identifiers';
 import { readReplaceableEvent } from './relay-read';
+import { nextCreatedAt, type RelayCopy } from './replaceable-copy';
 
 /**
  * Self-assigned, and unclaimed in the NIPs registry as of 2026-08-13.
@@ -148,22 +155,30 @@ export interface SingleListGroup {
 }
 
 /**
- * An item entry that NAMES ITS OWN FEED — the three-element form.
+ * An item entry that NAMES ITS OWN FEED, in either of its two forms.
  *
- * `['i', 'podcast:guid:<feedGuid>', 'podcast:item:guid:<itemGuid>']`. It is not
- * a member of the group above it and depends on nothing before it; moving it
- * changes nothing. This app originates one for every item it writes; one read
- * off the wire goes back byte for byte, so anything a newer writer parked past
- * position 2 survives.
+ *   - FEED-FIRST: `['i', 'podcast:guid:<feedGuid>', 'podcast:item:guid:<itemGuid>']`.
+ *     This app originates one for every item it writes.
+ *   - ITEM-FIRST: `['i', 'podcast:item:guid:<itemGuid>', <URL hint or ''>,
+ *     'podcast:guid:<feedGuid>']`. NIP-73's own layout — the identifier, then
+ *     its optional URL hint — with the feed the item needs after it. READ ONLY
+ *     here: this app never originates it (PC20-Nostr #59; writing it waits on a
+ *     separate yes, after every reader ships), and never converts one back.
+ *
+ * Both are the same entry — the (feed, item) pair — and neither is a member of
+ * the group above it or depends on anything before it; moving it changes
+ * nothing. One read off the wire goes back byte for byte, whichever form it is
+ * in, so a URL hint and anything a newer writer parked further on survive.
  *
  * Distinct from {@link LooseNode} because we CAN read it: both guids are known,
  * so it resolves, renders and matches a local row. `loose` means "no meaning
  * for this", which is a different claim about a different tag.
  */
 export interface ItemNode {
-  /** Bare feed guid, off position 1 of its OWN tag — never the entry above. */
+  /** Bare feed guid, off its OWN tag — position 1 feed-first, position 3
+   *  item-first — never the entry above. */
   feedGuid: string;
-  /** Bare item guid, off position 2. */
+  /** Bare item guid — position 2 feed-first, position 1 item-first. */
   itemGuid: string;
   medium?: string;
   /** The WHOLE tag as read. Never rebuilt from the two guids. */
@@ -267,6 +282,10 @@ export interface SingleList extends ParsedSingleList {
    * reordering would never be published. See `frameForCompare`.
    */
   tags: string[][];
+  /** Each relay's own newest copy, and whether every relay answered: what the
+   *  old-copy rule compares (`repairPlan` in `favorites-privacy.ts`). */
+  copies: RelayCopy<Event>[];
+  everyRelayAnswered: boolean;
 }
 
 /** The medium a node sits under — the running value at its position. */
@@ -330,7 +349,14 @@ function projectNodes(nodes: ListNode[]): {
     }
     // An item with no group above it is unplaceable, not unreadable: we know
     // exactly what it is and can still match it to a local row by its guid.
-    const guid = node.loose.tag[0] === 'i' ? parseItemGuid(node.loose.tag[1] ?? '') : null;
+    //
+    // ONLY THE TWO-ELEMENT LEGACY TAG IS AN ORPHAN. An item identifier with
+    // anything after it — a NIP-73 URL hint, or a fourth element we cannot read
+    // as a feed — is somebody else's tag we do not understand. Projecting it
+    // as an orphan resolves it by its item guid alone, which can pick a track
+    // of a different feed. It is carried, never read.
+    const tag = node.loose.tag;
+    const guid = tag[0] === 'i' && tag.length === 2 ? parseItemGuid(tag[1] ?? '') : null;
     if (guid && !orphanItemGuids.includes(guid)) orphanItemGuids.push(guid);
   }
   return { groups, orphanItemGuids };
@@ -447,6 +473,41 @@ export function withVisibility(
 }
 
 /**
+ * The ITEM-FIRST item tag: `['i', 'podcast:item:guid:<item>', <hint or ''>,
+ * 'podcast:guid:<feed>']`. Returns both bare guids, or null for any other shape.
+ *
+ * Position 2 is NIP-73's URL hint: any string, '' when there is none, and never
+ * read. Position 3 must be a readable feed identifier — an item identifier with
+ * anything else after it names no feed we can trust, and is carried as read.
+ */
+export function itemFirstOf(tag: string[]): { feedGuid: string; itemGuid: string } | null {
+  if (tag[0] !== 'i' || tag.length < 4 || typeof tag[2] !== 'string') return null;
+  const itemGuid = parseItemGuid(tag[1] ?? '');
+  const feedGuid = parseShowGuid(tag[3] ?? '');
+  return itemGuid && feedGuid ? { feedGuid, itemGuid } : null;
+}
+
+/**
+ * The kind an `i` tag DECLARES — what its trailing `k` tag must name.
+ *
+ * Normally the kind of the entry's LAST identifier: a three-element
+ * `podcast:guid:` tag is an item. The item-first form is the exception: its
+ * last identifier is the feed, yet it is an item, and its position 2 is a URL
+ * hint (often '') whose kind is nothing. `tag[2] ?? tag[1]` does not fall back
+ * on '', so reading it that way drops `podcast:item:guid` off every list whose
+ * items are all item-first, and `#k` discovery stops finding them.
+ */
+function entryKind(tag: string[]): string | null {
+  if (itemFirstOf(tag)) return ITEM_KIND;
+  return identifierKind(tag[2] ?? tag[1]);
+}
+
+/** The `podcast:guid:` identifier an item tag names, in either form, for banding. */
+function namedFeedOf(tag: string[]): string {
+  return itemFirstOf(tag) ? tag[3] : tag[1];
+}
+
+/**
  * Which of the four bands an `i` tag belongs to, or null when we cannot say.
  *
  *   0  an item that names NO feed
@@ -463,6 +524,9 @@ export function withVisibility(
  */
 function bandOf(tag: string[]): number | null {
   if (tag[0] !== 'i' || !tag[1]) return null;
+  // An item-first item names its own feed, so it bands with the other items of
+  // that feed — band 3, after the albums.
+  if (itemFirstOf(tag)) return 3;
   const kind = identifierKind(tag[2] ?? tag[1]);
   if (kind === PUBLISHER_KIND) return 1;
   if (kind === ITEM_KIND) return tag[2] !== undefined ? 3 : 0;
@@ -519,11 +583,12 @@ function orderRuns(body: string[][]): string[][] {
     const banded: string[][][] = [[], [], [], []];
     run.tags.forEach((tag, i) => banded[bands[i] as number].push(tag));
 
-    // Band 3 groups by the feed each item NAMES — position 1 of its own tag,
-    // never the entry above it — groups in order of first appearance.
+    // Band 3 groups by the feed each item NAMES — off its own tag, position 1
+    // feed-first and position 3 item-first, never the entry above it — groups
+    // in order of first appearance. Both forms of one feed band together.
     const byFeed = new Map<string, string[][]>();
     for (const tag of banded[3]) {
-      const feed = tag[1];
+      const feed = namedFeedOf(tag);
       if (!byFeed.has(feed)) byFeed.set(feed, []);
       (byFeed.get(feed) as string[][]).push(tag);
     }
@@ -639,8 +704,9 @@ export function tagsFromNodes(
     // favorite and must declare `podcast:item:guid`, even though position 1
     // reads `podcast:guid`. Derive it from position 1 alone and that kind never
     // reaches the event at all, so `#k` discovery stops finding item favorites
-    // on every list this app republishes.
-    const kind = identifierKind(tag[2] ?? tag[1]);
+    // on every list this app republishes. An item-first tag is an item too,
+    // though its last identifier is the feed — see `entryKind`.
+    const kind = entryKind(tag);
     if (kind && !kinds.includes(kind)) kinds.push(kind);
   }
   for (const kind of kinds) out.push(['k', kind]);
@@ -1037,7 +1103,7 @@ export function singleListTemplate(items: FavoriteEntry[], createdAt: number) {
  * of two times the later, so a list that is not newer can lose without an error.
  */
 export function nextListTime(readAt: number, nowMs: number = Date.now()): number {
-  return Math.max(Math.floor(nowMs / 1000), readAt + 1);
+  return nextCreatedAt(readAt, Math.floor(nowMs / 1000));
 }
 
 /**
@@ -1198,8 +1264,9 @@ export function frameForCompare(
     }
     framed.push(tag.slice());
     if (type !== 'i' || !tag[1]) continue;
-    // The entry's LAST identifier, matching `tagsFromNodes`.
-    const kind = identifierKind(tag[2] ?? tag[1]);
+    // The kind the entry declares, matching `tagsFromNodes` exactly — or rule 5
+    // sees a difference on every load of a list holding item-first tags.
+    const kind = entryKind(tag);
     if (kind && !kinds.includes(kind)) kinds.push(kind);
   }
 
@@ -1294,6 +1361,26 @@ export function parseSingleList(tags: string[][]): ParsedSingleList {
     }
 
     const id = tag[1];
+
+    // ITEM-FIRST — `['i', 'podcast:item:guid:<item>', <hint or ''>,
+    // 'podcast:guid:<feed>']`. The same entry as the feed-first form: item X of
+    // feed F, resolved with F and never by the item guid alone. Tested first,
+    // because position 2 is present and is not an item identifier, so the
+    // branch below would carry it as unreadable — and the projection would then
+    // file it as an orphan, matched to a local row by its item guid alone.
+    //
+    // Carried whole, the URL hint included, and never rewritten to feed-first.
+    // Like feed-first it names its own feed, so it neither opens nor closes a
+    // legacy run: a two-element item below it still belongs to the feed entry
+    // above both.
+    const first = itemFirstOf(tag);
+    if (first) {
+      nodes.push({
+        t: 'item',
+        item: { feedGuid: first.feedGuid, itemGuid: first.itemGuid, medium, tag: tag.slice() },
+      });
+      continue;
+    }
 
     // POSITION 2 PRESENT — an item entry that names its own feed, or something
     // we cannot read. Tested BEFORE the feed branch, because position 1 is the
@@ -1437,10 +1524,10 @@ export function suppressOwnRemovals<
 /** Read the user's kind:10333 event. Plain replaceable — no `d` tag. */
 export async function fetchSingleList(pubkey: string, relays: string[]): Promise<SingleList> {
   const filter: Filter = { kinds: [SINGLE_LIST_KIND], authors: [pubkey], limit: 1 };
-  const { event, trustworthy } = await readReplaceableEvent({ pubkey, relays, filter });
+  const { event, trustworthy, copies, everyRelayAnswered } = await readReplaceableEvent({ pubkey, relays, filter });
 
   if (!event) {
-    return { ...EMPTY_PARSED, updatedAt: 0, exists: false, trustworthy, content: '', tags: [] };
+    return { ...EMPTY_PARSED, updatedAt: 0, exists: false, trustworthy, content: '', tags: [], copies, everyRelayAnswered };
   }
   return {
     ...parseSingleList(event.tags),
@@ -1450,5 +1537,7 @@ export async function fetchSingleList(pubkey: string, relays: string[]): Promise
     // Verbatim, and never parsed. See `SingleList.content`.
     content: event.content,
     tags: event.tags,
+    copies,
+    everyRelayAnswered,
   };
 }

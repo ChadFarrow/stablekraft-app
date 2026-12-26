@@ -55,13 +55,16 @@ import {
   type ParsedSingleList,
   type PublishedRecord,
   type SingleListGroup,
+  type SingleList,
   EMPTY_PARSED,
   mergeSingleList,
+  parseSingleList,
   publishedRecordFrom,
   tagsFromNodes,
   withVisibility,
 } from './favorites-single-list';
 import { parseItemGuid } from './pc20-identifiers';
+import { resendPlan } from './replaceable-copy';
 
 /**
  * Where this device puts new favorites.
@@ -438,9 +441,9 @@ const itemKey = (itemGuid: string, feedGuid = ''): string => `${feedGuid.toLower
  * not there.
  *
  * EVERY FORM OF AN ITEM COUNTS, because `withoutCarried` decides from this what
- * stays out of the public tags: an item that names its own feed (an `item`
- * node), an item under a group, and an orphan. A new form the parser learns has
- * to be counted here too.
+ * stays out of the public tags: an item that names its own feed, feed-first or
+ * item-first (an `item` node), an item under a group, and an orphan. A new form
+ * the parser learns has to be counted here too.
  */
 function namedFavoritesIn(nodes: ListNode[]): NamedFavorites {
   const named: NamedFavorites = { feeds: new Set(), items: new Set(), itemGuids: new Set() };
@@ -480,13 +483,81 @@ function feedEntriesIn(nodes: ListNode[]): Set<string> {
 }
 
 /**
- * How many favorites a half names — for a sentence on screen, never for a
- * decision. Counted the same way everywhere so two numbers shown side by side
+ * How many favorites a half names — for a sentence on screen. A decision asks
+ * `namesFavorites`. Counted the same way everywhere so two numbers shown side by side
  * are comparable: itemless groups plus items, placements excluded.
  */
 export function countNamedFavorites(list: ParsedSingleList): number {
   const named = namedFavoritesIn(list.nodes);
   return named.feeds.size + named.items.size;
+}
+
+/**
+ * Does this half hold any favorite? What the mode decisions ask. Read from the
+ * nodes and never from `groups` and `orphanItemGuids`: those hold what the sync
+ * can RESOLVE, and an encrypted entry it cannot resolve is still encrypted.
+ */
+export function namesFavorites(list: ParsedSingleList): boolean {
+  return countNamedFavorites(list) > 0;
+}
+
+/**
+ * What a half names, and each tag of it that we cannot read, as it stands: such a
+ * tag can be an entry of a newer app. A feed that only places legacy items is not
+ * here (`feedEntriesIn` has it), because it survives when its items are dropped and
+ * would make that loss look small.
+ */
+function entriesIn({ nodes, foreignTags }: Pick<ParsedSingleList, 'nodes' | 'foreignTags'>): string[] {
+  const { feeds, items } = namedFavoritesIn(nodes);
+  const unread = nodes.flatMap((n) => (n.t === 'loose' && !parseItemGuid(n.loose.tag[1] ?? '') ? [n.loose.tag] : []));
+  return [...new Set([...feeds, ...items, ...[...unread, ...foreignTags].map((tag) => JSON.stringify(tag))])];
+}
+
+/**
+ * THE OLD-COPY RULE (PC20-Nostr `pc20-favorites.md`, "Which copy is the list";
+ * vector 35). A relay that was down when the list was published keeps its old
+ * copy, and an app that reads only that relay reads an old list. So the newest
+ * event goes to that relay again, exactly as read.
+ *
+ * THE OLDER COPY CAN ALSO BE THE LAST GOOD LIST. When another app wipes a list,
+ * the relay that was down for it is the only one that still has the entries, and
+ * the send destroys them. Nothing marks a wipe. So nothing goes to ANY relay
+ * unless this same read answers all of these with yes:
+ *
+ *   - every relay answered: one that did not can hold a copy nobody compared;
+ *   - the newest list is open, its encrypted half too (`privateRead` is null when
+ *     this session did not open it);
+ *   - each older copy could be compared: its encrypted half is empty, or byte for
+ *     byte the one we opened. Another one is never opened for this, because that
+ *     asks the signer;
+ *   - the newest list keeps MORE THAN HALF of what each older copy names. An entry
+ *     that moved into the encrypted half is kept.
+ *
+ * What this device saved from an earlier read is no evidence and is not asked: the
+ * earlier read can have saved the wipe (the two cases of ReedBTC/onlyboosts#5). A
+ * relay with an old copy is a small fault, a wiped list is a big one.
+ *
+ * `held` says why nothing is sent while a relay does hold an older copy.
+ */
+export function repairPlan(
+  read: Pick<SingleList, 'nodes' | 'foreignTags' | 'content' | 'copies' | 'everyRelayAnswered'>,
+  privateRead: ParsedSingleList | null
+) {
+  const all = resendPlan(read.copies.map((c) => ({ ...c, cleared: true })));
+  if (all.relays.length === 0) return { ...all, held: null };
+  const hold = (held: string) => ({ event: all.event, relays: [] as string[], held });
+
+  if (!read.everyRelayAnswered) return hold('a relay did not answer');
+  if (!privateRead) return hold('the encrypted half of the newest list is not open');
+  const kept = new Set([read, privateRead].flatMap((half) => [...entriesIn(half), ...feedEntriesIn(half.nodes)]));
+  for (const { event } of read.copies) {
+    if (event.content !== '' && event.content !== read.content) return hold('an older copy has another encrypted half');
+    // Only the tags can lose something: the encrypted half is empty here, or the same bytes.
+    const had = entriesIn(parseSingleList(event.tags));
+    const lost = had.filter((e) => !kept.has(e)).length;
+    if (lost > 0 && lost * 2 >= had.length) return hold(`the newest list lacks ${lost} of the ${had.length} entries of an older copy`);
+  }
+  return { ...all, held: null };
 }
 
 /**
@@ -540,8 +611,9 @@ function withoutCarried(
     const feed = group.feedGuid.toLowerCase();
     const dropFeed = group.favorited && theirFeeds.has(feed) && !ourFeeds.has(feed);
     // TWO KEYS ON PURPOSE, and each fails closed. The other half holds a track
-    // back by its item guid ALONE: the inbound reconcile matches on that, so the
-    // row it adopted can sit under another feed here than the entry names. This
+    // back by its item guid ALONE: the inbound reconcile matched every track on
+    // that until it read the pair, and still does for a legacy item, so the row
+    // it adopted can sit under another feed here than the entry names. This
     // half keeps one only by the PAIR, because the same item guid in another
     // feed is another track.
     const itemGuids = group.itemGuids.filter(

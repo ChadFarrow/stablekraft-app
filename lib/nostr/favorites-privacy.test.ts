@@ -11,6 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   EMPTY_BASELINE,
@@ -21,10 +22,12 @@ import {
   publishGate,
   publishPlan,
   reconcileInput,
+  repairPlan,
   seedModeFromWire,
   wireContradictsMode,
   withdrawalPlan,
   type PrivacyBaseline,
+  namesFavorites,
 } from './favorites-privacy';
 import {
   EMPTY_PARSED,
@@ -767,6 +770,9 @@ test('a track the private half names stays out of the public tags, in every form
   const item = itemId('t1');
   const forms: Record<string, string[][]> = {
     'feed-first, names its own feed': [['i', feed, item]],
+    'item-first': [['i', item, '', feed]],
+    'item-first, with a URL hint': [['i', item, 'https://example.invalid/t1', feed]],
+    'item-first, feed guid in upper case': [['i', item, '', showId(FOREIGN.toUpperCase())]],
     'feed-first, feed guid in upper case': [['i', showId(FOREIGN.toUpperCase()), item]],
     'legacy, under its feed entry': [['i', feed], ['i', item]],
     'legacy, no feed above it': [['i', item]],
@@ -807,8 +813,8 @@ test('an album the private half names stays out of the public tags, also with a 
 });
 
 test('a private track is held back under whichever feed its row has here', () => {
-  // The inbound reconcile finds a track by its item guid alone, and the database
-  // holds one row per item guid. So the row it adopts can belong to another feed
+  // The inbound reconcile found a track by its item guid alone, and the database
+  // holds one row per item guid. So a row it adopted can belong to another feed
   // than the private entry names, and only the item guid ties the two together.
   const item = itemId('t1');
   const theirs = ['i', showId(FOREIGN), item];
@@ -876,6 +882,37 @@ test('a track both halves already name keeps its public tag and is reported as i
   assert.equal(countNamedFavorites(parseSingleList([tag, ['i', showId(MUSIC_A), itemId('t2')]])), 2);
 });
 
+test('an encrypted half is not empty while it names an item, in any form', () => {
+  // `projectNodes` calls only the two-element tag an orphan, so a half that held
+  // nothing but items with a URL hint read as empty through `groups` and
+  // `orphanItemGuids`: a device set to public got no stop on an untagged list,
+  // and one with no stored mode adopted public without asking.
+  const item = itemId('t1');
+  for (const tag of [
+    ['i', item, 'https://example.invalid/t1'],
+    ['i', item, '', showId(FOREIGN)],
+    ['i', showId(FOREIGN), item],
+    ['i', item],
+  ]) {
+    const name = JSON.stringify(tag.slice(2));
+    const hasPrivate = namesFavorites(parseSingleList([tag]));
+    assert.equal(hasPrivate, true, `${name}: the half reads as empty`);
+    assert.equal(
+      publishGate({ stored: 'public', privateHalfUsable: true, hasPublic: false, hasPrivate, intent: 'auto' }).publish,
+      false,
+      `${name}: a device set to public published over an encrypted list`
+    );
+    assert.equal(seedModeFromWire(true, hasPrivate), null, `${name}: the mode was adopted without a question`);
+  }
+  assert.equal(namesFavorites(EMPTY_PARSED), false);
+  assert.equal(namesFavorites(parseSingleList([['alt', LIST_ALT], ['medium', 'music']])), false);
+
+  // Both decisions in the sync must ask this, not a projection of the list.
+  const source = readFileSync('lib/nostr/favorites-sync-client.ts', 'utf8');
+  assert.equal(source.match(/const hasPrivate = namesFavorites\(privateHalf\.list\);/g)?.length, 2);
+  assert.equal(source.match(/const hasPublic = namesFavorites\(read\);/g)?.length, 2);
+});
+
 test('claimedByBaseline keeps our items and drops the rest of the group', () => {
   const groups = parseSingleList([
     ['alt', LIST_ALT],
@@ -891,6 +928,104 @@ test('claimedByBaseline keeps our items and drops the rest of the group', () => 
   assert.equal(kept[0].favorited, false, 'the feed itself was never ours to claim');
 
   assert.deepEqual(claimedByBaseline(groups, { feeds: [], items: [] }), [], 'claim nothing, keep nothing');
+});
+
+// ---------------------------------------------------------------------------
+// An older copy on a relay (PC20-Nostr vector 35)
+// ---------------------------------------------------------------------------
+
+const feedTags = (from: number, to: number) =>
+  Array.from({ length: to - from }, (_, i) => ['i', showId(`${String(from + i).padStart(8, '0')}-ccf0-5f69-a609-6b82873eab3c`)]);
+
+/** Each relay's copy, oldest first; the last one is the newest list. `opened`: its encrypted half. */
+function repair(
+  copies: { tags: string[][]; content?: string }[],
+  { opened = [], answered = true }: { opened?: string[][] | null; answered?: boolean } = {}
+) {
+  const rows = copies.map(({ tags, content = '' }, i) => ({
+    relay: `relay-${i}`,
+    event: { id: `id-${i}`, pubkey: 'me', kind: 10333, sig: 'sig', created_at: 100 + i, tags, content },
+  }));
+  const newest = rows[rows.length - 1].event;
+  const plan = repairPlan(
+    { ...parseSingleList(newest.tags), content: newest.content, copies: rows, everyRelayAnswered: answered },
+    opened && parseSingleList(opened)
+  );
+  assert.equal(plan.event, newest, 'the event to send is not the one that was read');
+  assert.equal(!!plan.held, plan.relays.length === 0 && new Set(rows.map((r) => r.event.id)).size > 1);
+  return plan.relays;
+}
+
+test('Reed 1: twenty favorites on a relay the first read did not reach, and a newer wipe to one', () => {
+  // The second read: every relay answers, and the twenty are older than all this device ever saw.
+  assert.deepEqual(repair([{ tags: feedTags(0, 20) }, { tags: feedTags(0, 1) }, { tags: feedTags(0, 1) }]), []);
+  // The first read: the relay with the twenty did not answer, so nobody compared its copy.
+  assert.deepEqual(repair([{ tags: feedTags(0, 2) }, { tags: feedTags(0, 3) }], { answered: false }), []);
+});
+
+test('Reed 2: 81 favorites, then 2, then 3, all encrypted: nothing goes to any relay, on each read', () => {
+  const three = feedTags(0, 3);
+  for (let read = 0; read < 2; read++) {
+    assert.deepEqual(repair([{ tags: [], content: '81' }, { tags: [], content: '2' }, { tags: [], content: '3' }], { opened: three }), []);
+  }
+  // The same three in public: one copy in doubt stops the send to all of them, the small one too.
+  assert.deepEqual(repair([{ tags: feedTags(0, 81) }, { tags: feedTags(0, 2) }, { tags: three }]), []);
+});
+
+test('an older copy is replaced only while the newest list keeps more than half of it', () => {
+  const sent = ['relay-0'];
+  assert.deepEqual(repair([{ tags: feedTags(0, 5) }, { tags: feedTags(0, 6) }]), sent, 'one entry added');
+  assert.deepEqual(repair([{ tags: feedTags(0, 10) }, { tags: feedTags(0, 8) }]), sent, 'an ordinary removal');
+  assert.deepEqual(repair([{ tags: feedTags(0, 10) }, { tags: feedTags(0, 5) }]), [], 'half of the list removed');
+  assert.deepEqual(repair([{ tags: feedTags(0, 1) }, { tags: [] }]), [], 'the only entry removed');
+  assert.deepEqual(repair([{ tags: feedTags(0, 5) }, { tags: feedTags(50, 60) }]), [], 'a longer list with nothing of the older one');
+  assert.deepEqual(repair([{ tags: feedTags(0, 5) }]), [], 'every relay current');
+});
+
+test('every form of an entry counts as the entry it is', () => {
+  const [F, G] = [showId(MUSIC_A), showId(MUSIC_B)];
+  const songs = (n: number) => Array.from({ length: n }, (_, i) => itemId(`song-${i}`));
+  const legacy = [['i', F], ...songs(4).map((x) => ['i', x])];
+  const feedFirst = [['i', F], ...songs(4).map((x) => ['i', F, x])];
+  const itemFirst = [['i', F.replace(MUSIC_A, MUSIC_A.toUpperCase())], ...songs(4).map((x) => ['i', x, '', F])];
+  for (const tags of [legacy, feedFirst, itemFirst]) assert.deepEqual(repair([{ tags: legacy }, { tags }]), ['relay-0']);
+  // The same item guids under another feed are other songs.
+  assert.deepEqual(repair([{ tags: feedFirst }, { tags: [['i', F], ...songs(4).map((x) => ['i', G, x])] }]), []);
+  // Entries this app cannot resolve are entries: artists, and a kind it does not know.
+  const other = ['podcast:publisher:guid:a', 'podcast:publisher:guid:b', 'isbn:1'].map((id) => ['i', id]);
+  assert.deepEqual(repair([{ tags: [...feedTags(0, 2), ...other] }, { tags: feedTags(0, 9) }]), []);
+});
+
+test('a feed that only placed its songs does not hide that the songs are gone', () => {
+  // 10 albums and 20 songs, each song under its own feed entry: 30 favorites, 50 entries.
+  const songs = feedTags(100, 120).flatMap((feed, i) => [feed, ['i', itemId(`song-${i}`)]]);
+  const older = [...feedTags(0, 10), ...songs];
+  assert.deepEqual(repair([{ tags: older }, { tags: [...feedTags(0, 10), ...feedTags(100, 120)] }]), []);
+  assert.deepEqual(repair([{ tags: older }, { tags: [...older, ...feedTags(200, 201)] }]), ['relay-0']);
+});
+
+test('a tag that this app cannot read counts as something to lose', () => {
+  const unknown = Array.from({ length: 4 }, (_, i) => ['fav2', `x${i}`]);
+  assert.deepEqual(repair([{ tags: unknown }, { tags: feedTags(0, 3) }]), []);
+  assert.deepEqual(repair([{ tags: unknown }, { tags: [...unknown, ...feedTags(0, 3)] }]), ['relay-0']);
+});
+
+test('an encrypted half that nobody opened stops the send', () => {
+  const list = feedTags(0, 6);
+  assert.deepEqual(repair([{ tags: list }, { tags: [], content: 'x' }], { opened: list }), ['relay-0'], 'a public list that went private');
+  assert.deepEqual(repair([{ tags: list }, { tags: [], content: 'x' }], { opened: null }), [], 'the newest did not open');
+  assert.deepEqual(repair([{ tags: list }, { tags: list, content: 'x' }], { opened: null }), [], 'also with every public entry kept');
+  assert.deepEqual(repair([{ tags: [], content: 'y' }, { tags: list }]), [], 'an older one is not opened');
+  assert.deepEqual(repair([{ tags: list, content: 'x' }, { tags: feedTags(0, 7), content: 'x' }], { opened: [] }), ['relay-0'], 'the same bytes in both');
+});
+
+test('the repair runs only where the sync agrees with the relays, and asks for the account and the mode again', () => {
+  const source = readFileSync('lib/nostr/favorites-sync-client.ts', 'utf8');
+  assert.equal(source.match(/repairOlderCopies\(/g)?.length, 2, 'one definition and one call');
+  assert.match(source, /if \(relayHasThis\) \{\s+void repairOlderCopies\(pubkey, read, privateHalf, mode\)/);
+  // The gate is asked again after the last look at the relays, and only a copy that was compared is written over.
+  assert.match(source, /const now = await fetchSingleList\(pubkey, behind\);\s+const same = [^\n]*compared\.has[^\n]*\n\s+const relays = targets\(\)\.filter\(\(r\) => same\.has\(r\)\);/);
+  assert.match(source, /writes: getCurrentUserPubkey\(\) === pubkey && getFavoritesPrivacy\(pubkey\) === mode/);
 });
 
 // ---------------------------------------------------------------------------
