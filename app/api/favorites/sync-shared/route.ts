@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SHOW_PREFIX, ITEM_PREFIX } from '@/lib/nostr/pc20-identifiers';
-import { requireUser } from '@/lib/auth/require-user';
+import { otherAccountResponse, requireUser } from '@/lib/auth/require-user';
 import { matchSharedTracks } from '@/lib/favorites/shared-track-match';
 
 /**
@@ -96,6 +96,8 @@ function deletionBudget(eligibleCount: number): number {
 export async function POST(request: NextRequest) {
   try {
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
     if (!userId) {
       return NextResponse.json(
         { success: false, error: 'Shared favorites sync requires a Nostr user' },

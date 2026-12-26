@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getSessionIdFromRequest } from '@/lib/session-utils';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { buildFeedIdEquivalence, feedLookupWhere, flattenFeedIdEquivalence, isFeedIdFavorited } from '@/lib/favorite-feed-ids';
-import { requireUser } from '@/lib/auth/require-user';
+import { otherAccountResponse, requireUser } from '@/lib/auth/require-user';
 import { MAX_CHECK_IDS, parseCheckIds, buildTrackIdIndex } from '@/lib/favorites-check-input';
 
 /**
@@ -15,6 +15,8 @@ export async function POST(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request);
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json({

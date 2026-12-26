@@ -53,7 +53,10 @@
  *
  * Ports: app 3011, relays 7791 and 7793, their TLS proxies 7792 and 7794
  * (E2E_APP_PORT, E2E_RELAY_PORT). E2E_HEADED=1 shows the browser. E2E_ONLY=nip07,
- * nip46, item-first, old-copy, pairing or large runs one part. item-first is PC20-Nostr #59:
+ * nip46, item-first, old-copy, removed-song, two-accounts, pairing or large runs one part.
+ * removed-song: a reload right after a song is removed does not add its album. two-accounts:
+ * a tab whose account is no longer the browser's reads, changes and publishes no favorite.
+ * item-first is PC20-Nostr #59:
  * an item-first tag another app wrote is read with its own feed, matched by the
  * pair, and carried byte for byte with no feed-first twin; then the old-copy
  * phase (vector 35: the second relay, behind and then on a tie, gets the newest
@@ -101,7 +104,7 @@ const DIST_DIR = '.next-e2e-signers';
 const TOOLS = process.env.E2E_TOOLS_DIR || path.join(os.homedir(), '.cache', 'stablekraft-e2e');
 const HEADED = process.env.E2E_HEADED === '1';
 const ONLY = process.env.E2E_ONLY || '';
-const PARTS = ['nip07', 'nip46', 'item-first', 'old-copy', 'pairing', 'large'];
+const PARTS = ['nip07', 'nip46', 'item-first', 'old-copy', 'removed-song', 'two-accounts', 'pairing', 'large'];
 if (ONLY && !PARTS.includes(ONLY)) throw new Error(`E2E_ONLY must be one of ${PARTS.join(', ')}, not ${ONLY}`);
 const runs = (part: string) => !ONLY || ONLY === part;
 
@@ -1683,6 +1686,164 @@ async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
 }
 
 // ---------------------------------------------------------------------------
+// A reload right after a removal, and two tabs with two accounts
+// ---------------------------------------------------------------------------
+
+const ANDROID = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36';
+
+/** Sign in with a stand-in for Amber. Its card needs a phone; after that the page has the desktop layout, with a heart per song. */
+async function amberAccount(p: Page, sk: Uint8Array) {
+  const signer = new StandInSigner(sk);
+  cleanups.push({ name: 'stop a stand-in signer', fn: () => signer.close() });
+  await p.s('Emulation.setUserAgentOverride', { userAgent: ANDROID });
+  await p.s('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await amberSignIn(p, signer, getPublicKey(sk), { link: await freshAmberLink(p) });
+  await p.s('Emulation.clearDeviceMetricsOverride');
+  return signer;
+}
+
+/** The page as it stands, at phone and desktop width. */
+async function bothWidths(p: Page, name: string, look: () => Promise<boolean>, what: string) {
+  for (const [kind, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]] as const) {
+    await p.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+    await sleep(500);
+    const over = await p.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    check((await look()) && over <= 0, `${kind}: ${what}, no overflow`);
+    await picture(p, `${name}-${kind}`);
+  }
+  await p.s('Emulation.clearDeviceMetricsOverride');
+}
+
+async function removedSong(ctx: Ctx, browser: Browser) {
+  const [A] = ctx.albums;
+  const song = A.tracks[0];
+  section('A removed song: favorite one song of an album, and not the album');
+  await reset(ctx);
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const p = await openPage(browser, browserContextId);
+  ctx.diag = async () => p.consoleLines.slice(-25).join('\n');
+  await amberAccount(p, ctx.sk);
+  await openAlbum(p, A);
+  await tapHeart(p, A, song.title);
+  await waitList(ctx, (v) => has(v.pub, itemTag(A.guid, song.guid)), `"${song.title}"`);
+  await checkRows(ctx, { albums: [], tracks: [song] }, 'with the song');
+  await sleep(2000); // the published record is written after the relay's answer
+
+  section('A removed song: remove it, and reload before the list goes out');
+  await tapHeart(p, A, song.title);
+  await until(() => rows(ctx).then((r) => (r.tracks.length === 0 ? true : null)), 20000, 'the row to go', 20);
+  await p.s('Page.reload');
+  check(has((await readList(ctx))?.pub ?? null, itemTag(A.guid, song.guid)), 'the list still names the song when the page loads again');
+  const v = await waitList(ctx, (x) => !has(x.pub, itemTag(A.guid, song.guid)), 'the removal');
+  await sleep(4000);
+  check(!has((await readList(ctx))!.pub, feedTag(A.guid)), `the list does not name ${A.title}`);
+  checkForeign(ctx, v, 'public');
+  await checkRows(ctx, { albums: [], tracks: [] }, 'after the reload');
+
+  await p.goto(`${APP}/favorites`);
+  await sleep(4000);
+  await bothWidths(p, 'removed-favorites', () => p.evaluate<boolean>(`!__sk.text().includes(${JSON.stringify(A.title)})`), `Favorites does not show ${A.title}`);
+  await openAlbum(p, A);
+  await bothWidths(p, 'removed-album', async () => (await heartsOf(p, A)).every((h) => !h.on), 'every heart of the album page is empty');
+  await p.close();
+}
+
+async function twoAccounts(ctx: Ctx, browser: Browser) {
+  const [A, B] = ctx.albums;
+  const [song, later] = A.tracks;
+  const two: Ctx = { ...ctx, sk: LARGE_SK, pk: getPublicKey(LARGE_SK), convo: nip44.getConversationKey(LARGE_SK, getPublicKey(LARGE_SK)) };
+
+  section('Two accounts: the first one signs in and favorites an album');
+  await reset(ctx);
+  await reset(two);
+  const { browserContextId } = await browser.send('Target.createBrowserContext');
+  const first = await openPage(browser, browserContextId);
+  ctx.diag = async () => first.consoleLines.slice(-25).join('\n');
+  // The request for the favorites of this account waits while `__hold` is set. And `next dev`
+  // may not reload this tab when the other one opens a new page: the tab must stay as it is.
+  await first.s('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => { window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, args) => String(args[0]).includes('webpack-hmr')
+      ? Object.assign(new EventTarget(), { readyState: 0, send() {}, close() {} }) : new Real(...args) });
+      const real = window.fetch; window.__waiting = 0; window.fetch = async (...args) => {
+      if (window.__hold && String(args[0]).includes('/api/favorites/sync-items')) { window.__waiting++; while (window.__hold) await new Promise((go) => setTimeout(go, 50)); }
+      return real(...args);
+    }; })()`,
+  });
+  const signer = await amberAccount(first, ctx.sk);
+  const signs = () => signer.heard.filter((m) => m === 'sign_event').length;
+  await first.goto(`${APP}/favorites`); // compiled now, so the later visit is no new build
+  await openAlbum(first, A);
+  await tapHeart(first, A, 'album');
+  await waitList(ctx, (v) => has(v.pub, feedTag(A.guid)), A.title);
+  await sleep(2000);
+
+  section('Two accounts: the other tab signs out between a heart tap and its sync');
+  const second = await openPage(browser, browserContextId);
+  await second.goto(`${APP}/settings`);
+  await second.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
+  await sleep(4000); // its own page load syncs too
+  const settled = (await readList(ctx))!;
+  await first.s('Page.bringToFront');
+  await first.evaluate(`window.__hold = true`);
+  await tapHeart(first, A, song.title);
+  await first.waitFor(`window.__waiting > 0`, 20000, 'the sync of the tap');
+  await second.evaluate(`__sk.click('^Logout$')`);
+  await until(
+    () => second.evaluate<number>(`fetch('/api/nostr/auth/session', { cache: 'no-store' }).then((r) => r.status)`).then((s) => s === 401),
+    20000,
+    'the session to end',
+  );
+  await first.evaluate(`window.__hold = false`);
+  await sleep(6000);
+  check((await readList(ctx))?.event.id === settled.event.id, `the first tab published nothing: ${A.title} is still on the list`);
+  await checkRows(ctx, { albums: [A], tracks: [song] }, 'of the first account: nothing is lost');
+
+  section('Two accounts: the second one signs in in the other tab');
+  await second.s('Page.bringToFront');
+  await amberAccount(second, two.sk);
+  await openAlbum(second, B);
+  await tapHeart(second, B, 'album');
+  await waitList(two, (v) => has(v.pub, feedTag(B.guid)), B.title);
+  await sleep(3000);
+  const before = { one: (await readList(ctx))!.event.id, two: (await readList(two))!.event.id, signs: signs() };
+  const unchanged = async (what: string) => {
+    await sleep(6000);
+    const now = { one: await readList(ctx), two: await readList(two) };
+    check(now.one?.event.id === before.one, `${what}: the list of the first account is the same event`);
+    check(now.two?.event.id === before.two, `${what}: the list of the second account is the same event`);
+    check(signs() === before.signs, `${what}: the first signer was asked to sign nothing`);
+    await checkRows(ctx, { albums: [A], tracks: [song] }, `${what}, first account`);
+    await checkRows(two, { albums: [B], tracks: [] }, `${what}, second account`);
+  };
+
+  section('Two accounts: a heart tap in the first tab, which still shows the first account');
+  await first.s('Page.bringToFront');
+  await tapHeart(first, A, later.title);
+  const said = await first.waitFor(`__sk.text().includes('Another account is signed in')`, 15000, 'the message').then(() => true, () => false);
+  check(said, 'the page says that another account is signed in, and to reload');
+  check((await heartsOf(first, A)).some((h) => h.owner === later.title && !h.on), 'the heart is empty again');
+  await unchanged('after the tap');
+
+  section('Two accounts: the first tab syncs again (Retry on Favorites)');
+  await first.evaluate(`window.next.router.push('/favorites')`);
+  await first.waitFor(`location.pathname === '/favorites'`, 60000, 'Favorites');
+  const notice = `__sk.text().includes("couldn't load or save your favorites for the sync")`;
+  const shown = await first.waitFor(notice, 20000, 'the notice').then(() => true, () => false);
+  await bothWidths(first, 'stale-tab', () => first.evaluate<boolean>(`${notice} && !__sk.text().includes(${JSON.stringify(B.title)})`), 'the page says that the sync stopped, and shows no favorite of the second account');
+  if (shown) await first.evaluate(`__sk.click('^Retry$')`);
+  await unchanged('after Retry');
+
+  section('Two accounts: a reload brings the first tab to the second account');
+  await first.goto(`${APP}/favorites?tab=albums`);
+  const mine = `__sk.text().includes(${JSON.stringify(B.title)}) && !__sk.text().includes(${JSON.stringify(A.title)})`;
+  await first.waitFor(mine, 60000, B.title).catch(() => {});
+  await bothWidths(first, 'after-reload', () => first.evaluate<boolean>(mine), `Favorites shows ${B.title} and not ${A.title}`);
+  await unchanged('after the reload');
+  await second.close();
+  await first.close();
+}
+
+// ---------------------------------------------------------------------------
 // A list whose signing request no longer fits a strfry relay
 // ---------------------------------------------------------------------------
 
@@ -2533,6 +2694,8 @@ async function main() {
     await p.close();
   }
   if (runs('old-copy')) await oldCopyDoubts(ctx, browser);
+  if (runs('removed-song')) await removedSong(ctx, browser);
+  if (runs('two-accounts')) await twoAccounts(ctx, browser);
 
   section('Isolation');
   check(

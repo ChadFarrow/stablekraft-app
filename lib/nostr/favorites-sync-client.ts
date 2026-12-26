@@ -1392,9 +1392,19 @@ async function runPull(opts: {
   // write side: an entry we put on the list and no longer hold is our removal
   // in flight, not another app's addition. Anything we never published stays,
   // which is what keeps a genuine inbound favorite working.
+  let local: FavoriteEntry[];
+  try {
+    local = await loadLocalItems(opts.userId);
+  } catch (error) {
+    // Our own server, not a relay. It also refuses here once another tab signed in
+    // with a second account, or signed out: what it holds is then not this page's.
+    console.warn('⚠️ Favorites: could not load what this account holds —', error);
+    setSyncHealth('read', 'app');
+    return { status: 'failed' };
+  }
   const { shows, tracks } = suppressOwnRemovals(
     { shows: allShows, tracks: allTracks },
-    groupForSingleList(await loadLocalItems(opts.userId)),
+    groupForSingleList(local),
     // The half this device is feeding. A removal in flight is a removal from
     // the ACTIVE half — the inactive half's claims are what a mode switch is
     // still taking down, and treating those as in-flight removals here would

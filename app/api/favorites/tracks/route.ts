@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getSessionIdFromRequest } from '@/lib/session-utils';
 import { addUnresolvedFeeds } from '@/lib/feed-discovery';
 import { normalizePubkey } from '@/lib/nostr/normalize';
-import { requireUser } from '@/lib/auth/require-user';
+import { otherAccountResponse, requireUser } from '@/lib/auth/require-user';
 import { favoriteForTrack, resolveFavoriteTracks } from '@/lib/favorites/resolve-favorite-rows';
 
 /**
@@ -14,6 +14,8 @@ export async function GET(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request);
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     // Build where clause - support both session and user
     const where: any = {};
@@ -154,6 +156,8 @@ export async function POST(request: NextRequest) {
   try {
     sessionId = getSessionIdFromRequest(request);
     userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json(
@@ -437,6 +441,8 @@ export async function DELETE(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json(
@@ -553,6 +559,8 @@ export async function PATCH(request: NextRequest) {
   try {
     const sessionId = getSessionIdFromRequest(request);
     const userId = requireUser(request, { write: true });
+    const otherAccount = otherAccountResponse(request);
+    if (otherAccount) return otherAccount;
 
     if (!sessionId && !userId) {
       return NextResponse.json(

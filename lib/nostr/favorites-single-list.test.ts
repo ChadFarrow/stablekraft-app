@@ -958,6 +958,34 @@ test('an entry we published and removed is NOT reconciled back in', () => {
   assert.deepEqual(kept.tracks.map((t) => t.itemGuid), ['t1']);
 });
 
+// The one song of an album is removed, and the page loads before the push. The list still
+// has the song. Suppressing it alone left its feed on `shows` with no song under it, and
+// `/api/favorites/sync-shared` reads such a feed as an album favorite nobody made.
+for (const [form, entries] of [
+  ['feed-first', [['i', showId(MUSIC_C), itemId('t9')]]],
+  ['item-first', [['i', itemId('t9'), '', showId(MUSIC_C)]]],
+  ['legacy, under a feed entry', [['i', showId(MUSIC_C)], ['i', itemId('t9')]]],
+] as [string, string[][]][]) {
+  test(`a removed song does not leave its album behind as a favorite (${form})`, () => {
+    const incoming = partitionSingleList(parseSingleList([['medium', 'music'], ...entries]));
+    assert.deepEqual(incoming.shows.map((s) => s.feedGuid), [MUSIC_C]);
+    const published = publishedRecordFrom(groupForSingleList([track('t9', MUSIC_C, 'music')]));
+    assert.deepEqual(suppressOwnRemovals(incoming, [], published), { shows: [], tracks: [] });
+  });
+}
+
+test('...an album keeps its entry while another song of it stays, or while it is a favorite here', () => {
+  const songs = [track('t1', MUSIC_A, 'music'), track('t2', MUSIC_A, 'music')];
+  const incoming = partitionSingleList({ groups: groupForSingleList(songs), orphanItemGuids: [] });
+  const one = suppressOwnRemovals(incoming, groupForSingleList(songs.slice(1)), publishedRecordFrom(groupForSingleList(songs)));
+  assert.deepEqual([one.shows.length, one.tracks.map((t) => t.itemGuid)], [1, ['t2']]);
+
+  const held = groupForSingleList([album(MUSIC_A, 'music')]);
+  const both = publishedRecordFrom(groupForSingleList([album(MUSIC_A, 'music'), ...songs]));
+  const kept = suppressOwnRemovals(incoming, held, both);
+  assert.deepEqual([kept.shows.length, kept.tracks.length], [1, 0]);
+});
+
 test('...but a genuine inbound favorite from another app still arrives', () => {
   // The half that must not break: we never published these, so they are not
   // ours to suppress. Getting this wrong turns the app read-only.

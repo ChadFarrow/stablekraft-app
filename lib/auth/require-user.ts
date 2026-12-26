@@ -73,6 +73,25 @@ export function requireUser(
 }
 
 /**
+ * A 409 when the page that sent this request shows another account than the session,
+ * else null. Every favorites route asks this before it reads or writes a row.
+ *
+ * The cookie belongs to the browser and a page keeps the account it was opened with, so
+ * after a sign-in in a second tab the first one would read, change and publish the
+ * favorites of the second account. The header still authorizes nothing: it can only
+ * refuse. A request without it, or without a session, is not judged here.
+ */
+export function otherAccountResponse(request: NextRequest): NextResponse | null {
+  const page = request.headers.get('x-nostr-user-id');
+  const session = page && requireUser(request);
+  if (!session || session === page) return null;
+  return NextResponse.json(
+    { success: false, error: 'Another account is signed in in this browser. Reload this page.' },
+    { status: 409 }
+  );
+}
+
+/**
  * A Set-Cookie value for a fresh session, or '' when no secret is configured
  * (in which case the caller should not set the header at all).
  *
