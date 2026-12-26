@@ -69,13 +69,15 @@ Note: "This file used to state" names `CLAUDE.md`.
   the send destroys it. So `repairPlan` (`lib/nostr/favorites-privacy.ts`) sends to NO relay unless, on this same
   read, every relay answered (`everyRelayAnswered`, much stricter than `trustworthy`), both halves of the newest list
   are open, each older copy has no encrypted half or the same bytes, and the newest list keeps more than half of
-  what each older copy names. An older encrypted half is never opened for this (that asks the signer), so a private
+  what each older copy names (a feed that only places legacy items is not counted, a tag we cannot read is). An older encrypted half is never opened for this (that asks the signer), so a private
   list whose encrypted half changed is not repaired. Neither is any list while one relay of the set is dead: a relay
   with an old copy is a small fault, a wiped list is a big one.
   - **A copy from an earlier read, or what this device saved, is no evidence**: the earlier read can have saved the
     wipe. Until 2026-12-25 this app sent after every read with no comparison, and lost the list in both cases that
     Reed Bender found on OnlyBoosts (ReedBTC/onlyboosts#5): 20 entries on a relay that was silent at first and a newer
     wipe to 1; and 81, 2 and 3 encrypted entries on three relays.
+  - Right before the send the behind relays are read once more, and only the very copy that was compared is written
+    over: a signer can take a minute to open the list, and another app can publish in that time.
   - The one call is in `publishSingleList`, where the relays already hold what this device would publish. A sync that
     publishes sends its own list to every relay, and one that refused has a doubt already. The signed-in account and
     the stored mode are asked again right before the send. Each (relay, event) goes once per page, and only to relays in the

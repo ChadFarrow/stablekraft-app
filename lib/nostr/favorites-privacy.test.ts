@@ -996,6 +996,20 @@ test('every form of an entry counts as the entry it is', () => {
   assert.deepEqual(repair([{ tags: [...feedTags(0, 2), ...other] }, { tags: feedTags(0, 9) }]), []);
 });
 
+test('a feed that only placed its songs does not hide that the songs are gone', () => {
+  // 10 albums and 20 songs, each song under its own feed entry: 30 favorites, 50 entries.
+  const songs = feedTags(100, 120).flatMap((feed, i) => [feed, ['i', itemId(`song-${i}`)]]);
+  const older = [...feedTags(0, 10), ...songs];
+  assert.deepEqual(repair([{ tags: older }, { tags: [...feedTags(0, 10), ...feedTags(100, 120)] }]), []);
+  assert.deepEqual(repair([{ tags: older }, { tags: [...older, ...feedTags(200, 201)] }]), ['relay-0']);
+});
+
+test('a tag that this app cannot read counts as something to lose', () => {
+  const unknown = Array.from({ length: 4 }, (_, i) => ['fav2', `x${i}`]);
+  assert.deepEqual(repair([{ tags: unknown }, { tags: feedTags(0, 3) }]), []);
+  assert.deepEqual(repair([{ tags: unknown }, { tags: [...unknown, ...feedTags(0, 3)] }]), ['relay-0']);
+});
+
 test('an encrypted half that nobody opened stops the send', () => {
   const list = feedTags(0, 6);
   assert.deepEqual(repair([{ tags: list }, { tags: [], content: 'x' }], { opened: list }), ['relay-0'], 'a public list that went private');
@@ -1009,6 +1023,8 @@ test('the repair runs only where the sync agrees with the relays, and asks for t
   const source = readFileSync('lib/nostr/favorites-sync-client.ts', 'utf8');
   assert.equal(source.match(/repairOlderCopies\(/g)?.length, 2, 'one definition and one call');
   assert.match(source, /if \(relayHasThis\) \{\s+void repairOlderCopies\(pubkey, read, privateHalf, mode\)/);
+  // The gate is asked again after the last look at the relays, and only a copy that was compared is written over.
+  assert.match(source, /const now = await fetchSingleList\(pubkey, behind\);\s+const same = [^\n]*compared\.has[^\n]*\n\s+const relays = targets\(\)\.filter\(\(r\) => same\.has\(r\)\);/);
   assert.match(source, /writes: getCurrentUserPubkey\(\) === pubkey && getFavoritesPrivacy\(pubkey\) === mode/);
 });
 

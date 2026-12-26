@@ -1663,6 +1663,21 @@ async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
   await load();
   await expect(events, true, 'the list opened');
 
+  section('Old copy in doubt: another copy arrives while the signer opens the list');
+  const [older, arrives] = [sign(publicList(5)), sign(publicList(40))];
+  events = { older: arrives, newest: sign(privateList(6)) };
+  await relayPublish(older, BIG_WS);
+  await relayPublish(events.newest, RELAY_WS);
+  signer.answerAfterMs = 3000;
+  const opens = () => signer.heard.filter((m) => m === 'nip44_decrypt').length;
+  const before = opens();
+  const loaded = load();
+  await until(() => opens() > before, 40000, 'the page to ask the signer');
+  await relayPublish(arrives, BIG_WS);
+  await loaded;
+  signer.answerAfterMs = 0;
+  await expect(events, false, 'a copy that nobody compared');
+
   check(signer.heard.filter((m) => m === 'sign_event').length === signs, 'no signature was asked for in all of this');
   await p.close();
 }

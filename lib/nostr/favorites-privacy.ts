@@ -501,12 +501,16 @@ export function namesFavorites(list: ParsedSingleList): boolean {
   return countNamedFavorites(list) > 0;
 }
 
-/** Every entry of a half: the feeds, the items, and each other `i` tag as it stands. */
-function entriesIn(nodes: ListNode[]): string[] {
-  const other = nodes.flatMap((n) =>
-    n.t === 'loose' && n.loose.tag[0] === 'i' && !parseItemGuid(n.loose.tag[1] ?? '') ? [JSON.stringify(n.loose.tag)] : []
-  );
-  return [...new Set([...feedEntriesIn(nodes), ...namedFavoritesIn(nodes).items, ...other])];
+/**
+ * What a half names, and each tag of it that we cannot read, as it stands: such a
+ * tag can be an entry of a newer app. A feed that only places legacy items is not
+ * here (`feedEntriesIn` has it), because it survives when its items are dropped and
+ * would make that loss look small.
+ */
+function entriesIn({ nodes, foreignTags }: Pick<ParsedSingleList, 'nodes' | 'foreignTags'>): string[] {
+  const { feeds, items } = namedFavoritesIn(nodes);
+  const unread = nodes.flatMap((n) => (n.t === 'loose' && !parseItemGuid(n.loose.tag[1] ?? '') ? [n.loose.tag] : []));
+  return [...new Set([...feeds, ...items, ...[...unread, ...foreignTags].map((tag) => JSON.stringify(tag))])];
 }
 
 /**
@@ -536,7 +540,7 @@ function entriesIn(nodes: ListNode[]): string[] {
  * `held` says why nothing is sent while a relay does hold an older copy.
  */
 export function repairPlan(
-  read: Pick<SingleList, 'nodes' | 'content' | 'copies' | 'everyRelayAnswered'>,
+  read: Pick<SingleList, 'nodes' | 'foreignTags' | 'content' | 'copies' | 'everyRelayAnswered'>,
   privateRead: ParsedSingleList | null
 ) {
   const all = resendPlan(read.copies.map((c) => ({ ...c, cleared: true })));
@@ -545,11 +549,11 @@ export function repairPlan(
 
   if (!read.everyRelayAnswered) return hold('a relay did not answer');
   if (!privateRead) return hold('the encrypted half of the newest list is not open');
-  const kept = new Set([...entriesIn(read.nodes), ...entriesIn(privateRead.nodes)]);
+  const kept = new Set([read, privateRead].flatMap((half) => [...entriesIn(half), ...feedEntriesIn(half.nodes)]));
   for (const { event } of read.copies) {
     if (event.content !== '' && event.content !== read.content) return hold('an older copy has another encrypted half');
     // Only the tags can lose something: the encrypted half is empty here, or the same bytes.
-    const had = entriesIn(parseSingleList(event.tags).nodes);
+    const had = entriesIn(parseSingleList(event.tags));
     const lost = had.filter((e) => !kept.has(e)).length;
     if (lost > 0 && lost * 2 >= had.length) return hold(`the newest list lacks ${lost} of the ${had.length} entries of an older copy`);
   }

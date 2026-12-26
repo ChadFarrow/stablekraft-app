@@ -453,12 +453,20 @@ async function repairOlderCopies(
   if (!event || behind.length === 0) return;
 
   const { getCurrentUserPubkey } = await import('./signer-reconnect');
-  const relays = resendTargets({
-    plan: { event, relays: behind },
-    pubkey,
-    writes: getCurrentUserPubkey() === pubkey && getFavoritesPrivacy(pubkey) === mode,
-    sent: resentToRelay,
-  });
+  const targets = () =>
+    resendTargets({
+      plan: { event, relays: behind },
+      pubkey,
+      writes: getCurrentUserPubkey() === pubkey && getFavoritesPrivacy(pubkey) === mode,
+      sent: resentToRelay,
+    });
+  if (targets().length === 0) return;
+  // The signer can take a minute to open the list. Look again: only the very copy
+  // that was compared may be written over, not one that arrived since.
+  const compared = new Set(read.copies.map((c) => resentKey(c.relay, c.event.id)));
+  const now = await fetchSingleList(pubkey, behind);
+  const same = new Set(now.copies.filter((c) => compared.has(resentKey(c.relay, c.event.id))).map((c) => c.relay));
+  const relays = targets().filter((r) => same.has(r));
   if (relays.length === 0) return;
   for (const r of relays) resentToRelay.add(resentKey(r, event.id));
   // The seven signed fields only: a relay can add one of its own to the JSON.
