@@ -148,10 +148,14 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
     jump back into talk kept the part that was left, and paid its artist when the next part began; the talk's end pays
     the show, as after a jump forward. One exception: a jump from a part back into the talk right before it pays nothing
     when that same part begins again (`left` in `inVtsGapRef`), because as a rule that talk was heard on the way there.
+    The effect knows a jump by a flag, and it may run late: an effect of the draw before the jump holds the old clock,
+    used up the flag, and the jump then paid as listening. `noteJump` raises `jumpCount` in the same step as the clock,
+    and the effect of an older draw returns at once. A slow computer showed it (2026-12-27); a phone is slow too.
   - **Behind a lock screen the page can be drawn as late as the return, so a jump may not wait for the effect.** The
     check for missed parts runs before the effect then, and it paid each part that a jump went over. So `seek()` moves the
     tracking itself (`markJump`), and in this order: first pay the parts that were heard to their end since the page was
-    last drawn (`payHeardSegments`, the same as on the return), then start anew. Without the first step a rewind on the
+    last drawn (`payHeardSegments`, the same as on the return; up to the element's own clock, because
+    `listenerPlace()` still names the old place right after a jump to 0:00), then start anew. Without the first step a rewind on the
     lock screen took the boost of every song that was heard with the phone locked. Next needs none of this: it
     draws the page at once, with the new song (seen in Chrome with the other draws held back).
   `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the

@@ -143,6 +143,13 @@ function seed({ auto }) {
   // `__late`: React asks for each draw of the page through a MessagePort, and `__draw` lets it go on.
   const [post, waiting] = [MessagePort.prototype.postMessage, []];
   MessagePort.prototype.postMessage = function (...args) { if (window.__late) waiting.push(() => post.apply(this, args)); else post.apply(this, args); };
+  // `__inDraw`: runs once in the middle of a draw, after the page has the new clock and before React's effects of it.
+  const write = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    write.call(this, name, value);
+    const go = name === 'aria-valuetext' && window.__inDraw;
+    if (go) { window.__inDraw = null; go(); }
+  };
   window.__draw = () => { window.__late = false; for (const go of waiting.splice(0)) go(); };
   const pay = async (call) => {
     const records = { ...call?.customRecords };
@@ -297,6 +304,14 @@ const lanes = {
     await t.media('seekto', { seekTime: 1 });
     await t.nobody('and one back');
     t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 is paid when it was heard', sum(await t.asked()));
+    await t.page.evaluate(() => { for (const seekTime of [0, 0.5]) window.__media.seekto({ action: 'seekto', seekTime }); });
+    await t.nobody('a jump from part 2 to 0:00, and one more at once,');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 is paid when it was heard again', sum(await t.asked()));
+    await t.media('seekto', { seekTime: 0.5 });
+    await sleep(600);
+    await t.page.evaluate(() => { window.__inDraw = () => window.__media.seekto({ action: 'seekto', seekTime: 20 }); });
+    await t.nobody('a jump from part 1 to part 2 in the middle of a draw of the page');
+    t.check((await t.audio()).t > 20, 'and the episode is at that place', await t.audio());
     await t.media('nexttrack');
     await t.nobody('Next on the lock screen in part 2');
   },

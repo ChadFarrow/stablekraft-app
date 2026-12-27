@@ -584,6 +584,16 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   const [listenCount, setListenCount] = useState(0);
   // Suppress autoboost on manual seeks/chapter skips (only natural playback triggers boosts)
   const isManualSeekRef = useRef(false);
+  // Goes up with each jump, in the same render as the new clock. An effect of an older render still
+  // holds the old clock: it may run after the jump, and it would take the jump for listening.
+  const [jumpCount, setJumpCount] = useState(0);
+  const jumpCountRef = useRef(0);
+  /** Call it in the same step as `setCurrentTime` with the new place. */
+  const noteJump = () => {
+    isManualSeekRef.current = true;
+    jumpCountRef.current += 1;
+    setJumpCount(jumpCountRef.current);
+  };
 
   // Helper function to publish NIP-38 status (debounced)
   const publishNip38StatusDebounced = useCallback((action: 'play') => {
@@ -1139,6 +1149,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       return;
     }
 
+    if (jumpCount !== jumpCountRef.current) return; // the draw of the jump is still to come
+
     // Reset VTS tracking when the track changes to prevent spurious boosts
     // from stale segment data left over from the previous track/episode
     const trackKey = `${currentPlayingAlbum.id || ''}-${currentTrackIndex}-${listenCount}`;
@@ -1247,7 +1259,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     if (activeSegment) {
       prevVtsSegmentRef.current = activeSegment;
     }
-  }, [currentTime, currentPlayingAlbum, currentTrackIndex, listenCount, chapters, triggerChapterAutoBoost, jumpInSegments]);
+  }, [currentTime, currentPlayingAlbum, currentTrackIndex, listenCount, jumpCount, chapters, triggerChapterAutoBoost, jumpInSegments]);
 
   /** Pay the segments `from` up to, but without, `to`, one after the other: they were heard while the page was not drawn. */
   const payHeardSegments = useCallback(async (splits: VtsSplit[], from: number, to: number) => {
@@ -2352,7 +2364,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
   const showPlace = (position: number) => {
     // A jump is not a segment that was played to its end (the VTS effect reads this flag).
-    if (Math.abs(currentTimeRef.current - position) > 1) isManualSeekRef.current = true;
+    if (Math.abs(currentTimeRef.current - position) > 1) noteJump();
     currentTimeRef.current = position;
     lastNonZeroPositionRef.current = position;
     setCurrentTime(position);
@@ -4938,7 +4950,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // The VTS effect reads the flag with the next render. Behind a lock screen that can be as late as
     // the return to the app, and the check for missed segments runs first: so tell it here already.
     const markJump = (from: number, to: number) => {
-      isManualSeekRef.current = true;
+      noteJump();
       const splits = currentPlayingAlbum?.tracks?.[currentTrackIndex]?.valueTimeSplits;
       if (!Array.isArray(splits) || splits.length === 0) return;
       // First pay what was heard to its end since the page was last drawn: after the jump nothing
@@ -4969,7 +4981,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       // Validate time value
       const validTime = Math.max(0, Math.min(time, duration));
       // Mark as manual seek so VTS detection doesn't trigger autoboost
-      markJump(listenerPlace(), validTime);
+      // The element's own clock: right after a jump to 0:00 listenerPlace() still names the place before it.
+      markJump(pingPongStartingRef.current ? 0 : currentElement.currentTime, validTime);
 
       // Cold start: the session was restored but nothing is loaded yet, so this
       // element has no src. Writing currentTime on it does nothing and reads
