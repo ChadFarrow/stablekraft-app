@@ -289,7 +289,7 @@ Four feed endpoints stay **intentionally public** for the podping consumer: `GET
 ## Deployment
 
 **`git push origin main` IS the production deploy.** Railway builds the `Dockerfile`
-(`railway.toml`) and rolls it out. There is no preview environment.
+and rolls it out. There is no preview environment.
 
 **Railway does not run migrations.** The Dockerfile runs `prisma generate` and starts the server —
 nothing applies `prisma/migrations/`. After merging a migration, apply it manually **before** the
@@ -301,7 +301,7 @@ railway run --service StableKraft --environment production npm run db:migrate:re
 
 Skipping this means every query selecting the new column 500s (issue #122).
 
-Health check: `GET /api/health` (configured in `railway.toml`).
+Health check: `GET /api/health`, set on the Railway service itself (`docs/deploy-and-database.md`, *The settings of the Railway service*).
 
 ### Android
 

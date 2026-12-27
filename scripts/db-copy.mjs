@@ -39,7 +39,7 @@ commit;
 SQL`;
 
 function projectId() {
-  // From a folder without railway.toml, so the CLI prints no advice about it.
+  // From a folder that is no Railway project, so the CLI prints no advice about it.
   const r = spawnSync('railway', ['list', '--json'], { cwd: os.tmpdir(), encoding: 'utf8' });
   if (r.error) fail('The Railway CLI is not installed (`railway`).');
   if (r.status !== 0) fail('The Railway CLI is not signed in. Run `railway login` in a terminal of your own, then try again.');
