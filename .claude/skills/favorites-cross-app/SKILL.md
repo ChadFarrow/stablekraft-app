@@ -14,7 +14,7 @@ npx tsx --test lib/nostr/favorites-single-list.test.ts   # the format: build, pa
 npx tsx --test lib/nostr/relay-read.test.ts              # the read, against scripted misbehaving relays (~7s)
 npx tsx --test lib/nostr/relay-health.test.ts            # the dead-relay memo and the three limits that bound it
 npx tsx lib/nostr/favorites.relay-probe.ts               # read-only smoke check against the REAL default relays (network; not in --test runs)
-npx tsx scripts/backup-favorites.ts dump > fav.json      # snapshot favorites before enabling SHARED_FAVORITES_APPLY_DELETES
+npx tsx scripts/backup-favorites.ts dump > fav.json      # snapshot favorites before enabling SHARED_FAVORITES_APPLY_DELETES (production: see *Gates*)
 npm run check:conformance                                # the SPEC's vectors against this merge (needs ../PC20-Nostr, or PC20_NOSTR_DIR)
 ```
 
@@ -27,8 +27,9 @@ four vectors the document had wrong. When it and the unit suite disagree, the sp
 the code, or change the spec by PR at PC20-Nostr first.
 
 **The local harness — because there is nowhere else to test a WRITE.** This repo has no preview
-environment, and a dev server on localhost publishes to the real relays under the user's real npub.
-A replaceable event keeps no history, so a bad publish while testing is not recoverable.
+environment. `npm run dev` and `dev:isolated` use the local relay since #406; a server that is given the
+real ones (`-- --real-relays`, a throwaway key only) publishes under the key that is signed in, and a
+replaceable event keeps no history, so a bad publish while testing is not recoverable.
 
 ```
 npm run relay                    # ws://127.0.0.1:7777, in-memory, REPLACEABLE-event semantics
@@ -79,9 +80,10 @@ signer path untestable. Nothing of yours is published there.
 **The DATABASE is isolated too, since 2026-12-27:** `dev:isolated` and `dev` run on the local copy
 (`npm run db:copy`), which holds the real favorites, so a mode switch has real rows to move.
 `npm run db:copy -- reset` undoes a test. `dev` uses the local relay too, and `RelayManager.publish` holds
-back every event of such a build from a real relay, whichever path sends it. `-- --real-db` is the switch to production; never edit `.env.local`.
+back every event of such a build from a real relay, whichever path sends it. `-- --real-db` is the switch to production, real relays
+included, only after Chad's yes; never edit `.env.local`.
 
-Point the app at it with `NEXT_PUBLIC_NOSTR_RELAYS=ws://127.0.0.1:7777`. That works because
+Both commands point the app at the local relay with `NEXT_PUBLIC_NOSTR_RELAYS=ws://127.0.0.1:7777`. That works because
 `getDefaultRelays()` returns an explicitly configured list **without** `filterReachableRelays` —
 which drops every loopback URL, and used to leave the app with an empty relay list rather than an
 error.
@@ -301,7 +303,7 @@ A reader must take an entry's kind from position 1. One that walks `i`/`k` in pa
 
 - **The allowlist** (`SHARED_FAVORITES_ALLOWLIST` in `favorites-sync-client.ts`, unioned with `NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS`, npub or hex) is **not off by default** — it holds Chad's npub. Empty array *and* unset env means entirely off: no relay read, no publish, no reconcile, nothing on any page load. It exists because **this repo has no preview environment** — `git push origin main` IS the production deploy — and the pull effect fires for every signed-in user, so shipping ungated would publish everyone's favorites to a public list they never asked for. `NEXT_PUBLIC_` bakes at build time. **Deleting `sharedFavoritesEnabledFor` and its call sites is what "ship to everyone" means.**
 - **The disclosure notice** (`components/favorites/SharedFavoritesDisclosure.tsx`) is the prerequisite for removing that gate, and it exists. Two states render nothing on purpose, and keeping them that way is what makes it a disclosure rather than a lie: signed out (no key, nothing published) and a `nip05` read-only session (no signer, so nothing is ever signed or sent). Deliberately **not** dismissible.
-- **Reconciliation ships with deletes OFF** (`SHARED_FAVORITES_APPLY_DELETES`). It is the only destructive write, and `FavoriteAlbum`/`FavoriteTrack` rows are the only copy. With the empty baseline above it cannot delete anyway; the flag is the second lock. **Snapshot first**: `railway run --service StableKraft --environment production npx tsx scripts/backup-favorites.ts dump > favorites-$(date +%F).json`, restored with `restore <file>` (additive and idempotent).
+- **Reconciliation ships with deletes OFF** (`SHARED_FAVORITES_APPLY_DELETES`). It is the only destructive write, and `FavoriteAlbum`/`FavoriteTrack` rows are the only copy. With the empty baseline above it cannot delete anyway; the flag is the second lock. **Snapshot first**: `railway run --service StableKraft --environment production npx tsx scripts/backup-favorites.ts dump > favorites-$(date +%F).json`, restored with the same command and `restore <file> --real-db` (additive and idempotent; it stops without the switch) (Chad's yes and a fresh backup first: `docs/deploy-and-database.md`).
 - **Minting `Feed` rows from another app's list is OFF too** (`SHARED_FAVORITES_IMPORT_UNKNOWN`). BMB is a general podcast app and this one is music, so a shared list carries talk podcasts — and importing them writes rows into a catalogue with whole subsystems devoted to keeping non-music out. The guids still come back as `unresolvedFeedGuids`, which is how you see what a real list contains before deciding.
 - **A sanity cap applies even when deletes are on**: a pass refuses to remove more than `max(5, 50%)` of eligible rows, logs `🛑`, and removes nothing.
 
