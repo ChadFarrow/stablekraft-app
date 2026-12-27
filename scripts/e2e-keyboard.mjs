@@ -341,6 +341,7 @@ const lanes = {
       await sleep(300);
     }
     // Closed from its second view, it opens at the first one again.
+    await ways['a Boost button']();
     const opener = await t.focused();
     await page.keyboard.press('Enter');
     await until(isOpen, 8_000);
