@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { databaseTarget, mustStopServer } from './database-target';
@@ -47,7 +47,8 @@ test('production has no .env.local and does not start through the local commands
   assert.match(docker, /^CMD \["node", "server\.js"\]$/m);
   assert.deepEqual(docker.match(/npm run [\w:]+/g), ['npm run build']);
   assert.equal(JSON.parse(readFileSync('package.json', 'utf8')).scripts.build, 'npm run db:generate && next build --no-lint');
-  assert.doesNotMatch(readFileSync('railway.toml', 'utf8'), /startCommand/);
+  // The settings are on the Railway service. A file here would go over them, and Railway reads none after 2027-01-01.
+  for (const file of ['railway.toml', 'railway.json']) assert.equal(existsSync(file), false, file);
 });
 
 test('the show: Wednesday 16:00 to Thursday 01:00 in New York, in winter and in summer', () => {

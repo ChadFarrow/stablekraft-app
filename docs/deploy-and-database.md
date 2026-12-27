@@ -6,6 +6,21 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 
 Note: "*Reading PRODUCTION* under Commands" is in `CLAUDE.md`.
 
+## The settings of the Railway service
+
+Railway stops reading `railway.toml` and `railway.json` on 2027-01-01, so the file is gone since 2026-12-27 and its values are on the
+service itself (dashboard: *StableKraft* → *Settings*). A change there is a change of the live site: Chad's yes first.
+
+| Setting | Value |
+| --- | --- |
+| Builder | Dockerfile, path `Dockerfile`. No build command and no start command: the Dockerfile has both |
+| Health check | `/api/health`, 300 s. **Without it a build that starts but does not answer goes live** |
+| Restart | On failure, 10 times (Railway's default, so its API shows nothing for it) |
+| Memory limit | 2 GB, one replica (these two were never in the file) |
+
+Nothing in the repo can show that a setting was lost. After a change, read the build log of the next deploy: it names the Dockerfile
+and says `Healthcheck succeeded!`.
+
 ## A change of the real database by hand
 
 Chad's rule since 2026-12-27. Before a migration, or a script or SQL that changes rows on the real database:
