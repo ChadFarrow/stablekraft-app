@@ -98,7 +98,7 @@ export default function PublishPlaylistModal({ isOpen, onClose, tracks }: Publis
       >
         <button
           onClick={handleClose}
-          className="absolute top-4 right-4 text-gray-400 hover:text-white transition-colors"
+          className="absolute sk-hit top-4 right-4 text-gray-400 hover:text-white transition-colors"
           aria-label="Close"
         >
           <X className="w-5 h-5" />

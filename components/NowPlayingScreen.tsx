@@ -481,7 +481,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
   }, [albumArt, currentTrackIndex, originalImageUrl, currentTrack?.title]);
 
   // The painted line is 4px, but the target is a 44px tall zone around it (HIG / WCAG 2.5.5).
-  const seekBar = useSeekBar(currentTime, duration, seek);
+  const seekBar = useSeekBar(currentTime, duration, seek, currentTrack?.id ?? currentTrack?.title);
 
   const formatTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return '--:--';

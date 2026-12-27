@@ -58,7 +58,7 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
 }) => {
   const [hoverPosition, setHoverPosition] = useState<number | null>(null);
 
-  const seekBar = useSeekBar(currentTime, track.duration, onSeek);
+  const seekBar = useSeekBar(currentTime, track.duration, onSeek, track.id ?? track.title);
 
   // The art and the title open the full player.
   const openPlayer = onOpenFullscreen && {

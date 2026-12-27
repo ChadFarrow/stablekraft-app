@@ -110,7 +110,7 @@ export default function RadioPlayer() {
     }
   }, [albumArt, originalImageUrl]);
 
-  const seekBar = useSeekBar(currentTime, duration, seek);
+  const seekBar = useSeekBar(currentTime, duration, seek, currentTrack?.id ?? currentTrack?.title);
 
   const formatTime = (seconds: number) => {
     const hours = Math.floor(seconds / 3600);

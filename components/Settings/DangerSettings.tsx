@@ -319,7 +319,7 @@ export default function DangerSettings() {
               </div>
               <button
                 onClick={() => setShowConfirmModal(null)}
-                className="text-gray-400 hover:text-white transition-colors"
+                className="relative sk-hit text-gray-400 hover:text-white transition-colors"
                 disabled={deleting}
                 aria-label="Close"
               >

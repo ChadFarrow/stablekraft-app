@@ -47,12 +47,13 @@ export function formatSeekTime(seconds: number): string {
  *  - While the slider has the focus its spoken time holds still, or a screen reader reads out every
  *    second. It is fresh on focus, after a key and with a new song.
  */
-export function useSeekBar(currentTime: number, duration: number, seek: (time: number) => void) {
+export function useSeekBar(currentTime: number, duration: number, seek: (time: number) => void, song: string | undefined) {
   const [drag, setDrag] = useState<number | null>(null);
   const [held, setHeld] = useState<number | null>(null);
   const pointerEnded = useRef(-Infinity);
   /** The key that is down has come to the end of a song: it moves nothing more until it is released. */
   const keySpent = useRef(false);
+  const keyRepeats = useRef(false);
   // React sends no blur when a focused slider is taken away (Escape closes the full player).
   const ref = useCallback((el: HTMLInputElement | null) => { if (!el) setHeld(null); }, []);
   const max = Number.isFinite(duration) && duration > 0 ? duration : 0;
@@ -60,12 +61,21 @@ export function useSeekBar(currentTime: number, duration: number, seek: (time: n
   const clock = useRef(currentTime);
   clock.current = currentTime;
   useEffect(() => {
+    // A new song, however the last one ended: a key that is still down has nothing to do with it.
+    keySpent.current = true;
     setHeld((was) => (was === null ? null : clock.current));
-  }, [max]);
+  }, [max, song]);
 
   const placeAt = (e: PointerEvent<HTMLInputElement>) => {
     const { left, width } = e.currentTarget.getBoundingClientRect();
     return width > 0 ? Math.min(1, Math.max(0, (e.clientX - left) / width)) * max : 0;
+  };
+  /** A held key stops short of the end; only a fresh press goes there. */
+  const mayGo = (to: number) => {
+    const atEnd = to > max - 1;
+    const stop = keyRepeats.current && (keySpent.current || atEnd);
+    keySpent.current = stop || atEnd;
+    return !stop;
   };
   const go = (time: number) => {
     setHeld((was) => (was === null ? null : time));
@@ -109,24 +119,21 @@ export function useSeekBar(currentTime: number, duration: number, seek: (time: n
       // Neither the focus nor the range's own drag: see above.
       onMouseDown: (e: MouseEvent<HTMLInputElement>) => e.preventDefault(),
       onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        keyRepeats.current = e.repeat;
+        if (e.metaKey || e.ctrlKey || e.altKey) return; // the browser's; what it moves comes to onChange
         const to = placeForKey(e.key, currentTime, max);
         if (to === null) return;
         e.preventDefault();
         e.stopPropagation();
-        // A held key stops short of the end; only a fresh press goes there.
-        if (e.repeat && (keySpent.current || to > max - 1)) {
-          keySpent.current = true;
-          return;
-        }
-        keySpent.current = to > max - 1;
-        if (max) go(to);
+        if (max && mayGo(to)) go(to);
       },
+      onKeyUp: () => { keyRepeats.current = false; },
       onChange: (e: ChangeEvent<HTMLInputElement>) => {
         if (!max || drag !== null || performance.now() - pointerEnded.current < AFTER_POINTER_MS) return;
         // The range moved from the time it holds, which can be behind the song: apply the step, not the place.
         const by = Number(e.target.value) - Math.floor(spoken || 0);
-        go(Math.min(max, Math.max(0, currentTime + by)));
+        const to = Math.min(max, Math.max(0, currentTime + by));
+        if (mayGo(to)) go(to);
       },
       onFocus: () => setHeld(currentTime),
       onBlur: () => setHeld(null),

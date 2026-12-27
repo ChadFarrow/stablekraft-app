@@ -58,7 +58,7 @@ function ToastItem({ toast, onDismiss }: ToastProps) {
         <button
           onClick={() => onDismiss(toast.id)}
           aria-label="Dismiss"
-          className="text-gray-400 hover:text-white transition-colors"
+          className="relative sk-hit text-gray-400 hover:text-white transition-colors"
         >
           <X className="h-4 w-4" />
         </button>

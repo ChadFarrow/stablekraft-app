@@ -65,7 +65,7 @@ export default function DatabaseMusicPlayer() {
   // every useAudio() consumer. Only components that DISPLAY a position
   // subscribe here. See contexts/AudioContext.tsx.
   const { currentTime, duration } = useAudioTime();
-  const seekBar = useSeekBar(currentTime, duration, seek);
+  const seekBar = useSeekBar(currentTime, duration, seek, currentTrack?.id);
 
   // Fetch tracks from database
   const fetchTracks = async () => {
@@ -174,10 +174,10 @@ export default function DatabaseMusicPlayer() {
           <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
           <input
             type="text"
-            aria-label="Search for tracks, artists, or albums"
+            aria-label="Search tracks, artists, albums"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search for tracks, artists, or albums..."
+            placeholder="Search tracks, artists, albums"
             className="w-full pl-12 pr-12 py-3 bg-white/5 border border-white/60 rounded-lg focus:outline-none focus:border-green-400"
           />
           <button
@@ -203,7 +203,7 @@ export default function DatabaseMusicPlayer() {
                 setFilters({});
                 setShowFilters(false);
               }}
-              className="text-gray-400 hover:text-white"
+              className="relative sk-hit text-gray-400 hover:text-white"
             >
               <X className="w-5 h-5" />
             </button>

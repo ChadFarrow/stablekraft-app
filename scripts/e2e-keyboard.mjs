@@ -286,6 +286,7 @@ const lanes = {
 
     // As a keyboard does it: one keydown, then repeats, then one keyup.
     const hold = async (key, ms) => { for (const end = Date.now() + ms; Date.now() < end; ) { await page.keyboard.down(key); await sleep(40); } };
+    const isNext = async (song) => { const a = await t.audio(); return a.playing && a.song !== song; };
     check(await t.tabTo((e) => e.matches('input[type="range"]')), 'Tab reaches the slider');
     await sleep(1_000);
     await hold('ArrowRight', 3_500);
@@ -304,6 +305,19 @@ const lanes = {
     const last = await t.audio();
     check(last.song !== next.song && last.t < 8, 'a held End key ends one song, not the next', { next, last });
     check((await t.paid()) === 2, 'and that is one auto boost more', await t.paid());
+    // With Ctrl the browser moves its own range, and that comes in by another way.
+    await page.keyboard.press('ArrowLeft');
+    for (let i = 0; i < 32; i++) await page.keyboard.press('ArrowRight');
+    await sleep(500);
+    const late = await t.audio();
+    await page.keyboard.down('Control');
+    await hold('ArrowRight', 3_000);
+    await until(() => isNext(late.song), 25_000);
+    await hold('ArrowRight', 2_000);
+    await page.keyboard.up('ArrowRight');
+    await page.keyboard.up('Control');
+    const after = await t.audio();
+    check(late.t > 150 && after.song !== late.song && after.t < 8, 'a held Ctrl and Right key ends one song too, and does not move the next', { late, after });
   },
 
   /** Line 2, with no wallet: from the menu, and from a Boost button. */
