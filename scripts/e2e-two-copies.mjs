@@ -24,7 +24,8 @@
  * E2E_SHOTS=<folder> saves screenshots of the artist page and the search.
  *
  * Needs: a local Postgres (Homebrew's is started and stopped if none answers; set E2E_PGDATA for
- * another data directory), Google Chrome (CHROME_PATH), and ports 3001 and 8768 free.
+ * another data directory), Google Chrome (CHROME_PATH), and ports 3001 and 8768 free (E2E_PORT=n: n and n + 1;
+ * E2E_DIST: a build in another folder).
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -60,9 +61,10 @@ if (!CHROME) {
   console.error('No Chrome found. Set CHROME_PATH.');
   process.exit(2);
 }
-const APP = 'http://127.0.0.1:3001';
-const FEED_PORT = 8768;
-const DIST = path.join(ROOT, '.next-build');
+const PORT = Number(process.env.E2E_PORT || 3001);
+const APP = `http://127.0.0.1:${PORT}`;
+const FEED_PORT = process.env.E2E_PORT ? PORT + 1 : 8768;
+const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
 const ADMIN = crypto.randomBytes(24).toString('hex');
 const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION_ID || 'e2e'}-two-copies`);
 const SHOTS = process.env.E2E_SHOTS;
@@ -137,6 +139,22 @@ const others = [
   ]),
 ];
 const catalog = [...longy, ...others];
+/**
+ * Feeds that no list of albums shows, whatever the reason: Chad hid it by hand, its <podcast:block>, a refresh that
+ * failed for good, the blacklist. Not in `catalog`: only part 5 looks for their songs. One song has no audio, one is
+ * switched off, and they stand in a feed that every list shows.
+ */
+const OFF_THE_LISTS = [
+  { id: 'off-hidden', markedDead: true },
+  { id: 'off-blocked', blocked: true },
+  { id: 'off-error', status: 'error' },
+  { id: 'lnurl-test-feed' },
+].map((f) => ({ ...f, title: `Kept Out ${f.id}`, artist: `Kept Out ${f.id}` }));
+const OFF_SONGS = [
+  ...OFF_THE_LISTS.map((f) => ({ id: `${f.id}-song`, feedId: f.id, title: `Kept Out ${f.id}`, artist: f.artist })),
+  { id: 'off-no-audio', feedId: 'stay-1', title: 'Kept Out no audio', artist: 'Kept Out no audio', audioUrl: '' },
+  { id: 'off-inactive', feedId: 'stay-1', title: 'Kept Out inactive', artist: 'Kept Out inactive', status: 'inactive' },
+];
 /** Hidden copy -> shown copy, written out by hand: the answer the rule must give. */
 const HIDDEN = {
   '93e3c7fe-a851-5c4c-8955-6a04f0f44edc': 'longy-bringing-it-all-back-home-to-you-now',
@@ -200,6 +218,19 @@ async function seed() {
         valueTimeSplits: TIME_SPLITS[a.id],
       }))
     ),
+  });
+  await db.feed.createMany({
+    data: OFF_THE_LISTS.map((f, i) => ({
+      status: 'active', type: 'album', medium: 'music', guid: f.id, originalUrl: `https://kept-out.example.com/${f.id}.xml`,
+      v4vValue: payTo(f.id), createdAt: at(i), updatedAt: at(i), oldestItemPubdate: at(i), lastFetched: at(i), ...f,
+    })),
+  });
+  await db.track.createMany({
+    data: OFF_SONGS.map((t, i) => ({
+      guid: t.id, album: t.title, duration: 200, audioUrl: `https://songs.example.com/${t.feedId}/0.wav`, trackOrder: 50 + i,
+      // The newest songs of the catalog: page 1 of /library would show them first.
+      publishedAt: at(90 + i), createdAt: at(i), updatedAt: at(i), v4vValue: payTo(t.id), ...t,
+    })),
   });
   return db;
 }
@@ -319,7 +350,7 @@ async function main() {
     env: {
       ...process.env,
       NODE_ENV: 'production',
-      PORT: '3001',
+      PORT: String(PORT),
       HOSTNAME: '127.0.0.1',
       DATABASE_URL: DB_URL,
       ADMIN_SECRET: ADMIN,
@@ -488,7 +519,54 @@ async function main() {
   const stay = (await get('/api/publishers?limit=200')).publishers.filter((p) => p.title === 'Stay Putters').map((p) => p.id);
   check(same(stay, ['stay-putters']), 'an artist with a second publisher feed that nobody confirmed keeps the first one on the card', stay);
 
-  console.log('\n5. The hidden copy still opens and plays, with its own splits');
+  console.log('\n5. /library: the songs of the lists, and no others');
+  const library = async (query) => get(`/api/tracks?${query}`);
+  const feedsOf = (answer) => [...new Set(answer.tracks.map((t) => t.feedId))];
+  // Henrik Flyman's mirror stays, as in "albums" and "parsed feeds" above.
+  const listed = catalog.filter((a) => !(a.id in HIDDEN));
+  const listedSongs = listed.reduce((sum, a) => sum + a.songs.length, 0);
+  const everySong = await library('limit=500');
+  check(
+    same(feedsOf(everySong).sort(), listed.filter((a) => a.songs.length > 0).map((a) => a.id).sort()),
+    `the songs of ${feedsOf(everySong).length} feeds: every shown copy, no hidden copy, no feed that no list shows`,
+    feedsOf(everySong).filter((id) => !listed.some((a) => a.id === id))
+  );
+  check(!everySong.tracks.some((t) => t.title.startsWith('Kept Out')), 'no song without audio, and none that is switched off', everySong.tracks.filter((t) => t.title.startsWith('Kept Out')).map((t) => t.id));
+  check(everySong.tracks.length === listedSongs, `${listedSongs} songs`, everySong.tracks.length);
+  const firstPage = await library('page=1&limit=50');
+  check(firstPage.pagination.total === listedSongs && firstPage.pagination.totalPages === Math.ceil(listedSongs / 50), 'the count of the songs and of the pages leaves them out too', firstPage.pagination);
+  for (const query of ['search=kept%20out', 'artist=kept%20out', 'album=kept%20out', 'search=kept%20out&hasV4V=true']) {
+    const answer = await library(query);
+    check(answer.pagination.total === 0, `${query}: nothing`, feedsOf(answer));
+  }
+  const butterfly = await library('search=butterfly&limit=500');
+  check(butterfly.tracks.length > 0 && !butterfly.tracks.some((t) => t.feedId in HIDDEN), `search=butterfly: ${butterfly.tracks.length} songs, none from a hidden copy`, feedsOf(butterfly));
+  const filterLists = (await post('/api/tracks/search', { query: 'kept out', pagination: { page: 1, limit: 0 } })).json;
+  check(filterLists.pagination.total === 0 && filterLists.facets.artists.length === 0 && filterLists.facets.albums.length === 0, 'the artists and albums to filter by: none of them', filterLists.facets);
+  const keptOut = await get('/api/tracks/search?q=kept%20out');
+  check(keptOut.total === 0, 'track search: none of them', keptOut.all.map((t) => t.feedId));
+  // The heart page and a download ask for one album by its id.
+  for (const [id, songs] of [['off-hidden', 1], ['off-blocked', 1], ['off-error', 1], ['53bf88e3-486c-537f-b531-c03e28e8bd71', catalog.find((a) => a.id === '53bf88e3-486c-537f-b531-c03e28e8bd71').songs.length]]) {
+    const answer = await library(`feedId=${id}&limit=500&sortBy=trackOrder&sortOrder=asc`);
+    check(answer.tracks.length === songs && answer.tracks.every((t) => t.feedId === id), `feedId=${id}: an album that is asked for by its id still gives its songs (${songs})`, answer.tracks.length);
+  }
+  const { album: byLink } = await get('/api/albums/off-hidden');
+  check(byLink?.feedId === 'off-hidden' && same(byLink.v4vValue?.recipients?.map((r) => r.address), ['off-hidden@pay.example.com']), 'the album link of a feed that Chad hid still opens it, and it pays its own recipient', byLink);
+  for (const [asked, given] of [['100000', 500], ['501', 500], ['500', 500], ['50', 50], ['-100000', 0], ['0', 0], ['many', 50], ['', 50]]) {
+    const { pagination, tracks } = await library(`limit=${asked}`);
+    check(pagination?.limit === given && tracks.length <= given, `limit=${asked || '(empty)'}: ${given} songs at most`, pagination);
+  }
+  for (const [size, viewport] of [['phone', phone], ['desktop', desktop]]) {
+    await open('/library', viewport);
+    const rows = await page.evaluate(() => document.querySelectorAll('button[aria-label^="Play "]').length);
+    check(rows === 50 && !(await page.evaluate(() => document.body.innerText.includes('Kept Out'))), `${size}: the page shows 50 songs, none of them`, rows);
+    await shot(`library-${size}`);
+    await page.type('input[aria-label="Search tracks, artists, albums"]', 'kept out');
+    await sleep(1500);
+    check(await page.evaluate(() => !document.body.innerText.includes('Kept Out') && document.querySelectorAll('button[aria-label^="Play "]').length === 0), `${size}: nor does its search`);
+  }
+
+  console.log('\n6. The hidden copy still opens and plays, with its own splits');
   for (const [hidden, shown] of [['53bf88e3-486c-537f-b531-c03e28e8bd71', 'longy-tape-up'], ['6518226', HIDDEN['6518226']]]) {
     for (const id of [hidden, shown]) {
       const { album } = await get(`/api/albums/${id}`);
@@ -516,7 +594,7 @@ async function main() {
     check(Boolean(playing) && songsAsked.includes(`/${hidden}/0.wav`), 'it plays its own first song', { pressed, playing, songsAsked });
   }
 
-  console.log('\n6. Nightly Step 5: the publisher row follows the feed that is not on Wavlake');
+  console.log('\n7. Nightly Step 5: the publisher row follows the feed that is not on Wavlake');
   const rows = async () => Object.fromEntries((await db.feed.findMany({ where: { id: { in: ['longy', 'longy-longy-everything'] } } })).map((f) => [f.id, f]));
   feedReads.length = 0;
   const step5 = await post('/api/parse-feeds?action=parse-publishers');
@@ -535,10 +613,10 @@ async function main() {
   await post('/api/parse-feeds?action=parse-publishers');
   r = await rows();
   check(JSON.stringify([r.longy.originalUrl, r['longy-longy-everything'].originalUrl]) === before, 'the next night changes nothing');
-  await artistPage('7. The artist page after the handover');
+  await artistPage('8. The artist page after the handover');
   await artistCard('longy');
 
-  console.log('\n8. A refresh of a copy asks the rule again at once');
+  console.log('\n9. A refresh of a copy asks the rule again at once');
   const listsNow = async () => ({
     'home grid': (await get('/api/albums-fast?limit=500&tier=all&filter=all')).albums.map((a) => a.feedId || a.id),
     'New': (await get('/api/feeds/recent?limit=200')).albums.map((a) => a.feedId || a.id),
@@ -555,7 +633,7 @@ async function main() {
     check(['fountain-new', 'fountain-old', 'fountain-other'].every((id) => list.includes(id)), `${name}: after, both copies, and the one that nobody confirmed`, list.filter((id) => id.startsWith('fountain')));
   }
 
-  console.log('\n9. Nothing went wrong on the way');
+  console.log('\n10. Nothing went wrong on the way');
   check(refused.length === 0, 'the browser asked no other host', [...new Set(refused)]);
   const crashes = serverLog().match(/uncaughtException|unhandledRejection|PrismaClient\w*Error|superseded-copies\] read failed/g);
   check(!crashes, 'no crash and no database error in the server log', crashes);
