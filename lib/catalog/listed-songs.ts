@@ -3,8 +3,8 @@ import { BLACKLISTED_FEED_URLS, getBlacklistedFeedIds } from '../feed-exclusions
 import { PLAYABLE_TRACK_WHERE } from './album-shape';
 
 /**
- * The songs that a list of songs may show (/library, its filters, track search): those of the albums
- * that the lists of albums show, by the same conditions, and nothing of its own. Pass
+ * The songs that a list of songs may show (/library, its filters, track search): none of an album that
+ * every list of albums leaves out, by the same conditions, and nothing of its own. Pass
  * `hiddenCopyIds()` (lib/fuzzy-search.ts), the hidden copies of an album that is on two hosts.
  *
  * "Not in a list" is not "gone": do not ask this for one named feed (`?feedId=`: the heart page and
