@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import type { Metadata } from 'next'
 import { headers } from 'next/headers'
 import { Inter } from 'next/font/google'
@@ -303,7 +304,14 @@ export default async function RootLayout({
                                 scrolls and drags its "pinned" header away. See
                                 app/favorites/page.tsx. */}
                             <main className="relative z-10 pb-[var(--sk-player-reserve)]">
-                              {children}
+                              {/* The keyed Fragment stops React error #418, a page that is drawn twice.
+                                  The page waits for the script file of app/error.tsx. When that file
+                                  comes between two steps of React, React begins the PARENT of the page
+                                  again, and the React in Next 15.5 does not move a host element's place
+                                  in the HTML back: this <main> looked for itself inside itself. A
+                                  Fragment has no place in the HTML. The key is needed: without one the
+                                  error stays. docs/http-responses.md; `npm run e2e:hydration`. */}
+                              <Fragment key="page">{children}</Fragment>
                             </main>
                           </div>
                           <GlobalNowPlayingBar />
