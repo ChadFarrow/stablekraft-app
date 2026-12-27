@@ -2,7 +2,8 @@
  * npm run e2e:covers
  *
  * A cover that cannot be loaded is asked for once, and then the placeholder stands in its place. In a
- * real browser every cover answers 404, and this counts the requests to each address in 5 s:
+ * real browser every cover answers 404, and this counts the requests to each address in 3 s, as a phone and as
+ * a computer:
  *
  *   home (grid and list) · the hits of the search field · /search · /publisher (grid and list) ·
  *   /favorites (albums, songs, community) · the album page, its player bar, Now Playing · a playlist ·
@@ -51,7 +52,11 @@ const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
 const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION_ID || 'e2e'}-covers-${PORT}`);
 const SHOTS = process.env.E2E_SHOTS;
 const SESSION = 'e2e-covers-session';
-const WATCH_MS = 5_000;
+const WATCH_MS = 3_000;
+const SIZES = {
+  phone: { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  desktop: { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: false, hasTouch: false },
+};
 /** The picture itself, and one more for code that reads its colors. */
 const MAX = 2;
 
@@ -92,7 +97,7 @@ function serveSong(req, res) {
 
 // A host that next/image may optimize, so the <img> gets a srcset, as most covers have.
 const cover = (name, type = 'png') => `https://thebearsnare.com/dead-${name}.${type}`;
-/** The one cover that is there: song 2 of the album. */
+/** Song 2 of the album. In the lane `player` this one is there. */
 const LIVE = 'https://thebearsnare.com/live.png';
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 /** Any picture of a feed, direct, through the optimizer or through the proxy. The app's own files are not covers. */
@@ -125,9 +130,10 @@ const lanes = {
     await t.place('home, grid', () => t.open('/', 'Dead Album'));
     await t.place('home, list', () => t.press('List view'));
   },
-  async search(t) {
+  async search(t, size) {
     await t.place('the hits of the search field', async () => {
       await t.open('/', 'Dead Album');
+      if (size === 'phone') await t.press('Open search');
       const field = await t.page.evaluateHandle(() => [...document.querySelectorAll('input[aria-label="Search"]')].find((e) => e.offsetParent));
       await field.type('Dead');
       return until(() => t.page.evaluate(() => /Dead Song/.test(document.body.innerText)), 15_000);
@@ -198,10 +204,10 @@ const lanes = {
   },
 };
 
-async function openLane(browser, name) {
+async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
-  await page.setViewport({ width: 1280, height: 800 });
+  await page.setViewport(SIZES[size]);
   await page.setBypassCSP(true); // the functions of this test run in the page
   await page.evaluateOnNewDocument((id) => localStorage.setItem('favorites-session-id', id), SESSION);
   const asked = new Map();
@@ -210,7 +216,7 @@ async function openLane(browser, name) {
   page.on('request', (r) => {
     const url = r.url();
     const { pathname, hostname } = new URL(url);
-    if (isCover(url) && url.includes('live.png')) return r.respond({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: PIXEL });
+    if (isCover(url) && name === 'player' && url.includes('live.png')) return r.respond({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: PIXEL });
     if (isCover(url)) {
       asked.set(url, (asked.get(url) ?? 0) + 1);
       return r.respond({ status: 404, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'no such cover' });
@@ -250,12 +256,12 @@ async function openLane(browser, name) {
       check(broken.length === 0, `${what}: no broken picture`, broken);
       const placeholders = await page.evaluate(() => [...document.images].filter((i) => i.getClientRects().length && /album-placeholder/.test(i.currentSrc)).length);
       out.push(`      placeholders in the page: ${placeholders}`);
-      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${what.replace(/\W+/g, '-').replace(/^-|-$/g, '')}.png`) });
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${what.replace(/\W+/g, '-').replace(/^-|-$/g, '')}-${size}.png`) });
     },
   };
-  try { await lanes[name](t); } catch (e) { check(false, `aborted: ${e?.stack || e}`); }
+  try { await lanes[name](t, size); } catch (e) { check(false, `aborted: ${e?.stack || e}`); }
   check(outside.length === 0, `no request left this machine (${outside.length})`, outside.slice(0, 3));
-  console.log(`\n${name}\n${out.join('\n')}`);
+  console.log(`\n${name} (${size})\n${out.join('\n')}`);
   await context.close();
 }
 
@@ -332,8 +338,9 @@ async function main() {
     ],
   });
   cleanups.push(['close Chrome', async () => { await browser.close(); await sleep(500); fs.rmSync(PROFILE, { recursive: true, force: true }); }]);
-  const todo = process.env.E2E_LANES?.split(',') ?? Object.keys(lanes);
-  await Promise.all([0, 1, 2].map(async () => { for (let next; (next = todo.shift()); ) await openLane(browser, next); }));
+  const wanted = process.env.E2E_LANES?.split(',') ?? Object.keys(lanes);
+  const todo = wanted.flatMap((name) => Object.keys(SIZES).map((size) => [name, size]));
+  await Promise.all([0, 1, 2].map(async () => { for (let next; (next = todo.shift()); ) await openLane(browser, ...next); }));
 }
 
 try {

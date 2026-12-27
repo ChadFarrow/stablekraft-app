@@ -100,7 +100,7 @@ npm run e2e:bunker-scan          # Scan in the sign-in dialog: Chrome plays a cl
                                  # load with nobody signed in, clear the saved signer connection — LOCAL database, a signer that is its own relay, a production
                                  # build in .next-build. E2E_LANES=scan,none runs only those
 npm run e2e:covers               # every cover answers 404: each address is asked for twice at most (main before: thousands of
-                                 # times in 5 s) and the placeholder stands there, on every page that shows a cover and in
+                                 # times in 3 s) and the placeholder stands there, on every page that shows a cover and in
                                  # the players — LOCAL database, a production build in .next-build. E2E_LANES=home,player
 npm run e2e:keyboard             # the app by keys only and as a screen reader gets it (docs/accessibility.md): play a track, seek
                                  # in every player, open and close the full player and the wallet picker; names, landmarks,
