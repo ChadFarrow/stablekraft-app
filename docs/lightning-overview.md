@@ -131,6 +131,7 @@ Since LNURL payments can't carry TLV records like keysend, **BoostBox** acts as 
 - **Optional**: `message`, `url`, `feed`, `feedId`, `album`
 - **Identifiers**: `episode_guid`, `remote_item_guid`, `remote_feed_guid`, `publisher_guid`
 - **UUID**: unique identifier for each boost
+- **`nostr`** (JSON boolean, experimental): what the person chose in the Boost window, so that a receiver can respect it. `true` = the "Post this boost to Nostr" box was ticked at the press, never a fixed value in the code. `false` = it was empty, also the grey box of a person who is not signed in. Absent = the app showed no choice for this payment (AutoBoost). It is a record of the choice, not a proof: nobody signs it. A receiver must not wait for `true`, because other apps do not send the field: a payment without it is treated as always. BoostBox gets the field too, for a payment over LNURL
 
 Built by `buildHelipadMetadata()` in `BoostButton.tsx` — single helper used by all 3 payment paths. Platform fee metaboost builds its own metadata separately.
 

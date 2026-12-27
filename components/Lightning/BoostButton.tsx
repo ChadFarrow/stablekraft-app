@@ -127,6 +127,11 @@ export function BoostButton({
   const boostKey = `${trackId || feedId || ''}|${trackTitle || ''}`;
 
   const isNostrSignedIn = isNostrAuthenticated && !!nostrUser;
+  // What the "Post this boost to Nostr" box shows; undefined when the sheet has no box. The box, the
+  // payment record and the note all read this one value, and a send keeps the value of its press.
+  const nostrChoice = LIGHTNING_CONFIG.features.nostrIntegration && (trackId || feedId)
+    ? isNostrSignedIn && postToNostr
+    : undefined;
 
   useEffect(() => {
     setIsClient(true);
@@ -383,6 +388,10 @@ export function BoostButton({
     if (remoteStartTime !== undefined && remoteStartTime > 0) {
       metadata.ts = remoteStartTime;
     }
+    // The person's choice, so that a receiver can respect it (docs/lightning-overview.md).
+    if (nostrChoice !== undefined) {
+      metadata.nostr = nostrChoice;
+    }
 
     return metadata;
   };
@@ -591,7 +600,7 @@ export function BoostButton({
         setNostrError(null);
         setNostrStatus('idle');
 
-        if (LIGHTNING_CONFIG.features.nostrIntegration && (trackId || feedId) && isNostrAuthenticated && nostrUser && postToNostr) {
+        if (nostrChoice && nostrUser) {
           console.log('✅ Boost: All conditions met, proceeding to post to Nostr...');
           setNostrStatus('connecting');
           try {
@@ -1714,13 +1723,13 @@ export function BoostButton({
             {/* Post to Nostr. The row renders whether or not you are signed in — while
                 it was hidden for signed-out users its absence read as a missing
                 feature rather than as an unmet prerequisite. */}
-            {LIGHTNING_CONFIG.features.nostrIntegration && (trackId || feedId) && (
+            {nostrChoice !== undefined && (
               <div>
                 <div className="flex items-center gap-2">
                   <input
                     id="postToNostr"
                     type="checkbox"
-                    checked={isNostrSignedIn && postToNostr}
+                    checked={nostrChoice}
                     disabled={!isNostrSignedIn}
                     onChange={(e) => {
                       setPostToNostr(e.target.checked);
