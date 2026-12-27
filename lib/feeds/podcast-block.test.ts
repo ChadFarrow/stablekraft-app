@@ -319,9 +319,10 @@ test('the Community tab, the playlists and the nightly album import skip blocked
   assert.match(resolver, /\.filter\(row => !row\.Track\?\.Feed\?\.blocked\)/, 'the stored-playlist fast path must drop a blocked feed’s tracks');
 });
 
-test('track search skips a blocked feed’s tracks', () => {
+test('track search and /library skip a blocked feed’s tracks', () => {
   assert.match(read('lib/fuzzy-search.ts'), /AND \(f\.id IS NULL OR f\."blocked" = false\)/);
-  assert.match(read('app/api/tracks/search/route.ts'), /Feed: \{ blocked: false \}/);
+  // The condition itself is pinned in lib/catalog/listed-songs.test.ts; a caller that names the feeds keeps this one.
+  assert.match(read('app/api/tracks/search/route.ts'), /where\.Feed = \{ blocked: false \};/);
 });
 
 test('a podping refresh that flips the block clears the catalog and search caches', () => {

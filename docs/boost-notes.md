@@ -121,6 +121,45 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   row names that one feed: "Individual tracks" mixes feeds, and an album-wide feed there would name the wrong feed on
   the other songs' boosts (#259 to #264). `download-group-album.test.ts` asserts that the props Now Playing hands
   `BoostButton` from `/downloads` equal the album page's; `npm run e2e:downloads-boost` drives it in a browser.
+- **A song from /library pays as it does from its album page; one from /music-tracks pays nobody** (2026-12-27,
+  `lib/player/one-song-album.ts`). Both pages gave the player only the address of the file (`playTrack(url)`, gone
+  since), so the bar, Now Playing, the lock screen and the Boost sheet said "Track" by "Unknown Artist", the sheet said
+  that a song with a split had none, and AutoBoost skipped it in silence. `/library` hands over `payableSongAlbum`: the
+  song's own split on the track, the split of its feed on the album, and what a boost names. `/music-tracks` hands over
+  `oneSongAlbum`: names only. Three rules for `payableSongAlbum`:
+  - **`album.id` is the id of the song, never of the feed.** The player tells one song from the next by the album's id
+    and the index (`trackKey` in `AudioContext`, `albumSessionKey`), and here the index is always 0. With the feed's id,
+    a listener who went from one episode to another paid the song of the part that they left.
+  - **The feed's split goes along also when the song has its own.** The show's share of a time split comes from the
+    album (`triggerChapterAutoBoost`, Now Playing); without it that share is not paid.
+  - **The first song's split never stands in for the album's.** `/api/albums/[slug]` does that (`Track[0]`), so from its
+    album page a song with no split, in a feed with no split, pays the first song's payees; from /library it pays nobody.
+  - **Next out of an episode pays nothing** (`listenCount` in `AudioContext`). An album of one song has no next song, so
+    Next, a repeat and Play on the same row all put the clock of the same song back to 0. The time-split effect saw a
+    change of the part, and paid the part that the listener left, or the talk around it. `listenCount` is in its
+    `trackKey` and goes up in `playAlbum`, `playShuffledTrack` and the rewind when no real end caused them. It is state, set beside `setCurrentTime`:
+    a ref would reach the effect of an older render, with the old clock. A real end leaves it alone, because that same
+    jump to 0 is what pays the last part (when a part starts at 0). Two more jumps paid a part, on every page: one on
+    the lock screen, which wrote the element's clock and not `seek()`, and Next in an episode that was saved for offline
+    while it played: `cueTrackPaused` waits for the saved file, and the last `timeupdate` of `pause()` brought the old
+    clock back. So it empties the element first. A new way to move the clock goes through `seek()`.
+  - **A jump of the clock is no listening** (2026-12-27, `jumpInSegments` in `AudioContext`). After every jump the
+    time-split tracking starts anew at the new place: the part that was left is not paid, then or later. Until then a
+    jump back into talk kept the part that was left, and paid its artist when the next part began; the talk's end pays
+    the show, as after a jump forward. One exception: a jump from a part back into the talk right before it pays nothing
+    when that same part begins again (`left` in `inVtsGapRef`), because as a rule that talk was heard on the way there.
+    The effect knows a jump by a flag, and it may run late: an effect of the draw before the jump holds the old clock,
+    used up the flag, and the jump then paid as listening. `noteJump` raises `jumpCount` in the same step as the clock,
+    and the effect of an older draw returns at once. A slow computer showed it (2026-12-27); a phone is slow too.
+  - **Behind a lock screen the page can be drawn as late as the return, so a jump may not wait for the effect.** The
+    check for missed parts runs before the effect then, and it paid each part that a jump went over. So `seek()` moves the
+    tracking itself (`markJump`), and in this order: first pay the parts that were heard to their end since the page was
+    last drawn (`payHeardSegments`, the same as on the return; up to the element's own clock, because
+    `listenerPlace()` still names the old place right after a jump to 0:00), then start anew. Without the first step a rewind on the
+    lock screen took the boost of every song that was heard with the phone locked. Next needs none of this: it
+    draws the page at once, with the new song (seen in Chrome with the other draws held back).
+  `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the
+  end; `one-song-album.test.ts` pins the shape and what `GET /api/tracks` must return for it.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
   button for this is off the bottom of the screen"). The title, the messages (`data-boost-status`: the error, the
   result, the fee note, the Nostr status, the keysend warning) and the buttons (`data-boost-actions`) are siblings of

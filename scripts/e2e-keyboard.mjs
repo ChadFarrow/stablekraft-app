@@ -120,7 +120,7 @@ function seed({ session, playlist, wallet }) {
     // Auto boost on, and a wallet that only counts.
     localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: true, autoBoostAmount: 100 }));
     localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Extension', connectorType: 'extension.generic' }));
-    const pay = async () => { window.__paid.push(Date.now()); return { preimage: 'aa'.repeat(32) }; };
+    const pay = async () => { window.__paid.push(Math.max(...[...document.querySelectorAll('audio')].map((e) => e.currentTime))); return { preimage: 'aa'.repeat(32) }; };
     window.webln = {
       enabled: true, enable: async () => {}, isEnabled: async () => true,
       getInfo: async () => ({ node: { alias: 'probe-wallet' }, methods: ['getInfo', 'keysend', 'sendPayment'] }),
@@ -172,6 +172,9 @@ function readColors(selector, ground = [17, 24, 39]) {
   });
 }
 
+// /music-tracks shows a fixed list of one show: these are its covers. They reach nothing here (`--host-resolver-rules`).
+const SHOW_LIST_COVERS = /^https:\/\/(d12wklypp119aj\.cloudfront\.net\/image|www\.doerfelverse\.com\/art|files\.heycitizen\.xyz\/Songs)\/.+\.(jpe?g|png)$/;
+
 const PAGES = {
   '/': 'Keys Album', '/album/keys-album': 'Song 2', '/favorites': 'Keys Album', '/playlist/mmm': 'List song 2', '/radio': '' /* only a button */,
   '/library': 'Song 2', '/search?q=Keys': 'Keys Album', '/settings': 'Settings', '/about': 'About Project StableKraft',
@@ -207,6 +210,9 @@ const lanes = {
     check(await t.tabTo((e) => e.matches('input[type="range"], [role="slider"]')), '1: Tab reaches it', await t.focused());
     const ring = await t.ring();
     check(ring.wide >= 2 && ring.ratio >= 3, '1: and a ring of 3:1 shows it', ring);
+    // Each key moves by 5 s. A key that lands just before 20 s lets the song play over the end of the first
+    // part, and that part is then paid, as it must be. So start where no key lands near it.
+    check(await until(async () => { const { t: at } = await t.audio(); return at % 5 > 0.5 && at % 5 < 2; }, 10_000), 'the clock is clear of the end of the first part');
     const from = (await t.audio()).t;
     for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
     await sleep(700);
@@ -231,7 +237,7 @@ const lanes = {
     check(!(await t.audio()).playing, 'and after a mouse seek Space still pauses');
     await page.keyboard.press('Space');
     await sleep(400);
-    check((await t.audio()).playing && (await t.paid()) === 0, 'no seek paid anything', await t.paid());
+    check((await t.audio()).playing && (await t.paid()) === 0, 'no seek paid anything', await page.evaluate(() => ({ paidAt: window.__paid })));
 
     // Line 4
     const repeat = await t.tabTo((e) => e.matches('button') && /repeat/i.test(e.getAttribute('aria-label') || e.title || ''));
@@ -573,10 +579,106 @@ const lanes = {
       return { share: !!share, under: share && rest.filter((e) => hit(e.getBoundingClientRect())).map((e) => e.getAttribute('aria-label') || e.tagName) };
     });
     check(bar.share && bar.under.length === 0, 'Share in the player bar lies on nothing', bar);
+    // The album card, while the bar is up. A press must land on Share at its middle and near each corner.
+    for (const [at, text] of [['/album/plain-album', 'Plain Song 1'], ['/album/keys-album', 'Song 2']] /* no payment, one way to support; Boost, two ways to support */) {
+      await t.open(at, text);
+      await until(() => page.$('[role="region"][aria-label="Player"]'), 10_000);
+      for (const [width, height] of [[1280, 800], [1024, 768], [1366, 657], [1440, 900]]) {
+        await page.setViewport({ ...DESKTOP, width, height });
+        await sleep(300);
+        const share = await page.evaluate(() => {
+          const button = [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === 'Share' && e.getClientRects().length);
+          if (!button) return 'no Share';
+          const r = button.getBoundingClientRect();
+          return [[0.5, 0.5], [0.1, 0.15], [0.9, 0.15], [0.1, 0.85], [0.9, 0.85]].filter(([x, y]) => !button.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y))).length;
+        });
+        check(share === 0, `Share of ${at} is whole in a window of ${width} by ${height}`, share);
+        const lines = await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === 'Share' && e.getClientRects().length); return new Set([...b.parentElement.children].map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })).size; });
+        check(lines === 1, 'and in one line with its neighbours', lines);
+      }
+    }
+  },
+
+  /** A song that starts from a list of songs, not from its album: every place names it. */
+  async song(t) {
+    const { page, check } = t;
+    const press = (label) => page.evaluate((l) => { const b = [...(document.querySelector('[role="dialog"][aria-label="Now playing"]') || document).querySelectorAll('button')].find((e) => e.getClientRects().length && (e.getAttribute('aria-label') || e.title).endsWith(l)); b?.click(); return !!b; }, label);
+    for (const [from, title, artist, album] of [
+      ['/library', 'Plain Song 2', 'Plain Band', 'plain-album'], // the row has no artist of its own: the feed names it
+      ['/library', 'Song 3', 'Probe Band', 'keys-album'],
+      ['/library', 'Plain Song 3', 'Plain Band', 'plain-album'],
+      ['/music-tracks', 'Plain Song 3', 'Plain Band', 'plain-album'],
+    ]) {
+      await t.open(from, title);
+      if (from === '/library') {
+        const row = await page.evaluate((s) => [...document.querySelectorAll('h2')].find((e) => e.textContent.trim() === s)?.parentElement.nextElementSibling.textContent, title);
+        check(row?.startsWith(artist), `the row of ${from} names ${artist}`, row);
+        await press(`Play ${title}`);
+      } else {
+        await page.evaluate((s) => { let e = [...document.querySelectorAll('h3, h4')].find((x) => x.textContent.trim() === s); while (e && !e.querySelector('button')) e = e.parentElement; e?.querySelector('button').click(); }, title);
+      }
+      check(await until(async () => (await t.audio()).playing, 15_000), `${title} plays from ${from} (${t.size})`, await t.audio());
+      if (title === 'Plain Song 3') check(await until(async () => { const { t: at } = await t.audio(); return at >= 60 && at < 75; }, 5_000), 'a part of a file starts at its own place', (await t.audio()).t);
+      const names = (text) => text?.includes(title) && text.includes(artist) && !/Unknown Artist|Single Track/.test(text);
+      const bar = () => page.evaluate(() => document.querySelector('[role="region"][aria-label="Player"]')?.innerText);
+      check(await until(async () => names(await bar()), 3_000), 'the player bar names the song and the artist', await bar());
+      const lock = () => page.evaluate(() => { const m = navigator.mediaSession.metadata; return m && [m.title, m.artist, m.album]; });
+      check(await until(async () => names((await lock())?.join()), 3_000), 'so does the lock screen', await lock());
+      check((await page.evaluate(() => window.__said)).includes(`Now playing: ${title}, ${artist}`), 'and a screen reader is told so', await page.evaluate(() => window.__said));
+      await press('Open the full player');
+      const full = () => page.evaluate(() => { const d = document.querySelector('[role="dialog"][aria-label="Now playing"]'); return d && { text: d.innerText, to: [...d.querySelectorAll('a')].map((a) => a.getAttribute('href')) }; });
+      check(await until(async () => names((await full())?.text), 5_000), 'Now Playing names them too', await full());
+      check((await full())?.to.every((to) => to.startsWith(`/album/${album}`)) ?? false, 'and its links go to the album of the song', (await full())?.to);
+      await press('Send a boost');
+      const sheet = () => page.evaluate(() => [...document.querySelectorAll('[role="dialog"]')].at(-1)?.innerText);
+      check(await until(async () => { const s = await sheet(); return /Boosting/.test(s) && names(s); }, 5_000), 'the Boost sheet names them', await sheet());
+      check((await t.paid()) === 0, 'and nothing was paid');
+      if (from !== '/library') continue;
+      // From here to the album, with the song still playing: its row is the marked one, not the first.
+      await until(() => page.evaluate(() => [...document.querySelectorAll('[role="dialog"]')].at(-1).contains(document.activeElement)), 2_000);
+      await page.keyboard.press('Escape');
+      await page.evaluate((to) => document.querySelector(`[role="dialog"][aria-label="Now playing"] a[href^="/album/${to}"]`)?.click(), album);
+      const marked = () => page.evaluate(() => location.pathname + ' ' + [...new Set([...document.querySelectorAll('button[aria-current="true"]')].map((e) => e.getAttribute('aria-label')))].join());
+      check(await until(async () => (await marked()) === `/album/${album} Play ${title}`, 10_000), 'the album page marks that song and no other', await marked());
+    }
+  },
+
+  async radio(t, withBar = false) {
+    const { page, check } = t;
+    await t.open('/radio', PAGES['/radio']);
+    await sleep(1_500); // it fetches its songs
+    await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /radio/i.test(b.getAttribute('aria-label') || ''))?.click());
+    check(await until(async () => (await t.audio()).playing, 15_000), 'the radio plays', await t.audio());
+    const sizes = t.size === 'phone' ? [[390, 844], [320, 568], [844, 390]] : [[1280, 800], [1366, 657], [1920, 1080]];
+    for (const [width, height] of sizes) {
+      await page.setViewport({ ...(t.size === 'phone' ? PHONE : DESKTOP), width, height });
+      await sleep(300);
+      const at = await page.evaluate(() => {
+        const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+        const label = [...document.querySelectorAll('div')].filter((e) => e.textContent.trim() === 'StableKraft Radio' && e.getClientRects().length).at(-1);
+        const cover = [...document.images].find((i) => i.className.includes('rounded-2xl') && i.getClientRects().length);
+        return { label: box(label), cover: cover ? box(cover) : null, buttons: [...document.querySelectorAll('button[aria-label$=" track"], button[aria-label="Pause"]')].filter((e) => e.getClientRects().length && !e.closest('[aria-label="Player"]')).map(box) };
+      });
+      if (height > 500) { // a phone on its side has no room for a cover
+        const [left, top, right, bottom] = at.cover;
+        check(at.label[3] <= top, `the label of the radio lies above the cover, not on it (${width} by ${height})`, at);
+        check(Math.abs(right - left - (bottom - top)) <= 1 && right - left >= (withBar ? 60 : 100), 'the cover is a square', at.cover);
+      } else check(at.cover === null, `no cover in a window of ${width} by ${height}`, at.cover);
+      const floor = withBar ? await page.evaluate(() => document.querySelector('[role="region"][aria-label="Player"]').getBoundingClientRect().top) : height;
+      check(at.buttons.length === 3 && at.buttons.every((b) => b[0] >= 0 && b[1] >= at.label[3] && b[2] <= width && b[3] <= floor), `and the three buttons are in the window${withBar ? ', above the player bar' : ''}`, { buttons: at.buttons, floor });
+    }
+    if (withBar) return;
+    // Again, with a song of the last visit in the player bar.
+    await page.setViewport(t.size === 'phone' ? PHONE : DESKTOP);
+    await t.open('/album/keys-album', 'Song 2');
+    await page.evaluate(() => [...document.querySelectorAll('button[aria-label]')].find((e) => /^Play .*Song 2/.test(e.getAttribute('aria-label'))).click());
+    await until(async () => (await t.audio()).playing, 10_000);
+    await sleep(500);
+    await lanes.radio(t, true);
   },
 };
 /** lane → the sizes it runs at. */
-const SIZES = { held: ['desktop'], task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'], share: ['phone', 'desktop'] };
+const SIZES = { held: ['desktop'], task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'], share: ['phone', 'desktop'], song: ['phone', 'desktop'], radio: ['phone', 'desktop'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
@@ -584,9 +686,9 @@ async function openLane(browser, name, size) {
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
   // `eval` in the page is for the test's own probe; the policy itself has its own test.
   await page.setBypassCSP(true);
-  await page.evaluateOnNewDocument(seed, { session: SESSION, playlist: PLAYLIST, wallet: ['task', 'held', 'dialogs'].includes(name) });
+  await page.evaluateOnNewDocument(seed, { session: SESSION, playlist: PLAYLIST, wallet: ['task', 'held', 'dialogs', 'song'].includes(name) });
   const outside = [];
-  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1') outside.push(r.url()); });
+  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1' && !SHOW_LIST_COVERS.test(r.url())) outside.push(r.url()); });
   const cdp = await page.createCDPSession();
   await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   const out = [];
@@ -673,7 +775,7 @@ async function main() {
   const db = new PrismaClient({ datasourceUrl: DB_URL });
   for (const [id, title, from] of [['keys-album', 'Keys Album', 1], ['other-album', 'Other Album', 5]]) {
     await db.feed.create({
-      data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: id, originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', v4vValue: value, lastFetched: new Date(), updatedAt: new Date() },
+      data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: id, originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', v4vValue: value, funding: [{ url: 'https://example.com/support', message: 'Support' }, { url: 'https://example.com/shop', message: 'Shop' }], lastFetched: new Date(), updatedAt: new Date() },
     });
     await db.track.createMany({
       data: [0, 1, 2].map((n) => ({
@@ -683,6 +785,9 @@ async function main() {
       })),
     });
   }
+  // An album that nobody can pay, with an artist on the feed only.
+  await db.feed.create({ data: { id: 'plain-album', title: 'Plain Album', artist: 'Plain Band', type: 'album', medium: 'music', guid: 'plain-album', originalUrl: 'https://feeds.example.com/plain-album.xml', status: 'active', funding: [{ url: 'https://example.com/plain', message: 'Support' }], lastFetched: new Date(), updatedAt: new Date() } });
+  await db.track.createMany({ data: [1, 2, 3].map((n) => ({ id: `plain-album-${n}`, guid: `plain-album-${n}`, title: `Plain Song ${n}`, feedId: 'plain-album', audioUrl: songUrl(n + 6), duration: SECONDS, trackOrder: n, updatedAt: new Date(), ...(n === 3 && { startTime: 60, endTime: 120 } /* a part of a longer file */) })) });
   await db.favoriteAlbum.create({ data: { sessionId: SESSION, feedId: 'keys-album' } });
   await db.favoriteTrack.create({ data: { sessionId: SESSION, trackId: 'keys-album-2' } });
   await db.$disconnect();

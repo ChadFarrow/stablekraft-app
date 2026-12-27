@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import ArtworkImage from '@/components/ArtworkImage';
+import PersonAvatar from '@/components/PersonAvatar';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useSession } from '@/contexts/SessionContext';
 import { useNostr } from '@/contexts/NostrContext';
@@ -1640,18 +1641,7 @@ function FavoritesPageContent() {
                     >
                       {/* Person header */}
                       <div className="flex items-center gap-3 p-3 sm:p-4 border-b border-white/10">
-                        {person.avatar ? (
-                          <ArtworkImage
-                            src={person.avatar}
-                            alt=""
-                            width={40}
-                            height={40}
-                            className="w-10 h-10 rounded-full flex-shrink-0 object-cover"
-                            unoptimized
-                          />
-                        ) : (
-                          <div className="w-10 h-10 rounded-full flex-shrink-0 bg-gradient-to-br from-purple-500 to-pink-500" />
-                        )}
+                        <PersonAvatar src={person.avatar} />
                         <div className="min-w-0 flex-1">
                           <a
                             href={`https://njump.me/${person.npub}`}
