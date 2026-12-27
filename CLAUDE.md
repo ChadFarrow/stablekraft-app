@@ -172,7 +172,8 @@ public podping endpoints too), `lib/nostr/**`, `lib/auth/**`, `lib/lightning/**`
 `package.json`, `.env.example` and `.github/workflows/` — and every `.tsx`, `.css` and image outside `api/` and
 `scripts/` to ui and ux. The block adds what those words miss: the SSRF guard and the external host lists, the admin
 gate's policy, the guards and switches, favorites that end up on the published Nostr list, money in `AudioContext`
-and the boost amounts in settings, the `BoostButton` call sites (each passes the splits, `remoteFeedGuid` and
+(with the two hooks that seek and skip by key: without their guard a held key ends song after song, an auto boost
+each) and the boost amounts in settings, the `BoostButton` call sites (each passes the splits, `remoteFeedGuid` and
 `persons` that decide what a boost pays and which feed its note names — see *Cross-cutting invariants*), feed and
 playlist parsing, the database, `scripts/` (production writes and Podcast Index calls), the Android shell
 and the gate's own inputs. There is no key that takes a path out of security: a doc named `nostr-*.md` gets
@@ -198,6 +199,7 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
     "lib/music-track-parser.ts", "lib/music-track-parser/**", "lib/playlist/**", "lib/playlist-*.ts",
     "lib/album-import.ts", "lib/publisher-*.ts", "lib/data-service.ts",
     "contexts/AudioContext.tsx", "contexts/BatchedFavoritesContext.tsx", "hooks/useAutoSyncFavorites.ts",
+    "hooks/useSeekBar.ts", "hooks/useKeyboardShortcuts.ts",
     "components/favorites/**", "components/UserMenu.tsx", "components/AdminPanel.tsx", "components/admin/**",
     "components/ForeignShellGate.tsx", "components/ServiceWorkerRegistration.tsx", "components/FundingButton.tsx",
     "components/Settings/DangerSettings.tsx", "components/Settings/UserSettings.tsx",
