@@ -423,7 +423,8 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
 
         {/* Track count badge or album count for publishers */}
         {countLabel && (
-          <div className="absolute top-1 right-1 sm:top-2 sm:right-2 bg-black/90 rounded-full px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs text-white border border-gray-600">
+          // The link says it, after the title.
+          <div aria-hidden="true" className="absolute top-1 right-1 sm:top-2 sm:right-2 bg-black/90 rounded-full px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs text-white border border-gray-600">
             {countLabel}
           </div>
         )}

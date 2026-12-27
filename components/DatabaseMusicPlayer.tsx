@@ -178,14 +178,14 @@ export default function DatabaseMusicPlayer() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search for tracks, artists, or albums..."
-            className="w-full pl-12 pr-4 py-3 bg-white/5 border border-white/40 rounded-lg focus:outline-none focus:border-green-400"
+            className="w-full pl-12 pr-4 py-3 bg-white/5 border border-white/60 rounded-lg focus:outline-none focus:border-green-400"
           />
           <button
             type="button"
             aria-label="Filters"
             aria-expanded={showFilters}
             onClick={() => setShowFilters(!showFilters)}
-            className="absolute right-4 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-white"
+            className="absolute right-3 p-1 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-white"
           >
             <Filter className="w-5 h-5" />
           </button>
@@ -216,7 +216,7 @@ export default function DatabaseMusicPlayer() {
                 id="library-type"
                 value={filters.type || ''}
                 onChange={(e) => setFilters({ ...filters, type: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/40 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 border border-white/60 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All</option>
                 <option value="music">Music</option>
@@ -231,7 +231,7 @@ export default function DatabaseMusicPlayer() {
                 id="library-artist"
                 value={filters.artist || ''}
                 onChange={(e) => setFilters({ ...filters, artist: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/40 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 border border-white/60 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All Artists</option>
                 {uniqueArtists.map(artist => (
@@ -246,7 +246,7 @@ export default function DatabaseMusicPlayer() {
                 id="library-album"
                 value={filters.album || ''}
                 onChange={(e) => setFilters({ ...filters, album: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/40 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 border border-white/60 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All Albums</option>
                 {uniqueAlbums.map(album => (

@@ -10,6 +10,8 @@ three of the four bars were a `<div onClick>`: no keyboard could seek.
 
 - **Every path ends in the player's own `seek()`**, the one that marks a jump as manual. A jump that is not marked
   crosses a value time split, and that is a payment. Never set `audio.currentTime` from a control.
+- **The media elements in `AudioContext` are off screen but have native `controls`,** so they have `aria-hidden` and
+  `tabIndex={-1}`. Without them Tab found a second, hidden scrubber, and a seek there is not marked as manual.
 - The pointer is ours, not the range's, and a mouse click does not focus the slider. With the focus on it, Space and the
   arrows would no longer pause and skip for a person who only clicked the bar.
 - The spoken time holds still while the slider has the focus. A screen reader would read out every second.

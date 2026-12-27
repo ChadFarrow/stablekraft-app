@@ -167,7 +167,7 @@ function readColors(selector) {
 }
 
 const PAGES = {
-  '/': 'Keys Album', '/album/keys-album': 'Song 2', '/favorites': 'My Favorites', '/playlist/mmm': 'List song 2', '/radio': 'StableKraft',
+  '/': 'Keys Album', '/album/keys-album': 'Song 2', '/favorites': 'My Favorites', '/playlist/mmm': 'List song 2', '/radio': '' /* only a button */,
   '/library': 'Song 2', '/search?q=Keys': 'Keys Album', '/settings': 'Settings',
 };
 
@@ -185,7 +185,7 @@ const lanes = {
     const seen = await page.evaluate(() => { let o = 1; for (let e = document.activeElement; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; });
     check(onTrack && seen > 0.9, '3: and it shows while it has the focus', seen);
     if (onTrack) await page.keyboard.press('Enter');
-    else await page.evaluate(() => [...document.querySelectorAll('p.font-medium')].find((e) => e.offsetParent && e.textContent.trim() === 'Song 2')?.click());
+    else await page.evaluate(() => [...document.querySelectorAll('p.font-medium')].find((e) => e.offsetParent && e.textContent.trim().startsWith('Song 2'))?.click());
     check(await until(async () => (await t.audio()).playing, 15_000), 'the second track plays', await t.audio());
 
     // Line 9
@@ -214,6 +214,10 @@ const lanes = {
     await t.mouseSeek(0.5);
     const mid = await t.audio();
     check(Math.abs(mid.t - 90) < 5, 'the mouse still seeks', mid);
+    // A person with a mouse: no control has the focus, and the click on the bar gives it none.
+    await page.evaluate(() => document.activeElement.blur());
+    await t.mouseSeek(0.4);
+    check((await t.focused()).tag === 'BODY', 'a mouse seek takes no focus', await t.focused());
     await page.keyboard.press('Space');
     await sleep(400);
     check(!(await t.audio()).playing, 'and after a mouse seek Space still pauses');
@@ -270,7 +274,8 @@ const lanes = {
     };
     for (const [way, reach] of Object.entries(ways)) {
       check(await reach(), `Tab reaches ${way}`, await t.focused());
-      const opener = await t.focused();
+      // The menu closes first, so its own button is what the picker gives the focus back to.
+      const opener = way === 'the menu' ? { tag: 'BUTTON', name: 'User Menu' } : await t.focused();
       await page.keyboard.press('Enter');
       check(await until(isOpen, 8_000), `the wallet picker opens from ${way}`);
       await sleep(400);
@@ -323,7 +328,6 @@ const lanes = {
       await sleep(600);
       const { t: to } = await t.audio();
       check(to > from + 9 && to < from + 15, '1: two Right keys go on by 10 s', { from, to });
-      if (!bar) return;
       await t.mouseSeek(0.25);
       check(Math.abs((await t.audio()).t - 45) < 5, 'and the mouse seeks', await t.audio());
     };
@@ -333,7 +337,11 @@ const lanes = {
     await drive('the radio');
     check((await page.evaluate(() => window.__said)).filter((s) => /^Now playing: /.test(s)).length === 1, '9: the radio says its song once');
     await t.open('/library', 'Song 2');
-    await page.evaluate(() => [...document.querySelectorAll('main h2, main h3, main h4, main p')].find((e) => e.textContent.trim() === 'Song 2')?.closest('.cursor-pointer, .group, li')?.querySelector('button')?.click());
+    await page.evaluate(() => {
+      let e = [...document.querySelectorAll('h2, h3, h4, p')].find((x) => x.offsetParent && x.textContent.trim() === 'Song 2');
+      while (e && !e.querySelector('button')) e = e.parentElement;
+      e?.querySelector('button').click();
+    });
     await drive('the library');
   },
 
@@ -343,7 +351,7 @@ const lanes = {
       await t.open(at, text);
       await sleep(500);
       const tree = await t.tree();
-      const nameless = tree.filter((n) => ['button', 'link', 'combobox', 'textbox', 'searchbox', 'slider', 'checkbox'].includes(n.role) && !n.name);
+      const nameless = tree.filter((n) => ['button', 'link', 'combobox', 'textbox', 'searchbox', 'slider', 'spinbutton', 'checkbox', 'switch'].includes(n.role) && !n.name);
       check(nameless.length === 0, `3, 8: every control on ${at} has a name (${t.size})`, nameless.length);
       const main = tree.filter((n) => n.role === 'main').length;
       const h1 = await page.evaluate(() => [...document.querySelectorAll('h1')].filter((e) => e.getClientRects().length).length);
@@ -378,7 +386,8 @@ const lanes = {
       }
       check(dim.length === 0, `7: also under the pointer on ${at}`, dim);
     }
-    for (const at of ['/', '/playlist/mmm', '/library']) {
+    // Not /library: a picture lies behind it, which no computed color shows.
+    for (const at of ['/', '/playlist/mmm']) {
       await t.open(at, PAGES[at]);
       const faint = (await page.evaluate(readColors, 'input[type="text"], input[type="search"]')).filter((e) => e.border < 3);
       check(faint.length === 0, `13: the border of the search field on ${at} is 3:1 or more`, faint);
@@ -431,7 +440,8 @@ async function openLane(browser, name, size) {
     tree: async () => (await cdp.send('Accessibility.getFullAXTree')).nodes.filter((n) => !n.ignored).map((n) => ({
       role: n.role?.value, name: n.name?.value?.trim() || '', value: n.properties?.find((p) => p.name === 'valuetext')?.value?.value ?? n.value?.value,
     })),
-    slider: async () => (await t.tree()).find((n) => n.role === 'slider'),
+    /** The one slider of the page: the hidden media elements must not add their native ones. */
+    slider: async () => { const all = (await t.tree()).filter((n) => n.role === 'slider'); return all.length === 1 ? all[0] : { sliders: all.map((n) => n.name) }; },
     async mouseSeek(part) {
       const box = await page.evaluate(() => { const r = [...document.querySelectorAll('.sk-seek')].filter((e) => e.offsetParent).at(-1)?.getBoundingClientRect(); return r && [r.left, r.top + r.height / 2, r.width]; });
       if (!box) return check(false, 'the seek bar is there for the mouse');

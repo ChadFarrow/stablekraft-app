@@ -5686,6 +5686,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         x-webkit-airplay="allow"
         autoPlay={false}
         controls={true}
+        aria-hidden="true"
+        tabIndex={-1}
         muted={false}
         style={{
           position: 'absolute',
@@ -5709,6 +5711,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         x-webkit-airplay="allow"
         autoPlay={false}
         controls={true}
+        aria-hidden="true"
+        tabIndex={-1}
         muted={false}
         style={{
           position: 'absolute',
@@ -5729,6 +5733,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         x-webkit-airplay="allow"
         autoPlay={false}
         controls={true}
+        aria-hidden="true"
+        tabIndex={-1}
         muted={false}
         style={{
           position: 'absolute',
