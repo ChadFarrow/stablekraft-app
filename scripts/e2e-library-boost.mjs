@@ -16,6 +16,9 @@
  *   end      a real end of an episode still pays its last part, once, also with "repeat one"
  *   again    Play on the same episode, after a visit to another page: the same
  *   lock     a jump and a Next on the lock screen: the same
+ *   back     a jump back out of a part into talk: the talk pays the show, not the part that was left
+ *   hidden   a jump on the lock screen of a phone that draws the page again only on the return: the
+ *            parts that it went over are not paid, and those that were heard after it are
  *   saved    Next when the episode was saved for offline while it played: the same
  *   part     a song that is a part of a longer file: one auto boost at the end of the part
  *   off      auto boost is not turned on: the end of a song pays nobody
@@ -25,7 +28,7 @@
  * The wallet is a stub that writes down what it is asked for, and pays nothing. Everything is on
  * loopback: a throwaway database, the standalone server of a PRODUCTION build, the songs over TLS:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
- * About 90 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
+ * About 110 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
  *
  * Needs: a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none
  * answers), Chrome (CHROME_PATH), openssl, and the ports E2E_PORT (4060) and E2E_PORT + 1.
@@ -122,6 +125,8 @@ const FEEDS = {
     ['Show Three', 60, undefined, { valueTimeSplits: [part(0, 4, 90, 'own', 'Own Song'), part(4, 50, 100, 'album', 'Album Song')] }],
     ['Show Four', 60, undefined, { valueTimeSplits: [part(2, 2, 90, 'own', 'Own Song'), part(4, 50, 100, 'album', 'Album Song')] }],
     ['Show Five', 8, undefined, { valueTimeSplits: [part(0, 4, 90, 'own', 'Own Song'), part(4, 4, 100, 'album', 'Album Song')] }],
+    // Talk up to 3 s, from 11 s to 14 s, and from 50 s.
+    ['Show Six', 60, undefined, { valueTimeSplits: [part(3, 8, 90, 'own', 'Own Song'), part(14, 26, 100, 'album', 'Album Song'), part(40, 10, 100, 'part', 'Part Song')] }],
   ]],
   part: ['Part Album', 'Part Band', pays(['part', 100]), [['Part First', 30], ['Part Song', 24, undefined, { startTime: 3, endTime: 9 }]]],
 };
@@ -135,6 +140,10 @@ function seed({ auto }) {
   window.__media = {};
   const set = MediaSession.prototype.setActionHandler;
   MediaSession.prototype.setActionHandler = function (action, handler) { window.__media[action] = handler; return set.call(this, action, handler); };
+  // `__late`: React asks for each draw of the page through a MessagePort, and `__draw` lets it go on.
+  const [post, waiting] = [MessagePort.prototype.postMessage, []];
+  MessagePort.prototype.postMessage = function (...args) { if (window.__late) waiting.push(() => post.apply(this, args)); else post.apply(this, args); };
+  window.__draw = () => { window.__late = false; for (const go of waiting.splice(0)) go(); };
   const pay = async (call) => {
     const records = { ...call?.customRecords };
     const says = JSON.parse(records['7629169'] || '{}');
@@ -291,6 +300,45 @@ const lanes = {
     await t.media('nexttrack');
     await t.nobody('Next on the lock screen in part 2');
   },
+  async back(t) {
+    for (const from of ['/library', '/album/show']) {
+      await t.start(from, 'Show Six');
+      t.check(await t.heard('host 1000'), `Show Six from ${from}: the first talk pays the show`, sum(await t.asked()));
+      await t.media('seekto', { seekTime: 1 });
+      await t.nobody('a jump from part 1 back into the talk before it, which was paid, and into part 1 again,');
+      t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 is paid when it was heard', sum(await t.asked()));
+      await t.media('seekto', { seekTime: 20 });
+      await t.nobody('a jump into part 2');
+      await t.media('seekto', { seekTime: 1.5 });
+      t.check(await t.heard('host 1000'), 'a jump from part 2 back into the first talk: its end pays the show, not part 2', sum(await t.asked()));
+      await t.media('seekto', { seekTime: 12 });
+      t.check(await t.heard('host 1000'), 'a jump forward from part 1 into the next talk: its end pays the show, not part 1', sum(await t.asked()));
+    }
+  },
+  async hidden(t) {
+    const drawn = () => t.page.evaluate(() => Number([...document.querySelectorAll('input.sk-seek')].find((e) => e.getClientRects().length)?.value));
+    /** The listener does that behind the lock screen, and then comes back to the page. */
+    const locked = async (todo) => {
+      await t.page.evaluate(() => { window.__late = true; });
+      const before = await drawn();
+      await todo();
+      await sleep(700);
+      const during = await drawn();
+      t.check(before === during, 'the page is not drawn behind the lock screen', { before, during });
+      await t.page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.__draw(); });
+    };
+    /** Time goes by. */
+    const later = (time) => t.page.evaluate((to) => { [...document.querySelectorAll('audio')].find((a) => !a.paused).currentTime = to; }, time);
+    await t.start('/library', 'Show Six');
+    t.check(await t.heard('host 1000'), 'the first talk of Show Six pays the show', sum(await t.asked()));
+    await locked(() => t.media('seekto', { seekTime: 20 }));
+    await t.nobody('a jump over the end of part 1');
+    await locked(async () => { await t.media('seekto', { seekTime: 5 }); await later(42); });
+    t.check(await t.heard('album band 900, album label 100, guest 540, host 100, own label 360'), 'a jump back to part 1, and the return in part 3: parts 1 and 2 were heard, and each is paid once', sum(await t.asked()));
+    await t.clear();
+    await locked(() => t.media('seekto', { seekTime: 5 }));
+    await t.nobody('a jump from part 3 back to part 1');
+  },
   /** With a saved copy, the way back to the start waits for the file, and the old clock ticks once more. */
   async saved(t) {
     await t.start('/library', 'Show Three');
@@ -333,7 +381,7 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. The long ones first, so that the last page does not wait for them. */
-const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
+const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
