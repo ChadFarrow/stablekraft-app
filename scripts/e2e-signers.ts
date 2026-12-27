@@ -2640,10 +2640,13 @@ async function main() {
   // `next dev`, not a build: the parts read `console.log` lines of the app, and a build removes them.
   const startApp = async () => {
     const next = path.join(ROOT, 'node_modules', '.bin', 'next');
+    const logged = fs.existsSync(appLog) ? fs.readFileSync(appLog, 'utf8').length : 0;
     start('next dev', next, ['dev', '-p', String(APP_PORT)], { env: appEnv, log: appLog, group: true });
     await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
     // It reloads every open page when it compiles a new one, so compile them all before the first tab opens.
     await Promise.all(['/', '/settings', '/favorites', `/album/${albums[0].id}`].map((page) => fetch(`${APP}${page}`).then((r) => r.text())));
+    // Of this server: the log goes on from the one before it.
+    check(fs.readFileSync(appLog, 'utf8').slice(logged).includes('loopback-only: on'), 'the server can open no socket beyond this machine (scripts/loopback-only.cjs)');
   };
   cleanups.push({
     name: 'show the app log on failure',
@@ -2651,7 +2654,6 @@ async function main() {
   });
   await startApp();
   ok(`app on ${APP} (next dev, DATABASE_URL on loopback, only the two local relays)`);
-  check(fs.readFileSync(appLog, 'utf8').includes('loopback-only: on'), 'the server can open no socket beyond this machine (scripts/loopback-only.cjs)');
 
   // The large list first. It restarts
   // the relays, which empties them, so the list of the other parts is seeded after it.

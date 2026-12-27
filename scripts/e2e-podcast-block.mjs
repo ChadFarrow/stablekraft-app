@@ -318,8 +318,7 @@ async function main() {
   /** `shows`: a text that must come. After a fixed pause it was not there yet in one run of the old test. */
   const albumPage = async (id, shows) => {
     const resp = await page.goto(`${APP}/album/${id}`, { waitUntil: 'networkidle2', timeout: 120000 });
-    if (shows) await page.waitForFunction((t) => document.body.innerText.includes(t), { timeout: 30000, polling: 100 }, shows).catch(() => {});
-    else await pass(1500);
+    await page.waitForFunction((t) => document.body.innerText.includes(t), { timeout: 30000, polling: 100 }, shows).catch(() => {});
     return { status: resp?.status(), text: await page.evaluate(() => document.body.innerText) };
   };
   const searchHas = async (q, title) => {
@@ -354,8 +353,8 @@ async function main() {
   console.log(`    (browser got albums-fast with Blockflip: ${lastCatalogBody.includes('Blockflip Album')})`);
   check(!home.includes('Blockflip Album'), 'home grid no longer shows Blockflip Album');
   check(home.includes('Googleonly Album'), 'the other albums still show');
-  ap = await albumPage(albumId);
-  check(!ap.text.includes('Blockflip Album Song One'), `album page no longer shows the album (status ${ap.status})`);
+  ap = await albumPage(albumId, 'Error loading album data');
+  check(ap.text.includes('Error loading album data') && !ap.text.includes('Blockflip Album Song One'), `album page no longer shows the album (status ${ap.status})`);
   check(!(await searchHas('Blockflip', 'Blockflip Album')), 'search no longer finds it');
   check(!(await trackSearchHas('Blockflip', 'Blockflip Album Song One')), 'track search no longer finds its track');
 
