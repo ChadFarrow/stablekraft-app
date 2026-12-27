@@ -1455,26 +1455,10 @@ export class NIP46Client {
       // For relay-based connections, ensure the relay client is initialized and connected
       const relayUrl = this.getRelayUrl();
       if (relayUrl && relayUrl.startsWith('wss://')) {
-        // If relay client doesn't exist yet, wait for it to be initialized
-        // This can happen if authenticate() is called before startRelayConnection() completes
-        if (!this.relayClient) {
-          this.debugLog('⏳ NIP-46: Relay client not initialized yet, waiting for connection setup...');
-          // Wait up to 5 seconds for relay client to be initialized
-          for (let i = 0; i < 50; i++) {
-            await new Promise(resolve => setTimeout(resolve, 100));
-            if (this.relayClient) {
-              this.debugLog('✅ NIP-46: Relay client initialized');
-              break;
-            }
-          }
-          
-          // If still not initialized, try to initialize it now
-          if (!this.relayClient) {
-            this.debugLog('⚠️ NIP-46: Relay client still not initialized, initializing now...');
-            await this.startRelayConnection(relayUrl);
-          }
-        }
-        
+        // A restored nostrconnect:// sign-in comes here with no relay: connectDirect() opens none. Open it now.
+        // Never wait for it with a timer: nobody else opens it, and a hidden tab gets one timer a second.
+        if (!this.relayClient) await this.startRelayConnection(relayUrl);
+
         // Now ensure relay is connected — check actual WebSocket state, not just
         // the relayClient object.  iOS Safari kills WebSockets when the PWA is
         // backgrounded; the relayClient object survives but its socket is CLOSED.
