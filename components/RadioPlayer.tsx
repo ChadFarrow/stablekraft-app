@@ -9,6 +9,7 @@ import { generateAlbumHref } from '@/lib/url-utils';
 import SignalLine from '@/components/SignalLine';
 import { useSeekBar } from '@/hooks/useSeekBar';
 import { isDataSaverOn, fallbackArtworkSrc } from '@/lib/data-saver';
+import { showPlaceholder } from '@/lib/image-fallback';
 
 export default function RadioPlayer() {
   const {
@@ -168,6 +169,7 @@ export default function RadioPlayer() {
             src={albumArt}
             alt={currentPlayingAlbum.title}
             className="w-full h-full object-cover rounded-2xl shadow-2xl"
+            onError={showPlaceholder.large}
             style={{
               boxShadow: `0 25px 50px ${dominantColor}30`
             }}

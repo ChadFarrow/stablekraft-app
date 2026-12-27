@@ -13,7 +13,8 @@ import FavoriteButton from '@/components/favorites/FavoriteButton';
 import { Share2, List, Layers } from 'lucide-react';
 import EpisodeSection from '@/components/EpisodeSection';
 import { toast } from '@/components/Toast';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { buildPageBackgroundStyle } from '@/lib/page-background-style';
 import { generateAlbumHref } from '@/lib/url-utils';
 import AppLayout from '@/components/AppLayout';
@@ -849,6 +850,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                       src={playlistArtwork}
                       alt={config.title}
                       className="w-full h-full object-cover"
+                      onError={showPlaceholder.large}
                     />
                     {/* Play Button Overlay */}
                     <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-60 group-hover:opacity-100 transition-all duration-300">
@@ -1029,10 +1031,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                                         src={getAlbumArtworkUrl(track.image, 'thumbnail', false)}
                                         alt={track.title}
                                         className="w-8 h-8 rounded object-cover"
-                                        onError={(e) => {
-                                          const target = e.target as HTMLImageElement;
-                                          target.src = getPlaceholderImageUrl('thumbnail');
-                                        }}
+                                        onError={showPlaceholder.thumbnail}
                                       />
                                       <button
                                         onClick={() => handlePlay(track)}
@@ -1189,11 +1188,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                           src={getAlbumArtworkUrl(track.image, 'thumbnail', false)}
                           alt={track.title}
                           className="w-12 h-12 rounded object-cover"
-                          onError={(e) => {
-                            // Fallback to placeholder if image fails to load
-                            const target = e.target as HTMLImageElement;
-                            target.src = getPlaceholderImageUrl('thumbnail');
-                          }}
+                          onError={showPlaceholder.thumbnail}
                         />
                         {/* Play button overlay */}
                         <button

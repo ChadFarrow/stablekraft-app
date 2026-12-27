@@ -22,6 +22,16 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   above), and that is Chad's call because the alternative is raw JSON egress. The advisory 15.5.29 fixes is the
   proxies copying an upstream `Content-Length` beside a body `fetch()` decoded; `lib/forwarded-framing.ts` closes it
   in our two proxies, and its test fails if a route streams a fetched body without it → `auth-and-security`.
+- **The page sits in a keyed Fragment.** `app/layout.tsx` renders `<Fragment key="page">{children}</Fragment>`,
+  never `{children}` as a direct child of its `<main>`. Without it about one cold load in six of the live site gave
+  React error #418 (`args[]=HTML`), on any route: React threw the server's HTML away and drew the page again
+  (2026-12-26). The page's data names the script file of `app/error.tsx`, so React holds the page back until that file
+  is there. When it lands in the few ms between two steps, React begins the page's PARENT again, and the React inside
+  Next 15.5 does not move a host element's place in the HTML back, so `<main>` looked for itself among its own
+  children. A Fragment has no place in the HTML and can start again. The key is needed: the same build with
+  `<Fragment>` and no key still failed. A new `error.tsx` in a nested segment needs the same in the layout above it.
+  A normal load shows the fault only now and then, and a fast local server never (0 of 72 loads), so
+  `npm run e2e:hydration` holds that file back to each step of React. Found first in Boost Me Bitch (its PR #1079).
 - **A body this app did not write never goes out under a type this app did not choose, and never without the
   sandbox.** `/api/fetch-rss`, `/api/podcastindex`, `/api/proxy-image`, `/api/proxy-audio` and
   `/api/placeholder-image` serve fetched or caller-supplied content from this origin, so each wraps its whole

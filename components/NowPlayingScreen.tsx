@@ -8,6 +8,7 @@ import { SkipBack, SkipForward, Play, Pause, Shuffle, Repeat, ChevronDown, Zap, 
 import SignalLine from '@/components/SignalLine';
 import { toast } from '@/components/Toast';
 import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { adjustColorBrightness, ensureGoodContrast } from '@/lib/color-utils';
 import { colorCache } from '@/lib/color-cache';
 import { BoostButton } from '@/components/Lightning/BoostButton';
@@ -590,6 +591,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
                 src={albumArt}
                 alt={currentPlayingAlbum.title}
                 className="w-full h-full object-cover rounded-2xl shadow-2xl pointer-events-none"
+                onError={showPlaceholder.large}
                 style={{
                   boxShadow: `0 25px 50px ${dominantColor}30`
                 }}

@@ -7,7 +7,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import LoadingSpinner from '@/components/LoadingSpinner';
 import { RSSAlbum } from '@/lib/rss-parser';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumHref, generatePublisherSlug } from '@/lib/url-utils';
 import { useAudio } from '@/contexts/AudioContext';
 import { AppError, ErrorCodes, ErrorCode, getErrorMessage, createErrorLogger } from '@/lib/error-utils';
@@ -198,6 +199,7 @@ function HomePageContent() {
   
   // Static background state - Bloodshot Lies album art
   const [backgroundImageLoaded, setBackgroundImageLoaded] = useState(false);
+  const showBackground = useCallback(() => setBackgroundImageLoaded(true), []); // stable: lib/image-fallback.ts
 
   // Controls state - Initialize from URL params (works on both server and client)
   const validFilters: FilterType[] = ['all', 'new', 'albums', 'eps', 'singles', 'publishers', 'playlist', 'podcasts', 'videos'];
@@ -1575,8 +1577,8 @@ function HomePageContent() {
             width={1024}
             height={1024}
             unoptimized
-            onLoad={() => setBackgroundImageLoaded(true)}
-            onError={() => setBackgroundImageLoaded(true)}
+            onLoad={showBackground}
+            onError={showBackground}
           />
         )}
       </div>
@@ -1896,10 +1898,7 @@ function HomePageContent() {
                                     height={80}
                                     className="w-full h-full object-cover"
                                     loading="lazy"
-                                    onError={(e) => {
-                                      const target = e.target as HTMLImageElement;
-                                      target.src = getPlaceholderImageUrl('thumbnail');
-                                    }}
+                                    onError={showPlaceholder.thumbnail}
                                   />
                                   {/* Play button overlay */}
                                   <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
@@ -1976,10 +1975,7 @@ function HomePageContent() {
                                     height={80}
                                     className="w-full h-full object-cover"
                                     loading="lazy"
-                                    onError={(e) => {
-                                      const target = e.target as HTMLImageElement;
-                                      target.src = getPlaceholderImageUrl('thumbnail');
-                                    }}
+                                    onError={showPlaceholder.thumbnail}
                                   />
                                   {/* Play button overlay */}
                                   <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
@@ -2056,10 +2052,7 @@ function HomePageContent() {
                                     height={80}
                                     className="w-full h-full object-cover"
                                     loading="lazy"
-                                    onError={(e) => {
-                                      const target = e.target as HTMLImageElement;
-                                      target.src = getPlaceholderImageUrl('thumbnail');
-                                    }}
+                                    onError={showPlaceholder.thumbnail}
                                   />
                                   {/* Play button overlay */}
                                   <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
@@ -2143,10 +2136,7 @@ function HomePageContent() {
                             height={80}
                             className="w-full h-full object-cover"
                             loading="lazy"
-                            onError={(e) => {
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('thumbnail');
-                            }}
+                            onError={showPlaceholder.thumbnail}
                           />
                           {/* Play button overlay */}
                           <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">

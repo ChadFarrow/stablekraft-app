@@ -61,5 +61,11 @@ Note: "The N-places bug this file keeps describing" names `docs/catalog-data.md`
   called `useAudioTime()` and used nothing from it, so it rendered about 4 times a second (119 renders in 38 s; now 0). And
   the handler set only `src`, which loses to the `srcset`: a track image that really failed loaded again without end.
   The cover had a loop of its own: the placeholder's `onLoad` cleared the error flag, which put the dead cover back.
-  Use a module-level function or `useCallback`, and `showNextImage` (`lib/image-fallback.ts`). Test:
-  `lib/image-fallback.test.ts`. The player bar and Now Playing read the clock too, but with a plain `<img>`.
+  Use `onError={showPlaceholder.medium}`, or `showNextImage` in a module-level function or a `useCallback`
+  (`lib/image-fallback.ts`). The player bar and Now Playing read the clock too, but with a plain `<img>`.
+- **A cover that fails is asked for once, in every place, and then the placeholder stands there.** That repair was on
+  the album page only until 2026-12-26: on the live home page the card of one feed asked for its dead cover 115 times
+  in 15 s, and the same handler stood in the list views, the search, the publisher page and `/favorites`. The featured
+  playlist did it to the feed's own host, with its cover as the fallback of itself. A plain `<img>` with no `onError`
+  shows a broken picture: Now Playing, `/library`, `/radio` and `/downloads` had none. A new place that shows a cover
+  gets a lane in `npm run e2e:covers`, which counts the requests; `lib/image-fallback.test.ts` reads every file.

@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, type SyntheticEvent } from 'react';
 import Link from 'next/link';
 import ArtworkImage from '@/components/ArtworkImage';
 import { Play, Music, Disc, Calendar, Clock, ExternalLink, Info, Share2 } from 'lucide-react';
 import { RSSAlbum, RSSPublisherItem } from '@/lib/rss-parser';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showNextImage, showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumHref, getPublisherInfo } from '@/lib/url-utils';
 import ControlsBar, { FilterType, ViewType, SortType } from '@/components/ControlsBar';
 // Removed CDNImage import for performance - using Next.js Image instead
@@ -185,6 +186,18 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
   );
   const [backgroundImageLoaded, setBackgroundImageLoaded] = useState(false);
   const [backgroundImageError, setBackgroundImageError] = useState(false);
+
+  // Stable on purpose: see lib/image-fallback.ts.
+  const handleBackgroundLoad = useCallback(() => setBackgroundImageLoaded(true), []);
+  const { coverArt, avatarArt } = publisherInfo ?? {};
+  const handleBackgroundError = useCallback((e: SyntheticEvent<HTMLImageElement>) => {
+    // The newest album's image when the publisher's own fails, then the gradient.
+    const second = coverArt && avatarArt && coverArt !== avatarArt ? [getAlbumArtworkUrl(avatarArt, 'large', true)] : [];
+    if (showNextImage(e.currentTarget, second)) return;
+    setBackgroundImageError(true);
+    setBackgroundImageLoaded(true);
+  }, [coverArt, avatarArt]);
+
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [albumsLoading, setAlbumsLoading] = useState(false);
   const [viewType, setViewType] = useState<ViewType>('grid');
@@ -804,10 +817,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
               height={1080}
               className="w-full h-full object-cover"
               priority
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                target.src = getPlaceholderImageUrl('large');
-              }}
+              onError={showPlaceholder.large}
             />
             {/* Dark overlay for readability */}
             <div className="absolute inset-0 bg-black/70"></div>
@@ -843,10 +853,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
               height={1080}
               className="w-full h-full object-cover"
               priority
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                target.src = getPlaceholderImageUrl('large');
-              }}
+              onError={showPlaceholder.large}
             />
             {/* Dark overlay for readability */}
             <div className="absolute inset-0 bg-black/70"></div>
@@ -993,10 +1000,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                 width={300}
                 height={300}
                 className="w-full h-full object-cover"
-                onError={(e) => {
-                  const target = e.target as HTMLImageElement;
-                  target.src = getPlaceholderImageUrl('medium');
-                }}
+                onError={showPlaceholder.medium}
               />
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-purple-600 to-blue-600 flex items-center justify-center">
@@ -1067,10 +1071,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                 width={64}
                 height={64}
                 className="w-full h-full object-cover"
-                onError={(e) => {
-                  const target = e.target as HTMLImageElement;
-                  target.src = getPlaceholderImageUrl('thumbnail');
-                }}
+                onError={showPlaceholder.thumbnail}
               />
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-purple-600 to-blue-600 flex items-center justify-center">
@@ -1121,22 +1122,8 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
               backgroundImageLoaded ? 'opacity-100' : 'opacity-0'
             }`}
             priority
-            onLoad={() => {
-              setBackgroundImageLoaded(true);
-              setBackgroundImageError(false);
-            }}
-            onError={(e) => {
-              const target = e.target as HTMLImageElement;
-              if (!backgroundImageError) {
-                // Try fallback to newest album image if publisher feed image fails
-                if (publisherInfo.coverArt && publisherInfo.avatarArt && publisherInfo.coverArt !== publisherInfo.avatarArt) {
-                  target.src = getAlbumArtworkUrl(publisherInfo.avatarArt, 'large', true);
-                  return;
-                }
-                setBackgroundImageError(true);
-                setBackgroundImageLoaded(true);
-              }
-            }}
+            onLoad={handleBackgroundLoad}
+            onError={handleBackgroundError}
             placeholder="empty"
           />
           {/* Gradient overlay for better readability */}
@@ -1175,10 +1162,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                     height={256}
                     className="w-full h-full object-cover"
                     unoptimized
-                    onError={(e) => {
-                      const target = e.target as HTMLImageElement;
-                      target.src = getPlaceholderImageUrl('large');
-                    }}
+                    onError={showPlaceholder.large}
                   />
                 </div>
               ) : publisherInfo?.avatarArt ? (
@@ -1191,10 +1175,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                     height={256}
                     className="w-full h-full object-cover"
                     unoptimized
-                    onError={(e) => {
-                      const target = e.target as HTMLImageElement;
-                      target.src = getPlaceholderImageUrl('large');
-                    }}
+                    onError={showPlaceholder.large}
                   />
                 </div>
               ) : (

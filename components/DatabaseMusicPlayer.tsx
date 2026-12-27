@@ -5,6 +5,7 @@ import { useAudio, useAudioTime } from '@/contexts/AudioContext';
 import CurrentTrackMark from './CurrentTrackMark';
 import { useSeekBar } from '@/hooks/useSeekBar';
 import type { V4VValue } from '@/lib/v4v-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import {
   Play,
   Pause,
@@ -291,6 +292,7 @@ export default function DatabaseMusicPlayer() {
                 src={currentTrack.image} 
                 alt={currentTrack.title}
                 className="w-20 h-20 rounded-lg object-cover"
+                onError={showPlaceholder.thumbnail}
               />
             )}
             <div className="flex-1">
@@ -362,6 +364,7 @@ export default function DatabaseMusicPlayer() {
                       src={track.image} 
                       alt={track.title}
                       className="w-12 h-12 rounded object-cover"
+                      onError={showPlaceholder.thumbnail}
                     />
                   ) : (
                     <div className="w-12 h-12 bg-white/10 rounded flex items-center justify-center">

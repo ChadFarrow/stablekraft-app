@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { Share2 } from 'lucide-react';
 import StretchedButton from './StretchedButton';
 import SignalLine from './SignalLine';
@@ -100,12 +101,7 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
               alt=""
               className="rounded-lg object-cover"
               style={{ width: '56px', height: '56px' }}
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                if (!target.src.includes('data:image/svg+xml')) {
-                  target.src = getPlaceholderImageUrl('thumbnail');
-                }
-              }}
+              onError={showPlaceholder.thumbnail}
             />
           </div>
 
@@ -206,12 +202,7 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
             src={track.albumArt || getPlaceholderImageUrl('thumbnail')}
             alt=""
             className="rounded-lg object-cover w-12 h-12 flex-shrink-0"
-            onError={(e) => {
-              const target = e.target as HTMLImageElement;
-              if (!target.src.includes('data:image/svg+xml')) {
-                target.src = getPlaceholderImageUrl('thumbnail');
-              }
-            }}
+            onError={showPlaceholder.thumbnail}
           />
           <div className="min-w-0">
             <p className="font-bold truncate text-white" aria-hidden="true">

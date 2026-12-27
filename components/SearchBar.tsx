@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import ArtworkImage from '@/components/ArtworkImage';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumHref, generatePublisherSlug } from '@/lib/url-utils';
 
 interface SearchResult {
@@ -319,10 +320,7 @@ export default function SearchBar({
                       width={40}
                       height={40}
                       className="w-full h-full object-cover"
-                      onError={(e) => {
-                        const target = e.target as HTMLImageElement;
-                        target.src = getPlaceholderImageUrl('thumbnail');
-                      }}
+                      onError={showPlaceholder.thumbnail}
                     />
                   </div>
                   <div className="flex-1 min-w-0">
@@ -356,10 +354,7 @@ export default function SearchBar({
                         width={40}
                         height={40}
                         className="w-full h-full object-cover"
-                        onError={(e) => {
-                          const target = e.target as HTMLImageElement;
-                          target.src = getPlaceholderImageUrl('thumbnail');
-                        }}
+                        onError={showPlaceholder.thumbnail}
                       />
                     </div>
                     <div className="flex-1 min-w-0">
@@ -426,10 +421,7 @@ export default function SearchBar({
                         width={40}
                         height={40}
                         className="w-full h-full object-cover"
-                        onError={(e) => {
-                          const target = e.target as HTMLImageElement;
-                          target.src = getPlaceholderImageUrl('thumbnail');
-                        }}
+                        onError={showPlaceholder.thumbnail}
                       />
                     </div>
                     <div className="flex-1 min-w-0">
