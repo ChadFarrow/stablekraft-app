@@ -1626,7 +1626,7 @@ function HomePageContent() {
                 value={activeFilter}
                 onChange={(e) => handleFilterChange(e.target.value as FilterType)}
                 disabled={isFilterLoading}
-                className={`md:hidden bg-gray-800 text-white px-3 py-2 rounded text-sm border border-gray-600 focus:outline-none focus:border-stablekraft-teal ${searchExpanded ? 'hidden' : ''}`}
+                className={`md:hidden w-[116px] bg-gray-800 text-white pl-2 pr-1 py-2 rounded text-sm border border-gray-600 focus:outline-none focus:border-stablekraft-teal ${searchExpanded ? 'hidden' : ''}`}
               >
                 <option value="all">All</option>
                 <option value="new">New</option>

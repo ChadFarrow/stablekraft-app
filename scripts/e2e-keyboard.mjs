@@ -306,6 +306,9 @@ const lanes = {
         .filter((e) => e.offsetParent && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => e.outerHTML.slice(0, 120)));
       check(small.length === 0, `the text in the fields of ${at} is 16 px or more`, small);
     }
+    await t.open('/', 'Keys Album');
+    const cut = await page.evaluate(() => [...document.querySelectorAll('button, select, a')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.getAttribute('aria-label')));
+    check(cut.length === 0, 'and that text pushes no control off the screen', cut);
     await t.open('/album/keys-album', 'Song 2');
     const onTrack = await t.tabTo((e) => e.matches('button') && /^Play Song 2$/.test(e.getAttribute('aria-label') || ''));
     check(onTrack, '3: a track row on a phone has a button too', await t.focused());
