@@ -41,4 +41,4 @@ Boost payment failures and browser-side errors, persisted so triage doesn't mean
 - **Every persist is individually `try/catch`ed and never changes the response.** This is load-bearing, not habit: it makes deploy-before-migrate degrade to "collects nothing" instead of failing a boost. The read endpoint still 500s until the tables exist.
 - **Retention is 30 days**, swept by a step in `refresh-playlists.yml` (`DELETE /api/admin/diagnostics?olderThanDays=30`), non-fatal so a failed prune can't fail the nightly refresh.
 - **Migration gotcha (issue #122)**: `20260727000000_add_admin_diagnostics_tables` must be applied to prod with `railway run --service StableKraft --environment production npm run db:migrate:real` **before** this code deploys.
-- Tests: `npx tsx --test lib/admin/diagnostics.test.ts`. DB writes have no test harness in this repo — verify with curl against `npm run dev`, then read the rows back with `npx tsx -e`.
+- Tests: `npx tsx --test lib/admin/diagnostics.test.ts`. DB writes have no test harness in this repo — verify with curl against `npm run dev`, then read the rows back with `npm run db:on-copy -- npx tsx -e …` (both use the local copy).

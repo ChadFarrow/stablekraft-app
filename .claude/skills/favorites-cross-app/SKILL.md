@@ -78,7 +78,8 @@ signer path untestable. Nothing of yours is published there.
 
 **The DATABASE is isolated too, since 2026-12-27:** `dev:isolated` and `dev` run on the local copy
 (`npm run db:copy`), which holds the real favorites, so a mode switch has real rows to move.
-`npm run db:copy -- reset` undoes a test. `-- --real-db` is the switch to production; never edit `.env.local`.
+`npm run db:copy -- reset` undoes a test. `dev` uses the local relay too, and `RelayManager.publish` holds
+back every event of such a build from a real relay, whichever path sends it. `-- --real-db` is the switch to production; never edit `.env.local`.
 
 Point the app at it with `NEXT_PUBLIC_NOSTR_RELAYS=ws://127.0.0.1:7777`. That works because
 `getDefaultRelays()` returns an explicitly configured list **without** `filterReachableRelays` —

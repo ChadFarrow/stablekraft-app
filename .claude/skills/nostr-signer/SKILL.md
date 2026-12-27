@@ -17,7 +17,7 @@ E2E_ONLY=nip46 npm run e2e:signers                  # a real `nak bunker` throug
 npx tsx --test lib/nostr/nip46-pairing.test.ts      # who counts as the signer
 E2E_ONLY=pairing npm run e2e:signers                # the same in a browser, one relay and two, a reload, the wallet backup
 npm run e2e:bunker-scan                             # Scan in the login modal, with a made camera, then the sign-out (needs a production build)
-node lib/nostr/nwc-backup.browser-probe.mjs         # wallet picker + backup flows (needs `npm run dev`)
+node lib/nostr/nwc-backup.browser-probe.mjs         # wallet picker + backup flows (needs a build: `npm run start:local`; see the file's header)
 ```
 
 ---
