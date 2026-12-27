@@ -28,7 +28,7 @@
  * The wallet is a stub that counts, and pays nothing. Everything is on loopback: a throwaway
  * database, the standalone server of a PRODUCTION build, the songs over TLS. Build first:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
- * The lanes run side by side, about ABOUT_S s. While a song waits, the page's clock runs 10 times as fast
+ * The lanes run side by side, about 60 s. While a song waits, the page's clock runs 10 times as fast
  * (scripts/page-clock.mjs); while one sounds, every second is real. E2E_LANES=long,dead runs only those.
  *
  * Needs: a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none
