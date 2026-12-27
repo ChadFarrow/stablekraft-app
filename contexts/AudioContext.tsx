@@ -560,6 +560,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   const prevVtsTrackKeyRef = useRef<string>('');
   // Track when playback is in a gap between VTS segments (for boosting talk chapters)
   const inVtsGapRef = useRef<{ enteredAt: number } | null>(null);
+  // Goes up when the listener starts the song anew or leaves it before its end. State, not a ref: it
+  // must reach the VTS effect in the same render as the clock at 0, or that jump pays the part that was left.
+  const [listenCount, setListenCount] = useState(0);
   // Suppress autoboost on manual seeks/chapter skips (only natural playback triggers boosts)
   const isManualSeekRef = useRef(false);
 
@@ -1106,7 +1109,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
     // Reset VTS tracking when the track changes to prevent spurious boosts
     // from stale segment data left over from the previous track/episode
-    const trackKey = `${currentPlayingAlbum.id || ''}-${currentTrackIndex}`;
+    const trackKey = `${currentPlayingAlbum.id || ''}-${currentTrackIndex}-${listenCount}`;
     if (trackKey !== prevVtsTrackKeyRef.current) {
       prevVtsSegmentRef.current = null;
       prevVtsTrackKeyRef.current = trackKey;
@@ -1221,7 +1224,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     if (activeSegment) {
       prevVtsSegmentRef.current = activeSegment;
     }
-  }, [currentTime, currentPlayingAlbum, currentTrackIndex, chapters, triggerChapterAutoBoost]);
+  }, [currentTime, currentPlayingAlbum, currentTrackIndex, listenCount, chapters, triggerChapterAutoBoost]);
 
   // Foreground resume: detect missed VTS chapter transitions while backgrounded.
   // iOS throttles JS when backgrounded, so currentTime updates stop and chapter
@@ -4098,8 +4101,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
   };
 
+  /** The song came to its end by itself. Everything else that starts or stops a song left the one before. */
+  const songEnded = () =>
+    trackEndProcessedRef.current || !!(isVideoMode ? videoRef.current : getActiveAudioEl())?.ended;
+
   // Play album function
   const playAlbum = async (album: RSSAlbum, trackIndex: number = 0): Promise<boolean> => {
+    const afterEnd = songEnded(); // read before the first await
     if (!album.tracks || album.tracks.length === 0) {
       console.error('❌ No tracks found in album');
       return false;
@@ -4170,6 +4178,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         : null;
     const uiStartTime = resumeSeed ?? startTime;
     setCurrentTime(uiStartTime);
+    // After a real end the jump to the start still pays the last VTS segment (repeat), and a resume
+    // goes on with the same listen.
+    if (!afterEnd && resumeSeed === null) setListenCount((n) => n + 1);
     // New track: reset the recovery position so a prior track's position can't
     // leak into this one's resume-after-background restore.
     lastNonZeroPositionRef.current = uiStartTime;
@@ -4286,6 +4297,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
   // Play shuffled track function
   const playShuffledTrack = async (index: number): Promise<boolean> => {
+    const afterEnd = songEnded();
     if (!shuffledPlaylist[index]) {
       console.error('❌ Invalid shuffle track index:', index, 'playlist length:', shuffledPlaylist.length);
       return false;
@@ -4329,6 +4341,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Reset currentTime immediately when switching tracks to avoid stale time showing in UI
     const startTime = track.startTime && typeof track.startTime === 'number' ? track.startTime : 0;
     setCurrentTime(startTime);
+    if (!afterEnd) setListenCount((n) => n + 1); // as in playAlbum
     // New track: reset the recovery position so a prior track's position can't
     // leak into this one's resume-after-background restore.
     lastNonZeroPositionRef.current = startTime;
@@ -5197,6 +5210,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         }
 
         const rewindIndex = resolveAlbumRewindIndex(currentPlayingAlbum.tracks);
+        const afterEnd = songEnded(); // not after Next: then the part that plays was left
 
         // Refs first — all of these must land before the await below.
         albumCompleteRef.current = true;
@@ -5222,6 +5236,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         currentTimeRef.current = 0;
         lastNonZeroPositionRef.current = 0;
         setCurrentTime(0);
+        if (!afterEnd) setListenCount((n) => n + 1);
         setDuration(0);
 
         // An album that ran to the end has no resume point. The position save effect

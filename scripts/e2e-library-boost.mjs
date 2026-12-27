@@ -11,6 +11,10 @@
  *   show     an episode with time splits: each part pays its own song, the talk pays the show
  *   hand     a boost by hand inside such a part: the song and the share of the show
  *   two      from one episode to another in /library, then a jump over the end of a part: neither pays
+ *   next     Next in a late part of an episode, also with "repeat one": the part that is left is not paid
+ *   chapters the same from chapter to chapter, and for an episode with an intro
+ *   end      a real end of an episode still pays its last part, once, also with "repeat one"
+ *   again    Play on the same episode, after a visit to another page: the same
  *   part     a song that is a part of a longer file: one auto boost at the end of the part
  *   off      auto boost is not turned on: the end of a song pays nobody
  *   skip     a song that is left before its end pays nobody
@@ -19,7 +23,7 @@
  * The wallet is a stub that writes down what it is asked for, and pays nothing. Everything is on
  * loopback: a throwaway database, the standalone server of a PRODUCTION build, the songs over TLS:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
- * About 60 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
+ * About 80 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
  *
  * Needs: a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none
  * answers), Chrome (CHROME_PATH), openssl, and the ports E2E_PORT (4060) and E2E_PORT + 1.
@@ -112,6 +116,10 @@ const FEEDS = {
   show: ['Probe Show', 'Probe Host', pays(['host', 100]), [
     ['Show One', 14, undefined, { valueTimeSplits: [part(0, 5, 90, 'own', 'Own Song'), part(5, 5, 100, 'album', 'Album Song')], chapters: CHAPTERS(0, 5, 10) }],
     ['Show Two', 60, undefined, { valueTimeSplits: [part(0, 40, 90, 'own', 'Own Song'), part(40, 10, 100, 'album', 'Album Song')], chapters: CHAPTERS(0, 40, 50) }],
+    // No chapters, so Next leaves the episode at any place.
+    ['Show Three', 60, undefined, { valueTimeSplits: [part(0, 4, 90, 'own', 'Own Song'), part(4, 50, 100, 'album', 'Album Song')] }],
+    ['Show Four', 60, undefined, { valueTimeSplits: [part(2, 2, 90, 'own', 'Own Song'), part(4, 50, 100, 'album', 'Album Song')] }],
+    ['Show Five', 8, undefined, { valueTimeSplits: [part(0, 4, 90, 'own', 'Own Song'), part(4, 4, 100, 'album', 'Album Song')] }],
   ]],
   part: ['Part Album', 'Part Band', pays(['part', 100]), [['Part First', 30], ['Part Song', 24, undefined, { startTime: 3, endTime: 9 }]]],
 };
@@ -213,6 +221,58 @@ const lanes = {
     await sleep(2_500);
     t.check((await t.asked()).length === 0, 'and the jump pays nobody', sum(await t.asked()));
   },
+  /** Next leaves the episode: its clock goes back to 0, and that is no change of a part. */
+  async next(t) {
+    await t.start('/library', 'Show Three');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 of Show Three is paid when it was heard', sum(await t.asked()));
+    await t.press('Next track');
+    await t.nobody('Next in part 2');
+    t.check(!(await t.audio()).playing, 'the episode is over, and waits at its start', await t.audio());
+    await t.press('Play');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'heard again, part 1 is paid again', sum(await t.asked()));
+    await t.repeatOne();
+    await t.press('Next track');
+    await t.nobody('Next in part 2 with "repeat one"');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'it plays again from its start, and part 1 is paid when it was heard', sum(await t.asked()));
+  },
+  async chapters(t) {
+    await t.start('/library', 'Show Two');
+    for (let i = 0; i < 2; i++) { await t.press('Next track'); await sleep(700); }
+    t.check((await t.audio()).t > 49, 'Next goes from chapter to chapter, up to the last talk', await t.audio());
+    await t.press('Next track');
+    await t.nobody('Next from chapter to chapter and out of the episode');
+    // An episode with an intro: what is kept from the last listen may not be paid by the next one.
+    await t.start('/library', 'Show Four');
+    t.check(await t.heard('host 1000'), 'the intro of Show Four pays the show', sum(await t.asked()));
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'and part 1 its song', sum(await t.asked()));
+    await t.press('Next track');
+    await t.nobody('Next in part 2');
+    await t.press('Play');
+    t.check(await t.heard('host 1000'), 'heard again, the intro pays the show, and the part that was left stays unpaid', sum(await t.asked()));
+  },
+  /** A real end still pays the last part, once; and what the end left behind does not hide a Next after it. */
+  async end(t) {
+    await t.start('/library', 'Show Five');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 of Show Five is paid when it was heard', sum(await t.asked()));
+    t.check(await t.heard('album band 900, album label 100'), 'part 2 is paid at the end of the episode', sum(await t.asked()));
+    await t.nobody('the end itself, after that,');
+    await t.repeatOne();
+    await t.press('Play');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'heard again: part 1', sum(await t.asked()));
+    t.check(await t.heard('album band 900, album label 100'), 'and part 2, at an end that starts it again', sum(await t.asked()));
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'and part 1, the third time', sum(await t.asked()));
+    await t.press('Next track');
+    await t.nobody('Next in part 2, after an end with "repeat one",');
+  },
+  async again(t) {
+    await t.start('/library', 'Show Three');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 of Show Three is paid when it was heard', sum(await t.asked()));
+    await t.route('/about', 'About Project StableKraft');
+    await t.route('/library', 'Show Three');
+    await t.press('Play Show Three');
+    await t.nobody('Play on the same episode, after another page,');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'and part 1 is paid when it was heard again', sum(await t.asked()));
+  },
   async part(t) {
     await t.start('/library', 'Part Song');
     const at = (await t.audio()).t;
@@ -245,7 +305,7 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. The long ones first, so that the last page does not wait for them. */
-const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
+const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
@@ -318,6 +378,32 @@ async function openLane(browser, name, size) {
       const rows = sent ? await t.settled() : [];
       await t.clear();
       return rows;
+    },
+    /** Wait for the next payment and take it off the list: was it this one? */
+    async heard(want) {
+      await until(async () => (await t.asked()).length, 12_000);
+      const rows = await t.settled();
+      if (sum(rows) !== want) return false;
+      await t.clear();
+      return true;
+    },
+    async nobody(what) {
+      await sleep(2_500);
+      check((await t.asked()).length === 0, `${what} pays nobody`, sum(await t.asked()));
+      await t.clear();
+    },
+    async repeatOne() {
+      for (let i = 0; i < 3; i++) {
+        const on = await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((e) => e.getClientRects().length && /repeat/i.test(e.getAttribute('aria-label') || e.title)); const l = b?.getAttribute('aria-label') || b?.title; if (/one/i.test(l)) return l; b?.click(); return ''; });
+        if (on) return;
+        await sleep(200);
+      }
+      check(false, '"repeat one" is on');
+    },
+    async route(to, text) {
+      await page.evaluate((p) => window.next.router.push(p), to);
+      if (!(await until(() => page.url().endsWith(to) && page.evaluate((s) => document.body.innerText.includes(s), text), 10_000))) check(false, `${to} opened`);
+      await sleep(300);
     },
     /** The calls to the wallet, when none came for a second. */
     async settled() {

@@ -86,9 +86,9 @@ npm run e2e:downloads-boost      # a song played from /downloads: Now Playing's 
                                  # lookup in Offline mode — LOCAL database, a stub wallet, nothing is paid
 npm run e2e:library-boost        # who gets the sats, and how many, for a song started from /library: the same as from its album
                                  # page, by hand and at its end (own split, the album's, none, time splits, a part of a
-                                 # file); nothing when AutoBoost is off, for a song left early, at a change of the episode
-                                 # and from /music-tracks — LOCAL database, a stub wallet, nothing is paid, a production
-                                 # build in .next-build. About 60 s. E2E_LANES=own,show runs only those
+                                 # file); nothing when AutoBoost is off, for a song or a part left early (Next, a repeat,
+                                 # Play again), at a change of the episode and from /music-tracks — LOCAL database, a stub
+                                 # wallet, nothing is paid, a production build in .next-build. About 80 s. E2E_LANES=own,show runs only those
 npm run e2e:two-copies           # an album on Wavlake and on another host is one tile on the artist page, the grid,
                                  # "New", search and the artist counts, and a pair that nobody confirmed stays two; the hidden copy still opens and plays with its
                                  # own splits; an artist with one copy is unchanged; an unfinished copy gives its place

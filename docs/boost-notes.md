@@ -134,6 +134,12 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
     album (`triggerChapterAutoBoost`, Now Playing); without it that share is not paid.
   - **The first song's split never stands in for the album's.** `/api/albums/[slug]` does that (`Track[0]`), so from its
     album page a song with no split, in a feed with no split, pays the first song's payees; from /library it pays nobody.
+  - **Next out of an episode pays nothing** (`listenCount` in `AudioContext`). An album of one song has no next song, so
+    Next, a repeat and Play on the same row all put the clock of the same song back to 0. The time-split effect saw a
+    change of the part, and paid the part that the listener left, or the talk around it. `listenCount` is in its
+    `trackKey` and goes up with every start or rewind that no real end caused. It is state, set beside `setCurrentTime`:
+    a ref would reach the effect of an older render, with the old clock. A real end leaves it alone, because that same
+    jump to 0 is what pays the last part.
   `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the
   end; `one-song-album.test.ts` pins the shape and what `GET /api/tracks` must return for it.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
