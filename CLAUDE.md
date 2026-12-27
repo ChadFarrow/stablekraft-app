@@ -101,7 +101,7 @@ npm run e2e:bunker-scan          # Scan in the sign-in dialog: Chrome plays a cl
                                  # build in .next-build. E2E_LANES=scan,none runs only those
 npm run e2e:keyboard             # the app by keys only and as a screen reader gets it (docs/accessibility.md): play a track, seek
                                  # in every player, open and close the full player and the wallet picker; names, landmarks,
-                                 # zoom, contrast of the teal; a seek by key pays nothing, a held key ends one song at most — LOCAL database, a stub wallet, a
+                                 # zoom, contrast of the teal and of /library; Share floats over nothing; a seek by key pays nothing, a held key ends one song at most — LOCAL database, a stub wallet, a
                                  # production build in .next-build, or E2E_DEV=1. E2E_LANES=task,names runs only those;
                                  # E2E_HOLD=1 only keeps its server up to look at
 # Every e2e script that starts `next` gives it scripts/loopback-only.cjs, so the server can post to no public host

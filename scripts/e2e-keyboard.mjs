@@ -14,7 +14,10 @@
  *   wallet   (desktop) the wallet picker takes the focus, keeps it and gives it back
  *   dialogs  (desktop) three more pop-ups do the same: Fund Wallet, Delete Local Favorites, the battery hint
  *   names    (both)    every control on nine pages has a name; landmarks, headings, the current track
- *   colors   (both)    text on teal, also under the pointer; the borders of the search fields
+ *   colors   (both)    text on teal, also under the pointer; the borders of the search fields; the text of
+ *                      /library, over the brightest wallpaper there could be
+ *   share    (both)    Share covers nothing: no control floats over six pages, the menu copies the link, and
+ *                      in the player bar of a computer it has its own place. The hint of the home search field is whole
  *
  * Auto boost is on with a stub wallet that counts: a seek by key pays nothing, as by mouse.
  *
@@ -149,7 +152,7 @@ function seed({ session, playlist, wallet }) {
 }
 
 // Runs in the page: contrast of a color pair, and the text on teal with its ratio.
-function readColors(selector) {
+function readColors(selector, ground = [17, 24, 39]) {
   const rgb = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { c: m.slice(0, 3), a: m[3] ?? 1 }; };
   const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
@@ -157,7 +160,7 @@ function readColors(selector) {
   const behind = (el) => {
     const layers = [];
     for (let e = el; e; e = e.parentElement) { const b = rgb(getComputedStyle(e).backgroundColor); if (b.a) layers.push(b); if (b.a === 1) break; }
-    return layers.reverse().reduce((under, l) => over(l, under), [17, 24, 39]);
+    return layers.reverse().reduce((under, l) => over(l, under), ground);
   };
   return [...document.querySelectorAll(selector)].filter((e) => e.offsetParent || getComputedStyle(e).position === 'fixed').map((e) => {
     const s = getComputedStyle(e);
@@ -514,16 +517,66 @@ const lanes = {
       }
       check(dim.length === 0, `7: also under the pointer on ${at}`, dim);
     }
-    // Not /library: a picture lies behind it, which no computed color shows.
+    // A picture lies behind /library, which no computed color shows. So count with the brightest one: white.
+    await t.open('/library', 'Song 2');
+    const words = await page.evaluate(readColors, 'main h1, main h2, main p, main span', [255, 255, 255]);
+    check(words.length > 10 && words.every((e) => e.text >= 4.5), `the text of /library is 4.5:1 or more over any picture (${t.size}, ${words.length} places)`, words.filter((e) => e.text < 4.5).slice(0, 4));
     for (const at of ['/', '/playlist/mmm']) {
       await t.open(at, PAGES[at]);
       const faint = (await page.evaluate(readColors, 'input[type="text"], input[type="search"]')).filter((e) => e.border < 3);
       check(faint.length === 0, `13: the border of the search field on ${at} is 3:1 or more`, faint);
     }
   },
+
+  async share(t) {
+    const { page, check } = t;
+    // A control that stays in place while the page moves below it. (A whole page can be fixed too: that covers nothing.)
+    const floating = () => page.evaluate(() => [...document.querySelectorAll('button, a[href]')].filter((e) => {
+      if (!e.getClientRects().length || e.closest('[aria-label="Player"]')) return false;
+      for (let p = e; p; p = p.parentElement) {
+        if (getComputedStyle(p).position === 'fixed') { const r = p.getBoundingClientRect(); return r.width * r.height < (innerWidth * innerHeight) / 4; }
+      }
+      return false;
+    }).map((e) => e.getAttribute('aria-label') || e.title || e.textContent.trim()));
+    for (const at of ['/', '/about', '/settings', '/favorites', '/playlist/mmm', '/publisher/probe-band']) {
+      await t.open(at, PAGES[at] ?? 'Probe Band');
+      const over = (await floating()).filter((name) => name !== 'User Menu');
+      check(over.length === 0, `no button floats over ${at} (${t.size})`, over);
+    }
+    check(await page.evaluate(() => [...document.querySelectorAll('button')].some((e) => e.textContent.trim() === 'Share' && e.getClientRects().length)), '/publisher has Share in its header');
+
+    await t.open('/about', PAGES['/about']);
+    await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = async (text) => { window.__copied.push(text); }; });
+    await page.click('button[title="User Menu"]');
+    await page.evaluate(() => [...document.querySelectorAll('#sk-user-menu button')].find((e) => e.textContent.trim() === 'Copy page link')?.click());
+    check(await until(() => t.sees('Link copied!'), 3000), 'the menu copies the link of the page, and says so');
+    check((await page.evaluate(() => window.__copied.join())) === `${APP}/about`, 'the link is the one of the page', await page.evaluate(() => window.__copied));
+    check(!(await page.$('#sk-user-menu')), 'and the menu closes');
+    if (t.size === 'phone') return;
+
+    await t.open('/', PAGES['/']);
+    const hint = await page.evaluate(() => {
+      const field = [...document.querySelectorAll('input[aria-label="Search"]')].find((e) => e.offsetParent);
+      const s = getComputedStyle(field);
+      const pen = Object.assign(document.createElement('canvas').getContext('2d'), { font: s.font });
+      return { text: Math.ceil(pen.measureText(field.placeholder).width), room: ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((w, side) => w - parseFloat(s[side]), field.offsetWidth) };
+    });
+    check(hint.text <= hint.room, 'the hint of the search field on / is whole', hint);
+    await t.open('/album/keys-album', 'Song 2');
+    await page.evaluate(() => [...document.querySelectorAll('button[aria-label]')].find((e) => /^Play .*Song 2/.test(e.getAttribute('aria-label'))).click());
+    await until(async () => (await t.audio()).playing, 10_000);
+    const bar = await page.evaluate(() => {
+      const bar = document.querySelector('[role="region"][aria-label="Player"]');
+      const share = bar.querySelector('button[aria-label^="Copy page link"]')?.getBoundingClientRect();
+      const rest = [...bar.querySelectorAll('img, button, input, p')].filter((e) => e.getClientRects().length && !/^Copy page link/.test(e.getAttribute('aria-label') || ''));
+      const hit = (r) => r.left < share.right && r.right > share.left && r.top < share.bottom && r.bottom > share.top;
+      return { share: !!share, under: share && rest.filter((e) => hit(e.getBoundingClientRect())).map((e) => e.getAttribute('aria-label') || e.tagName) };
+    });
+    check(bar.share && bar.under.length === 0, 'Share in the player bar lies on nothing', bar);
+  },
 };
 /** lane → the sizes it runs at. */
-const SIZES = { held: ['desktop'], task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'] };
+const SIZES = { held: ['desktop'], task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'], share: ['phone', 'desktop'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();

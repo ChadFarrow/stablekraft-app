@@ -165,7 +165,7 @@ export default function DatabaseMusicPlayer() {
       {/* Header */}
       <div className="mb-8">
         <h1 className="text-4xl font-bold mb-2">Music Library</h1>
-        <p className="text-gray-400">Stream from your database-driven collection</p>
+        <p className="text-gray-300">Stream from your database-driven collection</p>
       </div>
 
       {/* Search Bar */}
@@ -216,7 +216,7 @@ export default function DatabaseMusicPlayer() {
                 id="library-type"
                 value={filters.type || ''}
                 onChange={(e) => setFilters({ ...filters, type: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/60 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 [&>option]:bg-gray-800 border border-white/60 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All</option>
                 <option value="music">Music</option>
@@ -231,7 +231,7 @@ export default function DatabaseMusicPlayer() {
                 id="library-artist"
                 value={filters.artist || ''}
                 onChange={(e) => setFilters({ ...filters, artist: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/60 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 [&>option]:bg-gray-800 border border-white/60 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All Artists</option>
                 {uniqueArtists.map(artist => (
@@ -246,7 +246,7 @@ export default function DatabaseMusicPlayer() {
                 id="library-album"
                 value={filters.album || ''}
                 onChange={(e) => setFilters({ ...filters, album: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/60 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 [&>option]:bg-gray-800 border border-white/60 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All Albums</option>
                 {uniqueAlbums.map(album => (
@@ -295,11 +295,11 @@ export default function DatabaseMusicPlayer() {
             )}
             <div className="flex-1">
               <h2 className="text-lg font-semibold">{currentTrack.title}</h2>
-              <p className="text-gray-400">
+              <p className="text-gray-300">
                 {currentTrack.artist || currentTrack.feed?.artist || 'Unknown Artist'}
               </p>
               {currentTrack.album && (
-                <p className="text-sm text-gray-500">{currentTrack.album}</p>
+                <p className="text-sm text-gray-300">{currentTrack.album}</p>
               )}
             </div>
             <div className="flex items-center gap-2">
@@ -315,7 +315,7 @@ export default function DatabaseMusicPlayer() {
           
           {/* Progress Bar */}
           <div className="mt-4">
-            <div className="flex justify-between text-xs text-gray-400 mb-1">
+            <div className="flex justify-between text-xs text-gray-300 mb-1">
               <span>{formatDuration(seekBar.shownTime)}</span>
               <span>{formatDuration(duration)}</span>
             </div>
@@ -338,12 +338,12 @@ export default function DatabaseMusicPlayer() {
       {loading ? (
         <div className="text-center py-12">
           <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-green-400"></div>
-          <p className="mt-4 text-gray-400">Loading tracks...</p>
+          <p className="mt-4 text-gray-300">Loading tracks...</p>
         </div>
       ) : tracks.length === 0 ? (
         <div className="text-center py-12">
           <Music className="w-16 h-16 mx-auto mb-4 text-gray-400" />
-          <p className="text-gray-400">No tracks found</p>
+          <p className="text-gray-300">No tracks found</p>
         </div>
       ) : (
         <>
@@ -374,20 +374,20 @@ export default function DatabaseMusicPlayer() {
                       {currentTrack?.id === track.id && <CurrentTrackMark className="text-green-400" />}
                       <h2 className="font-medium truncate">{track.title}</h2>
                       {track.explicit && (
-                        <span className="px-1 py-0.5 text-xs bg-red-500/20 text-red-400 rounded">E</span>
+                        <span className="px-1 py-0.5 text-xs bg-red-500/20 text-red-300 rounded">E</span>
                       )}
                       {track.v4vValue && (
                         <Zap className="w-4 h-4 text-yellow-400" />
                       )}
                     </div>
-                    <p className="text-sm text-gray-400 truncate">
+                    <p className="text-sm text-gray-300 truncate">
                       {track.artist || track.feed?.artist || 'Unknown Artist'}
                       {track.album && ` • ${track.album}`}
                     </p>
                   </div>
                   
                   <div className="flex items-center gap-4">
-                    <span className="text-sm text-gray-400">
+                    <span className="text-sm text-gray-300">
                       {formatDuration(track.duration)}
                     </span>
                     <button
@@ -421,7 +421,7 @@ export default function DatabaseMusicPlayer() {
               >
                 Previous
               </button>
-              <span className="px-4 py-2 text-gray-400">
+              <span className="px-4 py-2 text-gray-300">
                 Page {page} of {totalPages}
               </span>
               <button

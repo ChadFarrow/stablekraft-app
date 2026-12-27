@@ -4,8 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import NowPlaying from './NowPlaying';
 import { useAudio, useAudioTime } from '@/contexts/AudioContext';
 import { getPlaceholderImageUrl } from '@/lib/cdn-utils';
-import { Share2 } from 'lucide-react';
-import { toast } from './Toast';
+import { copyPageLink } from '@/lib/copy-page-link';
 
 const GlobalNowPlayingBar: React.FC = () => {
   const {
@@ -164,18 +163,6 @@ const GlobalNowPlayingBar: React.FC = () => {
     return null;
   }
 
-  const handleShare = async () => {
-    try {
-      const url = window.location.href;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(url);
-        toast.success('Link copied!');
-      }
-    } catch (error) {
-      console.error('Error copying to clipboard:', error);
-    }
-  };
-
   return (
     <div ref={barRef} role="region" aria-label="Player" style={{
       position: 'fixed',
@@ -195,22 +182,11 @@ const GlobalNowPlayingBar: React.FC = () => {
       // pinned instead of waiting on a main-thread repaint.
       //
       // Safe here specifically because the bar has NO `position: fixed` descendants —
-      // a transform would otherwise make it their containing block. Its one absolutely
-      // positioned child (the desktop share button) is already contained by it. Re-check
-      // that if a fixed child is ever added.
+      // a transform would otherwise make it their containing block. Re-check that if a
+      // fixed child is ever added.
       transform: 'translateZ(0)',
       willChange: 'transform',
     }}>
-      {/* Share button on far left - hidden on mobile, shown on desktop */}
-      <button
-        onClick={handleShare}
-        className="hidden md:block absolute left-4 top-1/2 -translate-y-1/2 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900 p-2 rounded-full transition-all duration-200 active:scale-95"
-        title="Share this page"
-        aria-label="Copy page link to clipboard"
-        style={{ zIndex: 51 }}
-      >
-        <Share2 className="w-4 h-4" />
-      </button>
       <NowPlaying
         track={currentTrack}
         isPlaying={isPlaying}
@@ -227,7 +203,7 @@ const GlobalNowPlayingBar: React.FC = () => {
         onToggleShuffle={toggleShuffle}
         onToggleRepeat={handleToggleRepeat}
         onOpenFullscreen={handleOpenFullscreen}
-        onShare={handleShare}
+        onShare={copyPageLink}
       />
     </div>
   );

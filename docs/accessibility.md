@@ -51,6 +51,11 @@ gives the focus back to a field that is gone. Pass `initialFocusRef`.
   `globals.css` gives fields 16px on touch screens for that reason.
 - **Text on teal is `text-gray-900`** (white was 1.93:1), also in the hover and the selected look.
 - A field needs a border of 3:1 to its background: `border-gray-400` on the dark pages.
+- **A new page puts no text on the bare wallpaper.** It lays a quiet layer over it first, as /downloads and /library do
+  (`text-white bg-neutral-950/85`). /library had none, and its titles had no color of their own: dark text on a dark
+  picture. The test counts with white as the picture, the worst there could be.
+- **No new control floats over a page.** It always hides something. Only the user menu and the way back to the top do;
+  Share is in the menu and in the headers (`mobile-layout`, "Share does not float").
 - A name set by hand contains the words on the control (2.5.3), so a person who speaks to the phone hits it.
 
 ## What a script cannot judge
