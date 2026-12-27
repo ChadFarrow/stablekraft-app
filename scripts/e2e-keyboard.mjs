@@ -10,6 +10,7 @@
  *   phone    (phone)   the album page as a phone draws it; pinch zoom; the text size in fields
  *   players  (desktop) the seek bars of /radio and /library, by key and by mouse
  *   wallet   (desktop) the wallet picker takes the focus, keeps it and gives it back
+ *   dialogs  (desktop) three more pop-ups do the same: Fund Wallet, Delete Local Favorites, the battery hint
  *   names    (both)    every control on eight pages has a name; landmarks, headings, the current track
  *   colors   (both)    text on teal, also under the pointer; the borders of the search fields
  *
@@ -292,6 +293,44 @@ const lanes = {
     }
   },
 
+  /** Line 2, "look for more pop-ups": three that need no sign-in. Nothing in them is confirmed. */
+  async dialogs(t) {
+    const { page, check } = t;
+    const mark = () => page.evaluate(() => { window.__opener = document.activeElement; });
+    const press = async (is) => { const ok = await t.tabTo(is); await mark(); if (ok) await page.keyboard.press('Enter'); return ok; };
+    const all = [
+      ['Fund Wallet', '/album/keys-album', 'Song 2', async () => {
+        await press((e) => e.title === 'User Menu');
+        await until(() => t.sees('Fund Wallet'), 8_000);
+        return press((e) => e.matches('button') && /^Fund Wallet$/.test(e.textContent.trim()));
+      }],
+      ['Delete Local Favorites', '/settings', '1 albums, 1 tracks', () => press((e) => e.matches('button') && /^Delete Local Favorites$/.test(e.textContent.trim()))],
+      ['the battery hint', '/', 'Keys Album', async () => {
+        const ok = await t.tabTo((e) => e.matches('input[type="text"], input[type="search"]'));
+        await mark();
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('android-battery-hint'))); // as AudioContext does
+        return ok;
+      }],
+    ];
+    for (const [what, at, text, open] of all) {
+      await t.open(at, text);
+      const count = () => page.evaluate(() => document.querySelectorAll('[aria-modal="true"]').length);
+      check(await open(), `Tab reaches what opens ${what}`, await t.focused());
+      const opener = await page.evaluateHandle(() => window.__opener);
+      const there = await until(() => page.evaluate(() => { const d = document.activeElement.closest('[aria-modal="true"]'); return !!d && (!!d.getAttribute('aria-label') || !!document.getElementById(d.getAttribute('aria-labelledby'))) && !d.contains(window.__opener); }), 4_000);
+      check(there, `2: ${what} takes the focus and has a name`, await t.focused());
+      const open_ = await count();
+      let left = 0;
+      for (let i = 0; i < 12; i++) { await page.keyboard.press('Tab'); if (await page.evaluate(() => { const d = document.activeElement.closest('[aria-modal="true"]'); return !d || d.contains(window.__opener); })) left++; }
+      check(there && left === 0, '2: Tab stays in it', left);
+      await page.keyboard.press('Escape');
+      check(await until(async () => (await count()) === open_ - 1, 2_000), '2: Escape closes it, and only it', { before: open_, after: await count() });
+      await sleep(300);
+      check(await page.evaluate((o) => document.activeElement === o, opener), '2: and the focus is back on what opened it', await t.focused());
+    }
+    check((await t.paid()) === 0, 'and nothing was paid');
+  },
+
   async phone(t) {
     const { page, check } = t;
     for (const at of ['/', '/radio']) {
@@ -398,7 +437,7 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. */
-const SIZES = { task: ['desktop'], wallet: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'] };
+const SIZES = { task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
@@ -406,7 +445,7 @@ async function openLane(browser, name, size) {
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
   // `eval` in the page is for the test's own probe; the policy itself has its own test.
   await page.setBypassCSP(true);
-  await page.evaluateOnNewDocument(seed, { session: SESSION, playlist: PLAYLIST, wallet: name === 'task' });
+  await page.evaluateOnNewDocument(seed, { session: SESSION, playlist: PLAYLIST, wallet: ['task', 'dialogs'].includes(name) });
   const outside = [];
   page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1') outside.push(r.url()); });
   const cdp = await page.createCDPSession();
@@ -534,6 +573,7 @@ async function main() {
     headless: 'new',
     args: [
       '--mute-audio', '--disable-features=MacAppCodeSignClone', '--autoplay-policy=no-user-gesture-required',
+      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', // this machine and nothing else
       '--ignore-certificate-errors', // the song server's certificate is self-signed; this browser is the test's own
       `--user-data-dir=${PROFILE}`, '--no-first-run',
     ],
