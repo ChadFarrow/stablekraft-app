@@ -135,8 +135,8 @@ finish() { # wait for every step that began, and show them in the order that the
   local i rc name
   for i in "${!started[@]}"; do
     name=${started[$i]}
+    echo "=== $name" # before the wait: a run that the time limit stops then still names the step that hung
     wait "${pids[$i]}"; rc=$?
-    echo "=== $name"
     cat "$tmp/$name.log"
     names+=("$name") secs+=("$(cat "$tmp/$name.secs" 2>/dev/null || echo '?')") logs+=("$tmp/$name.log")
     if [ $rc -eq 0 ]; then results+=(PASS); else results+=("FAIL (exit $rc)"); fi
