@@ -2481,19 +2481,25 @@ async function usedSigner(browser: Browser, nak?: string) {
     const end = STARTED + (day + 7) * DAY;
     return current !== null && current > end && list.length === 1 && list[0] === current;
   };
+  // In a tab behind another one, where Chrome lets a timer fire once a second. Which tab is in front is else a
+  // matter of the machine: a restore that waited in 50 short timers was green on Linux and red on a Mac.
+  const front = await openPage(browser, browserContextId);
+  await front.s('Page.bringToFront');
+  await p.waitFor(`document.visibilityState === 'hidden'`, 10000, 'the tab to be in the background');
   for (const day of [6, 12]) {
     await load(day);
     const renewed = await until(until7(day), 25000, 'the new time').catch(() => false);
-    check(!!renewed, `${name}: a page load on day ${day} keeps the signer until day ${day + 7}`);
+    check(!!renewed, `${name}: a page load on day ${day} keeps the signer until day ${day + 7}, also in a background tab`);
   }
+  await front.close();
   if (!nak) {
     // Two tabs. The signer wakes up slowly, and the user signs out in the other tab before it answers.
     const other = await openPage(browser, browserContextId);
     await moveClock(other, 12);
+    const { current: earlier } = await saved();
     await other.goto(`${APP}/settings`);
     await other.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
     // Its own page load renews first, so that the time below can change only through the late answer.
-    const { current: earlier } = await saved();
     await until(async () => ((await saved()).current ?? 0) > (earlier ?? 0), 40000, 'the renewal of the other tab', 100);
     const before = await saved();
     const answerAfterMs = 6000;

@@ -74,21 +74,16 @@ beforeEach(async () => {
   Object.assign(globalThis, { localStorage, sessionStorage, window: globalThis });
   const { NIP46Client } = await import('./nip46-client');
   const proto = NIP46Client.prototype as any;
-  const { startRelayConnection, sendRequest, connectDirect } = proto;
+  const { startRelayConnection, sendRequest } = proto;
   proto.startRelayConnection = async function () {
     this.relayClient = { disconnect: async () => {} };
     this.signerRelays = { alive: relayUp, urls: [RELAY] };
-  };
-  // authenticate() waits 5 s for a relay that nobody opened, and opens it then. Not here.
-  proto.connectDirect = async function (...args: unknown[]) {
-    await connectDirect.apply(this, args);
-    await this.startRelayConnection();
   };
   proto.sendRequest = (method: string, params: string[]) => {
     asked.push(method);
     return signer(method, params);
   };
-  restoreProto = () => Object.assign(proto, { startRelayConnection, sendRequest, connectDirect });
+  restoreProto = () => Object.assign(proto, { startRelayConnection, sendRequest });
   mock.timers.enable({ apis: ['Date'], now: START });
 });
 afterEach(() => {
@@ -149,6 +144,22 @@ for (const [name, connection] of Object.entries(both)) {
     });
   });
 }
+
+// Until 2026-12-26 the restore of a nostrconnect:// sign-in first waited 5 s in 50 timers, for a relay that nobody
+// opened. A browser gives a hidden tab one timer a second: 50 s, and a shorter visit did not count as use.
+test('a restore asks the signer at once: no timer stands before the question', async () => {
+  for (const connection of Object.values(both)) {
+    signIn(connection);
+    later(6);
+    asked = [];
+    mock.timers.reset();
+    mock.timers.enable({ apis: ['Date', 'setTimeout'], now: START + 6 * DAY }); // No setTimeout fires in here
+    void pageLoad();
+    for (let i = 0; i < 20; i++) await settled();
+    assert.ok(asked.includes('get_public_key'), connection.signerUrl.split(':')[0]);
+    assert.equal(rows().current.expiresAt, START + 13 * DAY);
+  }
+});
 
 test('a new pairing for the same account is left alone by a late answer to the old one', async () => {
   signIn(amber);

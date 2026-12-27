@@ -42,6 +42,11 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
     answer: `authenticate()` gives back the saved account when a relay is up. Amber (`addConnectDefaults` at f147ab8),
     Clave (`LightSigner.swift`) and Bunker46 answer `get_public_key` without a prompt (their source, read 2026-12-24;
     not run).
+  - **Nothing before that question may wait in short timer steps.** Until 2026-12-26 a restored `nostrconnect://` sign-in
+    waited 5 s, in 50 steps, for a relay that nobody opened: 5 s before the first signature after each page load, and a
+    shorter visit was no use. A hidden tab gets one timer a second, so there it was 50 s. `authenticate()` opens the
+    relay itself now. The test puts its tab in the background on purpose: headless Chrome on a Mac hides every tab but
+    one, on Linux none, so the same commit was green on one machine and red on the other.
   - **A page load does not restore the signer by itself.** `UnifiedSigner` starts when something first needs it, and
     most visits sign nothing. So `NostrContext` asks on a visit, when the last answer is more than a day old
     (`takeRenewalTurn`), and once an hour while the signer stays silent. Not on each load: a signer can show a prompt
