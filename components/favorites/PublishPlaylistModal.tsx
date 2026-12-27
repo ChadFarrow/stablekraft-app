@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X, Check, Copy, AlertCircle, Loader2 } from 'lucide-react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useNostr } from '@/contexts/NostrContext';
 import { publishPlaylistToNostr, PlaylistTrack } from '@/lib/nostr/playlist-events';
 
@@ -21,8 +22,6 @@ export default function PublishPlaylistModal({ isOpen, onClose, tracks }: Publis
   const [naddr, setNaddr] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [copied, setCopied] = useState(false);
-
-  if (!isOpen) return null;
 
   const handlePublish = async () => {
     setState('publishing');
@@ -65,6 +64,18 @@ export default function PublishPlaylistModal({ isOpen, onClose, tracks }: Publis
     onClose();
   };
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogKeys = useDialogFocus(isOpen, dialogRef, { onClose: handleClose });
+  // Each state has its own buttons, so the pressed one goes away with the focus.
+  useEffect(() => {
+    if (!isOpen || dialogRef.current?.contains(document.activeElement)) return;
+    dialogRef.current?.focus({ preventScroll: true });
+    // Only a change of state inside the open dialog: useDialogFocus does the opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
+
+  if (!isOpen) return null;
+
   const handleRetry = () => {
     setErrorMessage('');
     setState('form');
@@ -76,7 +87,15 @@ export default function PublishPlaylistModal({ isOpen, onClose, tracks }: Publis
 
   return (
     <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-gray-900 rounded-xl max-w-md w-full p-6 relative max-h-[90vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Publish Playlist to Nostr"
+        tabIndex={-1}
+        onKeyDown={dialogKeys.onKeyDown}
+        className="bg-gray-900 rounded-xl max-w-md w-full p-6 relative max-h-[90vh] overflow-y-auto focus:outline-none"
+      >
         <button
           onClick={handleClose}
           className="absolute top-4 right-4 text-gray-400 hover:text-white transition-colors"
@@ -157,9 +176,10 @@ export default function PublishPlaylistModal({ isOpen, onClose, tracks }: Publis
             </div>
 
             <div className="mb-4">
-              <label className="block text-sm text-gray-400 mb-1">naddr</label>
+              <label htmlFor="sk-playlist-naddr" className="block text-sm text-gray-400 mb-1">naddr</label>
               <div className="flex gap-2">
                 <input
+                  id="sk-playlist-naddr"
                   type="text"
                   value={naddr}
                   readOnly

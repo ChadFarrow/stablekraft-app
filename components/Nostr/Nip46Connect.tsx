@@ -231,7 +231,7 @@ export default function Nip46Connect({
             />
             <button
               onClick={handleCopyToken}
-              className="px-4 py-2 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-white rounded-lg text-sm font-medium transition-colors"
+              className="px-4 py-2 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-gray-900 rounded-lg text-sm font-medium transition-colors"
             >
               Copy
             </button>
@@ -274,7 +274,7 @@ export default function Nip46Connect({
           <button
             onClick={handleDeepLink}
             disabled={isConnecting}
-            className="w-full px-4 py-3 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
+            className="w-full px-4 py-3 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-gray-900 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
           >
             {isConnecting ? `Approve in ${appName}, then come back here` : `Sign in with ${appName}`}
           </button>
@@ -484,7 +484,7 @@ export default function Nip46Connect({
               setIsConnecting(false);
               setTimeout(() => onConnected(), 500);
             }}
-            className="flex-1 px-4 py-2 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-white rounded-lg text-sm font-medium transition-colors"
+            className="flex-1 px-4 py-2 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-gray-900 rounded-lg text-sm font-medium transition-colors"
           >
             Continue
           </button>

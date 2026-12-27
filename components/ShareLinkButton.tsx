@@ -62,7 +62,7 @@ export default function ShareLinkButton() {
     <button
       onClick={handleShare}
       disabled={isCopying}
-      className="fixed left-4 bottom-4 z-[60] bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-white p-3 rounded-full shadow-2xl hover:shadow-2xl transition-all duration-200 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed border-2 border-white/20"
+      className="fixed left-4 bottom-4 z-[60] bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900 p-3 rounded-full shadow-2xl hover:shadow-2xl transition-all duration-200 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed border-2 border-white/20"
       title="Share this page"
       aria-label="Copy page link to clipboard"
       style={{

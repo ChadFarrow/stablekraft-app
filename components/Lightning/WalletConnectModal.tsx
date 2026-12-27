@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Puzzle, Zap, ClipboardPaste, ShieldCheck, RotateCcw } from 'lucide-react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useNostr } from '@/contexts/NostrContext';
 import { loadBitcoinConnect } from '@/lib/lightning/bitcoin-connect-loader';
 import {
@@ -131,11 +132,24 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isConnecting) onClose();
+      // defaultPrevented: the dialog's own handler below took it.
+      if (e.key === 'Escape' && !e.defaultPrevented && !isConnecting) onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [isOpen, isConnecting, onClose]);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogKeys = useDialogFocus(isOpen && mounted, dialogRef, { onClose, canClose: !isConnecting });
+  // A new view takes the pressed button away, and a running task disables it: both drop the focus.
+  useEffect(() => {
+    if (!isOpen || !mounted) return;
+    const frame = requestAnimationFrame(() => {
+      const box = dialogRef.current;
+      if (box && !box.contains(document.activeElement)) box.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isOpen, mounted, view, isConnecting, isRestoring, isSaving]);
 
   /**
    * Resolves true once a provider actually lands, false on timeout.
@@ -345,7 +359,10 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
       }}
     >
       <div
-        className="bg-gray-950 rounded-xl p-[24px] max-w-md w-full shadow-2xl border border-gray-700 relative max-h-[90vh] overflow-y-auto"
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={dialogKeys.onKeyDown}
+        className="bg-gray-950 rounded-xl p-[24px] max-w-md w-full shadow-2xl border border-gray-700 relative max-h-[90vh] overflow-y-auto focus:outline-none"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -377,7 +394,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
         )}
 
         {error && (
-          <div className="mb-4 p-3 bg-red-900/30 border border-red-700/50 text-red-200 rounded-lg text-sm">
+          <div role="alert" className="mb-4 p-3 bg-red-900/30 border border-red-700/50 text-red-200 rounded-lg text-sm">
             {error}
           </div>
         )}
@@ -537,7 +554,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
             <button
               onClick={handleNwcConnect}
               disabled={isConnecting || !nwcUri.trim()}
-              className="w-full px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
+              className="w-full px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
               style={{ minHeight: 48 }}
             >
               {isConnecting ? 'Connecting…' : 'Connect'}
@@ -566,7 +583,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
             <button
               onClick={handleSaveBackup}
               disabled={isSaving}
-              className="w-full px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors mb-2"
+              className="w-full px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors mb-2"
               style={{ minHeight: 48 }}
             >
               {isSaving ? 'Saving…' : 'Save to Nostr'}

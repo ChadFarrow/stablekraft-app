@@ -883,7 +883,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
               <button
                 onClick={() => void connectUri(bunkerUri)}
                 disabled={isSubmitting || !bunkerUri.trim()}
-                className="w-full px-4 py-2 min-h-11 sm:min-h-0 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
+                className="w-full px-4 py-2 min-h-11 sm:min-h-0 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
               >
                 {isSubmitting ? 'Connecting…' : 'Connect'}
               </button>
@@ -924,7 +924,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
             <button
               onClick={handleNip05Login}
               disabled={isSubmitting || !nip05Identifier.includes('@')}
-              className="w-full px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
+              className="w-full px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-teal/90 disabled:opacity-50 disabled:cursor-not-allowed font-medium transition-colors"
             >
               {isSubmitting ? 'Connecting…' : 'Connect'}
             </button>
@@ -961,7 +961,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
                     setAmberConnectionError(null);
                     setAmberConnectionInitialized(false);
                   }}
-                  className="w-full px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 font-medium transition-colors"
+                  className="w-full px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-teal/90 font-medium transition-colors"
                 >
                   Retry Connection
                 </button>
@@ -1029,7 +1029,7 @@ export default function LoginModal({ onClose }: LoginModalProps) {
                     setAmberConnectionError(null);
                     setAmberConnectionInitialized(false);
                   }}
-                  className="w-full px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-teal/90 font-medium transition-colors"
+                  className="w-full px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-teal/90 font-medium transition-colors"
                 >
                   Retry Connection
                 </button>

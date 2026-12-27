@@ -11,7 +11,15 @@ import { useRouter } from 'next/navigation';
  * - Left Arrow: Previous Track
  * - / (Slash): Focus Search
  * - Escape: Close modals/fullscreen
+ *
+ * Space and the arrows are for a person who has no control in focus. On a focused control the key
+ * is the control's own: Space presses a button, the arrows move a slider or a select (WCAG 2.1.1).
  */
+export const CONTROL =
+  'button, a[href], input, select, textarea, summary, [contenteditable="true"], ' +
+  '[role="button"], [role="slider"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], ' +
+  '[role="menuitem"], [role="option"]';
+
 export function useKeyboardShortcuts() {
   const { isPlaying, pause, resume, playNextTrack, playPreviousTrack, isFullscreenMode, setFullscreenMode } = useAudio();
   const router = useRouter();
@@ -31,15 +39,7 @@ export function useKeyboardShortcuts() {
         }
       }
 
-      // Inside a dialog, a focused control keeps its own keys: Space presses it,
-      // and the arrows move a slider or a select. The dialogs (Now Playing, the
-      // sign-in and Boost sheets) move focus onto their controls, and without this
-      // Space on the focused close button played or paused instead of closing.
-      // Outside a dialog the shortcuts work as before.
-      const onDialogControl = target.closest?.(
-        '[role="dialog"] :is(button, a[href], select, summary, [role="button"], [role="slider"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"])'
-      );
-      if (onDialogControl && (event.key === ' ' || event.key.startsWith('Arrow'))) {
+      if ((event.key === ' ' || event.key.startsWith('Arrow')) && target.closest?.(CONTROL)) {
         return;
       }
 

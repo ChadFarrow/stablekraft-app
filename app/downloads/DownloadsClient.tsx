@@ -6,6 +6,7 @@ import { Download, Trash2, Play, HardDrive, ChevronDown, Volume2 } from 'lucide-
 import { useDownloads } from '@/contexts/DownloadsContext';
 import { useAudio } from '@/contexts/AudioContext';
 import { primaryPlaybackKey } from '@/lib/downloads/playback-key';
+import StretchedButton from '@/components/StretchedButton';
 import BackButton from '@/components/BackButton';
 import HomeButton from '@/components/HomeButton';
 import type { DownloadRecord } from '@/lib/downloads/downloads-db';
@@ -323,20 +324,16 @@ export default function DownloadsClient() {
                 >
                   {/* Group header — click to expand/collapse */}
                   <div
-                    role="button"
-                    tabIndex={0}
                     onClick={() => toggleGroup(groupKey)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        toggleGroup(groupKey);
-                      }
-                    }}
-                    aria-expanded={isExpanded}
-                    className={`flex items-center gap-3 px-4 py-3 bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer transition-colors ${
+                    className={`relative flex items-center gap-3 px-4 py-3 bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer transition-colors ${
                       isExpanded ? 'border-b border-white/10' : ''
                     }`}
                   >
+                    <StretchedButton
+                      aria-expanded={isExpanded}
+                      aria-label={`${group.title}, ${group.records.length} track${group.records.length === 1 ? '' : 's'}`}
+                      className="-outline-offset-2"
+                    />
                     <ChevronDown
                       className={`h-5 w-5 text-gray-400 flex-shrink-0 transition-transform duration-200 ${
                         isExpanded ? 'rotate-180' : ''
@@ -366,7 +363,7 @@ export default function DownloadsClient() {
                         e.stopPropagation();
                         handleRemoveGroup(group);
                       }}
-                      className="flex-shrink-0 p-2 rounded-full text-gray-400 hover:text-red-400 hover:bg-white/10 transition-colors"
+                      className="relative flex-shrink-0 p-2 rounded-full text-gray-400 hover:text-red-400 hover:bg-white/10 transition-colors"
                       aria-label={`Remove ${group.title} download`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -376,7 +373,7 @@ export default function DownloadsClient() {
                         e.stopPropagation();
                         playGroupAt(group, 0);
                       }}
-                      className="flex-shrink-0 grid place-items-center h-9 w-9 rounded-full bg-amber-400 text-black hover:bg-amber-300 active:scale-95 transition-all shadow-lg shadow-amber-400/20"
+                      className="relative flex-shrink-0 grid place-items-center h-9 w-9 rounded-full bg-amber-400 text-black hover:bg-amber-300 active:scale-95 transition-all shadow-lg shadow-amber-400/20"
                       aria-label={`Play ${group.title}`}
                     >
                       <Play className="h-4 w-4 ml-0.5" fill="currentColor" />
@@ -402,6 +399,7 @@ export default function DownloadsClient() {
                               : 'text-gray-300 hover:text-amber-400 hover:bg-white/10'
                           }`}
                           aria-label={isCurrent ? `Now playing ${rec.title}` : `Play ${rec.title}`}
+                          aria-current={isCurrent ? 'true' : undefined}
                         >
                           {isCurrent ? (
                             <Volume2 className={`h-4 w-4 ${isPlaying ? 'animate-pulse' : ''}`} />

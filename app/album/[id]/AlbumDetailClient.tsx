@@ -15,6 +15,8 @@ import { generateAlbumHref, generateAlbumSlug, generatePublisherSlug, getPublish
 import { useAudio } from '@/contexts/AudioContext';
 import { useScrollDetectionContext } from '@/components/ScrollDetectionProvider';
 import ControlsBar from '@/components/ControlsBar';
+import CurrentTrackMark from '@/components/CurrentTrackMark';
+import StretchedButton from '@/components/StretchedButton';
 import BackButton from '@/components/BackButton';
 import HomeButton from '@/components/HomeButton';
 import { useLightning } from '@/contexts/LightningContext';
@@ -883,7 +885,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
             <div className="hidden lg:flex items-center justify-start">
               <ShareButton
                 feedId={albumId}
-                className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-white"
+                className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900"
                 size="sm"
                 showLabel
               />
@@ -1148,6 +1150,15 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                   const originalIndex = album.tracks.findIndex(t => t === track);
                   const isUnavailable = track.status && track.status !== 'active';
                   const trackKey = track.guid || track.url || `${track.title}-${displayIndex}`;
+                  const isCurrent = globalTrackIndex === originalIndex && currentPlayingAlbum?.title === album?.title;
+                  // `aria-current` is on the button, where a screen reader lands, and not on the row as
+                  // well. Always "Play": a press on the current track starts it again, it is no pause.
+                  const playProps = {
+                    type: 'button' as const,
+                    disabled: !!isUnavailable,
+                    'aria-label': `Play ${track.title}`,
+                    'aria-current': isCurrent ? ('true' as const) : undefined,
+                  };
                   return (
                   <div
                     key={track.guid || track.url || `${track.title}-${displayIndex}`}
@@ -1156,13 +1167,15 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                         ? 'opacity-50 cursor-not-allowed'
                         : 'hover:bg-white/10 cursor-pointer'
                     } ${
-                      globalTrackIndex === originalIndex && currentPlayingAlbum?.title === album?.title ? 'bg-white/20' : ''
+                      isCurrent ? 'bg-white/20' : ''
                     }`}
                     onClick={() => !isUnavailable && playTrack(originalIndex)}
                     title={isUnavailable ? 'This track is currently unavailable' : undefined}
                   >
                     {/* Row 1: Artwork + Track Info */}
-                    <div className="flex items-center gap-2.5 lg:gap-3 flex-1 min-w-0">
+                    <div className="relative flex items-center gap-2.5 lg:gap-3 flex-1 min-w-0">
+                      {/* Mobile: the row is the play control. */}
+                      <StretchedButton {...playProps} className="lg:hidden rounded" />
                       {/* Mobile: a track number in place of the thumbnail — every row
                           repeats the same cover anyway, and it buys the row's height back.
                           Podcasts get no number (episodes are listed newest-first). */}
@@ -1185,15 +1198,16 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                           placeholder="empty"
                         />
                         {/* Play Button Overlay - On album artwork */}
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-0 hover:opacity-100 transition-opacity duration-200">
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-0 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
                           <button
-                            className="bg-white text-black rounded-full p-1 transform hover:scale-110 transition-all duration-200 shadow-lg"
+                            {...playProps}
+                            className="sk-hit relative bg-white text-black rounded-full p-1 transform hover:scale-110 transition-all duration-200 shadow-lg"
                             onClick={(e) => {
                               e.stopPropagation();
                               playTrack(originalIndex);
                             }}
                           >
-                            {globalTrackIndex === originalIndex && globalIsPlaying && currentPlayingAlbum?.title === album?.title ? (
+                            {isCurrent && globalIsPlaying ? (
                               <Pause className="h-3 w-3" />
                             ) : (
                               <Play className="h-3 w-3" />
@@ -1212,6 +1226,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                         {/* Mobile: one line. The artist is already in the header, so it
                             only earns a line on podcasts, where it carries the date. */}
                         <div className="lg:hidden flex items-center gap-2 min-w-0">
+                          {isCurrent && <CurrentTrackMark className="text-stablekraft-teal" />}
                           <p className="font-medium text-sm truncate min-w-0">
                             {track.title}
                           </p>
@@ -1228,6 +1243,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                         </div>
                         <div className="hidden lg:block">
                           <p className="font-medium text-base line-clamp-2 whitespace-normal break-words">
+                            {isCurrent && <CurrentTrackMark className="mr-2 text-stablekraft-teal" />}
                             {track.title}
                             {((track as any).mediaType === 'video' || (track as any).alternateEnclosures?.some((enc: any) => enc.type?.includes('video'))) && (
                               <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-500/20 text-purple-300 border border-purple-500/30">

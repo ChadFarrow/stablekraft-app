@@ -263,6 +263,33 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
   }, [album, albumTitle, albumId, isPlaylistCardProp, playlistUrlProp, albumUrlProp, isPublisherCardProp, publisherUrlProp, isPodcastProp, linkFilter]);
 
   const hasV4V = checkHasV4V(album as any);
+
+  const countLabel = (() => {
+    if (isPublisherCard) {
+      const releases = (album as any).albumCount || 0;
+      return `${releases} ${releases !== 1 ? 'releases' : 'release'}`;
+    }
+    const count = albumTrackCount(album as any);
+    if (count <= 0) return '';
+    // `hasVideoTracks` is for callers that omit `album.tracks` — listing pages, which no longer
+    // ship a track list per album. When the tracks ARE present that answer is exact and still wins.
+    const hasVideo = album.tracks?.length
+      ? album.tracks.some((t: any) =>
+          t.mediaType === 'video' ||
+          (t.alternateEnclosures && t.alternateEnclosures.some((enc: any) => enc.type?.includes('video')))
+        )
+      : (album as any).hasVideoTracks === true;
+    const noun = isPodcastAlbum(album as any) ? 'episode' : hasVideo ? 'video' : 'track';
+    return `${count} ${noun}${count !== 1 ? 's' : ''}`;
+  })();
+  const dateLabel = !(album.releaseDate || (album as any).isMusicTrackAlbum)
+    ? ''
+    : (album as any).isMusicTrackAlbum
+      ? new Date(album.releaseDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : String(new Date(album.releaseDate).getFullYear());
+  // The words on the card, so a person who speaks what they see hits it (WCAG 2.5.3). Set by hand
+  // because the link also holds the play, boost and heart buttons, whose names would join it.
+  const cardName = [album.title, album.artist, dateLabel, countLabel].filter(Boolean).join(', ');
   
 
   return (
@@ -282,7 +309,7 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
           return;
         }
       }}
-      aria-label={isPublisherCard ? `View artist page for ${album.title}` : `View album details for ${album.title} by ${album.artist}`}
+      aria-label={cardName}
     >
       {/* Album Artwork */}
       <div 
@@ -352,7 +379,7 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
         )}
 
         {/* Play/Pause Overlay - Always visible on mobile, hover-based on desktop */}
-        <div className="absolute inset-0 bg-black/20 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center pointer-events-none">
+        <div className="absolute inset-0 bg-black/20 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center pointer-events-none">
           <button
             onClick={(e) => {
               e.preventDefault();
@@ -384,7 +411,7 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
               }
             }}
             className="w-16 h-16 md:w-12 md:h-12 bg-cyan-500/40 rounded-full flex items-center justify-center hover:bg-cyan-400/50 active:bg-cyan-400/60 transition-colors duration-200 touch-manipulation pointer-events-auto border border-cyan-400/30 hover:border-cyan-400/50 shadow-lg shadow-cyan-400/20"
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+            aria-label={`${isPlaying ? 'Pause' : 'Play'} ${album.title}`}
           >
             {isPlaying ? (
               <Pause className="w-6 h-6 text-white" />
@@ -395,29 +422,9 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
         </div>
 
         {/* Track count badge or album count for publishers */}
-        {(albumTrackCount(album as any) > 0 || isPublisherCard) && (
+        {countLabel && (
           <div className="absolute top-1 right-1 sm:top-2 sm:right-2 bg-black/90 rounded-full px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs text-white border border-gray-600">
-            {isPublisherCard
-              ? `${(album as any).albumCount || 0} ${((album as any).albumCount || 0) !== 1 ? 'releases' : 'release'}`
-              : (() => {
-                  const count = albumTrackCount(album as any);
-                  const isPodcast = isPodcastAlbum(album as any);
-                  // `hasVideoTracks` is for callers that omit `album.tracks`
-                  // — listing pages, which no longer ship a track list per
-                  // album. When the tracks ARE present that answer is exact and
-                  // still wins.
-                  const hasVideo = album.tracks?.length
-                    ? album.tracks.some((t: any) =>
-                        t.mediaType === 'video' ||
-                        (t.alternateEnclosures && t.alternateEnclosures.some((enc: any) => enc.type?.includes('video')))
-                      )
-                    : (album as any).hasVideoTracks === true;
-                  const label = isPodcast
-                    ? (count !== 1 ? 'episodes' : 'episode')
-                    : hasVideo ? (count !== 1 ? 'videos' : 'video') : (count !== 1 ? 'tracks' : 'track');
-                  return `${count} ${label}`;
-                })()
-            }
+            {countLabel}
           </div>
         )}
 
@@ -525,12 +532,9 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
         </p>
 
         {/* Release date or episode date */}
-        {(album.releaseDate || (album as any).isMusicTrackAlbum) && (
+        {dateLabel && (
           <p className="text-gray-300 text-[10px] sm:text-xs mt-0.5 sm:mt-1 font-medium">
-            {(album as any).isMusicTrackAlbum
-              ? new Date(album.releaseDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-              : new Date(album.releaseDate).getFullYear()
-            }
+            {dateLabel}
           </p>
         )}
       </div>

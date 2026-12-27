@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAudio, useAudioTime } from '@/contexts/AudioContext';
+import CurrentTrackMark from './CurrentTrackMark';
+import { useSeekBar } from '@/hooks/useSeekBar';
 import type { V4VValue } from '@/lib/v4v-utils';
 import {
   Play,
@@ -63,6 +65,7 @@ export default function DatabaseMusicPlayer() {
   // every useAudio() consumer. Only components that DISPLAY a position
   // subscribe here. See contexts/AudioContext.tsx.
   const { currentTime, duration } = useAudioTime();
+  const seekBar = useSeekBar(currentTime, duration, seek);
 
   // Fetch tracks from database
   const fetchTracks = async () => {
@@ -171,13 +174,16 @@ export default function DatabaseMusicPlayer() {
           <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
           <input
             type="text"
+            aria-label="Search for tracks, artists, or albums"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search for tracks, artists, or albums..."
-            className="w-full pl-12 pr-4 py-3 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-green-400"
+            className="w-full pl-12 pr-4 py-3 bg-white/5 border border-white/40 rounded-lg focus:outline-none focus:border-green-400"
           />
           <button
             type="button"
+            aria-label="Filters"
+            aria-expanded={showFilters}
             onClick={() => setShowFilters(!showFilters)}
             className="absolute right-4 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-white"
           >
@@ -190,8 +196,9 @@ export default function DatabaseMusicPlayer() {
       {showFilters && (
         <div className="mb-6 p-4 bg-white/5 border border-white/10 rounded-lg">
           <div className="flex justify-between items-center mb-4">
-            <h3 className="text-lg font-semibold">Filters</h3>
+            <h2 className="text-lg font-semibold">Filters</h2>
             <button
+              aria-label="Clear and close filters"
               onClick={() => {
                 setFilters({});
                 setShowFilters(false);
@@ -204,11 +211,12 @@ export default function DatabaseMusicPlayer() {
           
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
-              <label className="block text-sm font-medium mb-2">Type</label>
+              <label htmlFor="library-type" className="block text-sm font-medium mb-2">Type</label>
               <select
+                id="library-type"
                 value={filters.type || ''}
                 onChange={(e) => setFilters({ ...filters, type: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 border border-white/40 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All</option>
                 <option value="music">Music</option>
@@ -218,11 +226,12 @@ export default function DatabaseMusicPlayer() {
             </div>
             
             <div>
-              <label className="block text-sm font-medium mb-2">Artist</label>
+              <label htmlFor="library-artist" className="block text-sm font-medium mb-2">Artist</label>
               <select
+                id="library-artist"
                 value={filters.artist || ''}
                 onChange={(e) => setFilters({ ...filters, artist: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 border border-white/40 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All Artists</option>
                 {uniqueArtists.map(artist => (
@@ -232,11 +241,12 @@ export default function DatabaseMusicPlayer() {
             </div>
             
             <div>
-              <label className="block text-sm font-medium mb-2">Album</label>
+              <label htmlFor="library-album" className="block text-sm font-medium mb-2">Album</label>
               <select
+                id="library-album"
                 value={filters.album || ''}
                 onChange={(e) => setFilters({ ...filters, album: e.target.value })}
-                className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded focus:outline-none focus:border-green-400"
+                className="w-full px-3 py-2 bg-white/5 border border-white/40 rounded focus:outline-none focus:border-green-400"
               >
                 <option value="">All Albums</option>
                 {uniqueAlbums.map(album => (
@@ -246,7 +256,7 @@ export default function DatabaseMusicPlayer() {
             </div>
             
             <div>
-              <label className="block text-sm font-medium mb-2">Options</label>
+              <p className="block text-sm font-medium mb-2">Options</p>
               <div className="space-y-2">
                 <label className="flex items-center">
                   <input
@@ -284,7 +294,7 @@ export default function DatabaseMusicPlayer() {
               />
             )}
             <div className="flex-1">
-              <h3 className="text-lg font-semibold">{currentTrack.title}</h3>
+              <h2 className="text-lg font-semibold">{currentTrack.title}</h2>
               <p className="text-gray-400">
                 {currentTrack.artist || currentTrack.feed?.artist || 'Unknown Artist'}
               </p>
@@ -295,6 +305,7 @@ export default function DatabaseMusicPlayer() {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => handlePlayTrack(currentTrack)}
+                aria-label={`${isPlaying ? 'Pause' : 'Play'} ${currentTrack.title}`}
                 className="p-3 bg-white/10 rounded-full hover:bg-white/20 transition-colors"
               >
                 {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6" />}
@@ -305,24 +316,19 @@ export default function DatabaseMusicPlayer() {
           {/* Progress Bar */}
           <div className="mt-4">
             <div className="flex justify-between text-xs text-gray-400 mb-1">
-              <span>{formatDuration(currentTime)}</span>
+              <span>{formatDuration(seekBar.shownTime)}</span>
               <span>{formatDuration(duration)}</span>
             </div>
-            <div 
-              className="h-2 bg-white/10 rounded-full overflow-hidden cursor-pointer"
-              onClick={(e) => {
-                if (duration) {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const x = e.clientX - rect.left;
-                  const percentage = x / rect.width;
-                  seek(percentage * duration);
-                }
-              }}
-            >
-              <div 
-                className="h-full bg-gradient-to-r from-green-400 to-blue-400"
-                style={{ width: duration ? `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` : '0%' }}
-              />
+            <div className="relative">
+              <div className="h-2 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-green-400 to-blue-400"
+                  style={{ width: `${seekBar.progress}%` }}
+                />
+              </div>
+              <div className="absolute inset-x-0 -inset-y-2">
+                <input {...seekBar.inputProps} />
+              </div>
             </div>
           </div>
         </div>
@@ -345,6 +351,7 @@ export default function DatabaseMusicPlayer() {
             {tracks.map((track) => (
               <div
                 key={track.id}
+                aria-current={currentTrack?.id === track.id ? 'true' : undefined}
                 className={`p-4 bg-white/5 border border-white/10 rounded-lg hover:bg-white/10 transition-colors cursor-pointer ${
                   currentTrack?.id === track.id ? 'ring-2 ring-green-400' : ''
                 }`}
@@ -365,7 +372,8 @@ export default function DatabaseMusicPlayer() {
                   
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <h4 className="font-medium truncate">{track.title}</h4>
+                      {currentTrack?.id === track.id && <CurrentTrackMark className="text-green-400" />}
+                      <h2 className="font-medium truncate">{track.title}</h2>
                       {track.explicit && (
                         <span className="px-1 py-0.5 text-xs bg-red-500/20 text-red-400 rounded">E</span>
                       )}
@@ -388,6 +396,7 @@ export default function DatabaseMusicPlayer() {
                         e.stopPropagation();
                         handlePlayTrack(track);
                       }}
+                      aria-label={`${currentTrack?.id === track.id && isPlaying ? 'Pause' : 'Play'} ${track.title}`}
                       className="p-2 bg-white/10 rounded-full hover:bg-white/20 transition-colors"
                     >
                       {currentTrack?.id === track.id && isPlaying ? (

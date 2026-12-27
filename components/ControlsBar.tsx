@@ -113,7 +113,7 @@ export default function ControlsBar({
                   disabled={isFilterLoading}
                   className={`px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-all touch-manipulation flex-shrink-0 ${
                     activeFilter === filter.value
-                      ? 'bg-stablekraft-teal text-white shadow-sm'
+                      ? 'bg-stablekraft-teal text-gray-900 shadow-sm'
                       : isFilterLoading 
                         ? 'text-gray-500 bg-gray-800 cursor-not-allowed opacity-50'
                         : 'text-gray-300 hover:text-white hover:bg-gray-700 active:bg-gray-600'
@@ -139,6 +139,7 @@ export default function ControlsBar({
             {/* Sort */}
             {showSort && (
               <select 
+                aria-label="Sort by"
                 value={sortType} 
                 onChange={(e) => onSortChange(e.target.value as SortType)}
                 className="bg-gray-800 border border-gray-600 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-stablekraft-teal transition-all whitespace-nowrap touch-manipulation"
@@ -165,8 +166,9 @@ export default function ControlsBar({
             {showShuffle && onShuffle && (
               <button
                 onClick={onShuffle}
-                className="bg-stablekraft-teal hover:bg-stablekraft-orange text-white p-1.5 rounded-lg transition-all touch-manipulation shadow-lg hover:shadow-xl active:scale-95"
+                className="bg-stablekraft-teal hover:bg-stablekraft-orange text-gray-900 p-1.5 rounded-lg transition-all touch-manipulation shadow-lg hover:shadow-xl active:scale-95"
                 title="Random Shuffle"
+                aria-label="Random Shuffle"
               >
                 <Shuffle className="w-4 h-4" />
               </button>
@@ -181,7 +183,7 @@ export default function ControlsBar({
                   aria-label="Grid view"
                   className={`sk-hit-y relative p-1 rounded transition-all touch-manipulation ${
                     viewType === 'grid' 
-                      ? 'bg-stablekraft-teal text-white shadow-sm' 
+                      ? 'bg-stablekraft-teal text-gray-900 shadow-sm' 
                       : 'text-gray-300 hover:text-white active:bg-gray-700'
                   }`}
                   title="Grid view"
@@ -194,7 +196,7 @@ export default function ControlsBar({
                   aria-label="List view"
                   className={`sk-hit-y relative p-1 rounded transition-all touch-manipulation ${
                     viewType === 'list' 
-                      ? 'bg-stablekraft-teal text-white shadow-sm' 
+                      ? 'bg-stablekraft-teal text-gray-900 shadow-sm' 
                       : 'text-gray-300 hover:text-white active:bg-gray-700'
                   }`}
                   title="List view"
@@ -223,7 +225,7 @@ export default function ControlsBar({
                     disabled={isFilterLoading}
                     className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-all touch-manipulation ${
                       activeFilter === filter.value
-                        ? 'bg-stablekraft-teal text-white shadow-sm'
+                        ? 'bg-stablekraft-teal text-gray-900 shadow-sm'
                         : isFilterLoading 
                           ? 'text-gray-500 bg-gray-800 cursor-not-allowed opacity-50'
                           : 'text-gray-300 hover:text-white hover:bg-gray-700 active:bg-gray-600'
@@ -246,6 +248,7 @@ export default function ControlsBar({
           {/* Sort */}
           {showSort && (
             <select 
+              aria-label="Sort by"
               value={sortType} 
               onChange={(e) => onSortChange(e.target.value as SortType)}
               className="bg-gray-800 border border-gray-600 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-stablekraft-teal transition-all whitespace-nowrap touch-manipulation"
@@ -273,8 +276,9 @@ export default function ControlsBar({
           {showShuffle && onShuffle && (
             <button
             onClick={onShuffle}
-            className="bg-stablekraft-teal hover:bg-stablekraft-orange text-white p-1.5 rounded-lg transition-all touch-manipulation shadow-lg hover:shadow-xl active:scale-95"
+            className="bg-stablekraft-teal hover:bg-stablekraft-orange text-gray-900 p-1.5 rounded-lg transition-all touch-manipulation shadow-lg hover:shadow-xl active:scale-95"
             title="Random Shuffle"
+            aria-label="Random Shuffle"
           >
             <Shuffle className="w-4 h-4" />
           </button>
@@ -289,7 +293,7 @@ export default function ControlsBar({
               aria-label="Grid view"
               className={`sk-hit-y relative p-1.5 rounded transition-all touch-manipulation ${
                 viewType === 'grid' 
-                  ? 'bg-stablekraft-teal text-white shadow-sm' 
+                  ? 'bg-stablekraft-teal text-gray-900 shadow-sm' 
                   : 'text-gray-300 hover:text-white active:bg-gray-700'
               }`}
               title="Grid view"
@@ -302,7 +306,7 @@ export default function ControlsBar({
               aria-label="List view"
               className={`sk-hit-y relative p-1.5 rounded transition-all touch-manipulation ${
                 viewType === 'list' 
-                  ? 'bg-stablekraft-teal text-white shadow-sm' 
+                  ? 'bg-stablekraft-teal text-gray-900 shadow-sm' 
                   : 'text-gray-300 hover:text-white active:bg-gray-700'
               }`}
               title="List view"

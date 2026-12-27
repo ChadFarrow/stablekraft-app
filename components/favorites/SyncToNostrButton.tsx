@@ -211,7 +211,7 @@ export default function SyncToNostrButton({
           className={`inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium rounded-lg transition-all
             ${isSyncing
               ? 'bg-teal-600/50 text-teal-200 cursor-wait'
-              : 'bg-teal-600 hover:bg-teal-500 text-white cursor-pointer'
+              : 'bg-teal-600 hover:bg-teal-500 text-gray-900 cursor-pointer'
             }`}
           title={`Republish ${needsRepublishCount} favorites with NIP-51 format`}
         >

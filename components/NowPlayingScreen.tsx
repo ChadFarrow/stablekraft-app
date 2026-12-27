@@ -16,8 +16,10 @@ import DownloadButton from '@/components/downloads/DownloadButton';
 import { useDownloadsSafe } from '@/contexts/DownloadsContext';
 import { generateAlbumHref } from '@/lib/url-utils';
 import { formatValueSplitsForBoost, getPrimaryRecipient } from '@/lib/v4v-utils';
+import PlayerAnnouncer from '@/components/PlayerAnnouncer';
 import UserMenu from '@/components/UserMenu';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { useSeekBar } from '@/hooks/useSeekBar';
 import { useUserSettings } from '@/hooks/useUserSettings';
 
 interface NowPlayingScreenProps {
@@ -70,7 +72,6 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
   const [titleOverflows, setTitleOverflows] = useState(false);
   const [chapterTitleOverflows, setChapterTitleOverflows] = useState(false);
 
-  const progressRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const chapterTitleRef = useRef<HTMLParagraphElement>(null);
   const videoContainerRef = useRef<HTMLDivElement>(null);
@@ -479,48 +480,8 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
     }
   }, [albumArt, currentTrackIndex, originalImageUrl, currentTrack?.title]);
 
-  // The scrubber. The painted line is 4px, but the target is a 44px tall zone
-  // around it (HIG / WCAG 2.5.5), and it takes a drag as well as a tap: pointer
-  // capture keeps the drag alive when the finger leaves the zone. While a drag
-  // runs, only the knob and the time label follow the finger; the seek happens
-  // once, on release, so a drag does not send a seek for every move.
-  const [dragFraction, setDragFraction] = useState<number | null>(null);
-  const fractionAt = (clientX: number): number => {
-    const el = progressRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-  };
-  const handleScrubDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (duration <= 0) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    setDragFraction(fractionAt(e.clientX));
-  };
-  const handleScrubMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragFraction === null) return;
-    setDragFraction(fractionAt(e.clientX));
-  };
-  const handleScrubUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragFraction === null) return;
-    setDragFraction(null);
-    if (duration > 0) seek(fractionAt(e.clientX) * duration);
-  };
-  const handleScrubKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (duration <= 0) return;
-    let target: number | null = null;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') target = currentTime - 5;
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') target = currentTime + 5;
-    else if (e.key === 'Home') target = 0;
-    else if (e.key === 'End') target = duration;
-    if (target === null) return;
-    // Stop here: the global shortcuts (hooks/useKeyboardShortcuts.ts) map the
-    // same arrows to previous/next track.
-    e.preventDefault();
-    e.stopPropagation();
-    seek(Math.min(duration, Math.max(0, target)));
-  };
+  // The painted line is 4px, but the target is a 44px tall zone around it (HIG / WCAG 2.5.5).
+  const seekBar = useSeekBar(currentTime, duration, seek);
 
   const formatTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
@@ -532,15 +493,6 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
     }
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
-
-  // Clamped: a stale/short duration would otherwise push the knob's `left`
-  // past 100% and slide it off the right edge of the screen.
-  const progress = dragFraction !== null
-    ? dragFraction * 100
-    : duration > 0
-      ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
-      : 0;
-  const shownTime = dragFraction !== null ? dragFraction * duration : currentTime;
 
   if (!shouldShow || !currentPlayingAlbum || !currentTrack) {
     return null;
@@ -557,6 +509,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
       className="fixed inset-0 z-50 overflow-hidden focus:outline-none"
       style={{ height: '100dvh', overscrollBehavior: 'none', WebkitOverflowScrolling: 'auto' }}
     >
+      <PlayerAnnouncer where="dialog" />
       {/* Solid Color Background - ITDV Style with good contrast */}
       <div
         className="absolute inset-0 transition-all duration-1000 pointer-events-none"
@@ -761,23 +714,10 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
           {/* The 44px hit zone. Its negative margins give back the 40px it adds,
               so the line, the labels and every row around it stay where they were. */}
           <div
-            role="slider"
-            tabIndex={0}
-            aria-label="Seek"
-            aria-valuemin={0}
-            aria-valuemax={Math.max(0, Math.round(duration))}
-            aria-valuenow={Math.round(shownTime)}
-            aria-valuetext={`${formatTime(shownTime)} of ${formatTime(duration)}`}
-            className="relative flex items-center cursor-pointer touch-none select-none rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-current"
+            className="relative flex items-center cursor-pointer touch-none select-none rounded-md"
             style={{ height: 44, marginTop: -20, marginBottom: -20 }}
-            onPointerDown={handleScrubDown}
-            onPointerMove={handleScrubMove}
-            onPointerUp={handleScrubUp}
-            onPointerCancel={() => setDragFraction(null)}
-            onKeyDown={handleScrubKey}
           >
           <div
-            ref={progressRef}
             className="relative h-1 w-full rounded-full"
             style={{
               backgroundColor: `${contrastColors.textColor}30`
@@ -786,7 +726,7 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
             <div
               className="absolute h-full rounded-full transition-all duration-100"
               style={{
-                width: `${progress}%`,
+                width: `${seekBar.progress}%`,
                 backgroundColor: contrastColors.textColor
               }}
             />
@@ -806,18 +746,19 @@ export default function NowPlayingScreen({ isOpen, onClose }: NowPlayingScreenPr
             <div
               className="absolute w-3 h-3 rounded-full shadow-lg transform -translate-y-1/2 transition-all duration-100"
               style={{
-                left: `${progress}%`,
+                left: `${seekBar.progress}%`,
                 transform: `translateX(-50%) translateY(-50%)`,
                 backgroundColor: contrastColors.textColor,
                 boxShadow: `0 4px 12px rgba(0,0,0,0.3)`
               }}
             />
           </div>
+          <input {...seekBar.inputProps} />
           </div>
 
           {/* Time Labels */}
           <div className="flex justify-between gap-3 text-sm mt-2">
-            <span className="opacity-60">{formatTime(shownTime)}</span>
+            <span className="opacity-60">{formatTime(seekBar.shownTime)}</span>
             <SignalLine state={signalState} className="text-center" />
             <span className="opacity-60">{formatTime(duration)}</span>
           </div>

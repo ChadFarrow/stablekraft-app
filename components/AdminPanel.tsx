@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import Link from 'next/link';
 import { toast } from '@/components/Toast';
 import { useNostr } from '@/contexts/NostrContext';
@@ -27,6 +28,10 @@ export default function AdminPanel() {
   const [recentFeeds, setRecentFeeds] = useState<any[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(false);
   const [showImportResultModal, setShowImportResultModal] = useState(false);
+  const importResultRef = useRef<HTMLDivElement>(null);
+  const importResultKeys = useDialogFocus(showImportResultModal, importResultRef, {
+    onClose: () => setShowImportResultModal(false),
+  });
   const [importResult, setImportResult] = useState<any>(null);
   const [reparsingFeeds, setReparsingFeeds] = useState<Set<string>>(new Set());
   const [reparseFeedUrl, setReparseFeedUrl] = useState('');
@@ -2833,7 +2838,15 @@ export default function AdminPanel() {
       {/* Import Result Modal */}
       {showImportResultModal && importResult && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 rounded-xl border border-white/20 shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+          <div
+            ref={importResultRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import result"
+            tabIndex={-1}
+            onKeyDown={importResultKeys.onKeyDown}
+            className="bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 rounded-xl border border-white/20 shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto focus:outline-none"
+          >
             {/* Header */}
             <div className="sticky top-0 bg-gray-900/95 backdrop-blur-sm border-b border-white/10 p-6">
               <div className="flex items-start justify-between">
@@ -2849,6 +2862,7 @@ export default function AdminPanel() {
                 </div>
                 <button
                   onClick={() => setShowImportResultModal(false)}
+                  aria-label="Close"
                   className="text-gray-400 hover:text-white transition-colors p-2 hover:bg-white/10 rounded-lg"
                 >
                   <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">

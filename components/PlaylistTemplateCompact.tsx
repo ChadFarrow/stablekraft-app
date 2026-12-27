@@ -17,6 +17,8 @@ import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
 import { buildPageBackgroundStyle } from '@/lib/page-background-style';
 import { generateAlbumHref } from '@/lib/url-utils';
 import AppLayout from '@/components/AppLayout';
+import CurrentTrackMark from '@/components/CurrentTrackMark';
+import StretchedButton from '@/components/StretchedButton';
 import HomeButton from '@/components/HomeButton';
 import { BACK_ROW_BUTTON_CLASSES } from '@/components/BackButton';
 import { useDataSaver } from '@/hooks/useDataSaver';
@@ -742,6 +744,12 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
   }, [playlistArtwork, isClient, dataSaver]);
 
   // Early returns AFTER all hooks
+  const playName = (track: Track, isCurrentTrack: boolean) => {
+    // With the app's player a press starts the current track again; only the local one pauses.
+    const playing = isCurrentTrack && !shouldUseAudioContext && !audio?.paused;
+    return `${playing ? 'Pause' : 'Play'} ${track.valueForValue?.resolvedTitle || track.title}`;
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white flex items-center justify-center">
@@ -762,7 +770,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
           <p className="text-gray-300 mb-4">{error}</p>
           <button
             onClick={() => window.location.reload()}
-            className="bg-stablekraft-teal text-white px-4 py-2 rounded-lg hover:bg-stablekraft-orange transition-colors"
+            className="bg-stablekraft-teal text-gray-900 px-4 py-2 rounded-lg hover:bg-stablekraft-orange transition-colors"
           >
             Retry
           </button>
@@ -856,6 +864,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                     </div>
                   </div>
                 )}
+                <StretchedButton aria-label={`Play ${config.title}`} className="rounded-lg -outline-offset-4" />
               </div>
 
               {/* Info Card with glass background. At lg+ it is a column: title,
@@ -911,10 +920,11 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                     <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
                     <input
                       type="text"
+                      aria-label="Search tracks"
                       placeholder="Search tracks..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-10 pr-4 py-2 bg-gray-900/60 border border-gray-600/50 rounded-lg focus:ring-2 focus:ring-stablekraft-teal focus:border-stablekraft-teal text-white placeholder-white/60"
+                      className="w-full pl-10 pr-4 py-2 bg-gray-900/60 border border-gray-400 rounded-lg focus:ring-2 focus:ring-stablekraft-teal focus:border-stablekraft-teal text-white placeholder-white/60"
                     />
                   </div>
                 </div>
@@ -1026,9 +1036,11 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                                       />
                                       <button
                                         onClick={() => handlePlay(track)}
+                                        aria-label={playName(track, isCurrentTrack)}
+                                        aria-current={isCurrentTrack ? 'true' : undefined}
                                         disabled={isLoading}
                                         className={`absolute inset-0 flex items-center justify-center rounded bg-black/50 transition-opacity ${
-                                          isCurrentTrack ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                          isCurrentTrack ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                                         }`}
                                       >
                                         {isLoading ? (
@@ -1044,9 +1056,11 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                                     <div className="w-8 h-8 flex items-center justify-center">
                                       <button
                                         onClick={() => handlePlay(track)}
+                                        aria-label={playName(track, isCurrentTrack)}
+                                        aria-current={isCurrentTrack ? 'true' : undefined}
                                         disabled={isLoading}
                                         className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                                          isCurrentTrack ? 'bg-stablekraft-teal text-white' : 'bg-gray-700 hover:bg-gray-600 text-white'
+                                          isCurrentTrack ? 'bg-stablekraft-teal text-gray-900' : 'bg-gray-700 hover:bg-gray-600 text-white'
                                         }`}
                                       >
                                         {isLoading ? (
@@ -1065,6 +1079,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                                     <h3 className={`text-sm font-medium truncate ${
                                       isCurrentTrack ? 'text-stablekraft-teal' : 'text-white'
                                     }`}>
+                                      {isCurrentTrack && <CurrentTrackMark className="mr-1.5" />}
                                       {track.valueForValue?.resolvedTitle || track.title}
                                     </h3>
                                     <p className="text-xs text-white/80 truncate">
@@ -1183,9 +1198,11 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                         {/* Play button overlay */}
                         <button
                           onClick={() => handlePlay(track)}
+                          aria-label={playName(track, isCurrentTrack)}
+                          aria-current={isCurrentTrack ? 'true' : undefined}
                           disabled={isLoading}
                           className={`absolute inset-0 flex items-center justify-center rounded bg-black/50 transition-opacity ${
-                            isCurrentTrack ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            isCurrentTrack ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                           }`}
                         >
                           {isLoading ? (
@@ -1202,12 +1219,14 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                       <div className="w-12 h-12 flex items-center justify-center">
                         <button
                           onClick={() => handlePlay(track)}
+                          aria-label={playName(track, isCurrentTrack)}
+                          aria-current={isCurrentTrack ? 'true' : undefined}
                           disabled={isLoading}
-                          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                            isCurrentTrack ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                          className={`peer w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                            isCurrentTrack ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                           } ${
                             isCurrentTrack
-                              ? 'bg-stablekraft-teal text-white'
+                              ? 'bg-stablekraft-teal text-gray-900'
                               : 'bg-gray-700 hover:bg-gray-600 text-white'
                           }`}
                         >
@@ -1220,7 +1239,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                           )}
                         </button>
                         <span className={`absolute text-sm text-gray-400 transition-opacity ${
-                          isCurrentTrack ? 'opacity-0' : 'group-hover:opacity-0'
+                          isCurrentTrack ? 'opacity-0' : 'group-hover:opacity-0 peer-focus-visible:opacity-0'
                         }`}>
                           {index + 1}
                         </span>
@@ -1232,6 +1251,7 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
                       <h3 className={`text-sm font-medium line-clamp-2 lg:line-clamp-1 lg:truncate ${
                         isCurrentTrack ? 'text-stablekraft-teal' : 'text-white'
                       }`}>
+                        {isCurrentTrack && <CurrentTrackMark className="mr-1.5" />}
                         {track.valueForValue?.resolvedTitle || track.title}
                       </h3>
                       <p className="text-xs text-white/70 truncate">
