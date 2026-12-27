@@ -39,7 +39,7 @@ matched instead. Numbers beat adjectives: "matched 0 of 176 real recipients" (#2
      bug or a silent data loss in this repo. -->
 
 - [ ] **Migration?** Railway does NOT run migrations on deploy. Run
-      `railway run --service StableKraft --environment production npm run db:migrate` **before**
+      `railway run --service StableKraft --environment production npm run db:migrate:real` **before**
       the code reading the new column goes live, or every query selecting it 500s (issue #122).
 - [ ] **Changed what `/api/albums-fast` returns?** Bump `API_VERSION` in `app/page.tsx` (currently
       `v16`), or clients keep serving stale data out of localStorage indefinitely. Not just for

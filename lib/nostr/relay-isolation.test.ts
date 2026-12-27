@@ -108,6 +108,57 @@ test('a note stays on the local relay of an isolated build, in a server route to
   }
 });
 
+/** A manager with open stand-in sockets; `sent` holds the URL of each relay that got an event. */
+const managerWith = (urls: string[]) => {
+  const manager = new RelayManager() as any;
+  const sent: string[] = [];
+  for (const url of urls) {
+    manager.relays.set(url, { connected: true, close() {}, publish: async () => { sent.push(url); return 'ok'; } });
+    manager.configs.set(url, { url, read: false, write: true });
+  }
+  return { manager: manager as RelayManager, sent };
+};
+
+test('an isolated build publishes to the local relay only, also from a path that connected the real ones', async () => {
+  // Most publishers build their own union with the account's relays, and never ask resolvePublishRelays.
+  await withEnvAsync(LOCAL, async () => {
+    const { manager, sent } = managerWith([...USER_RELAYS, LOCAL]);
+    assert.equal((await manager.publish({})).length, 1);
+    assert.deepEqual(sent, [LOCAL]);
+    const none = managerWith(USER_RELAYS);
+    assert.deepEqual(await none.manager.publish({}), [], 'no local relay: nothing goes out, and it reads as not stored');
+    assert.deepEqual(none.sent, []);
+    // A request to a remote signer is no event of the app, and the signer listens on real relays.
+    const signer = managerWith(USER_RELAYS);
+    await signer.manager.publishTo([USER_RELAYS[0]], {});
+    assert.deepEqual(signer.sent, [USER_RELAYS[0]]);
+  });
+});
+
+test('the same in a server route (Follow, Edit profile)', async () => {
+  const had = process.env.NEXT_PUBLIC_NOSTR_RELAYS;
+  process.env.NEXT_PUBLIC_NOSTR_RELAYS = LOCAL;
+  try {
+    assert.equal('window' in globalThis, false, 'this case is about the server');
+    const { manager, sent } = managerWith(USER_RELAYS);
+    await manager.publish({});
+    assert.deepEqual(sent, []);
+  } finally {
+    if (had === undefined) delete process.env.NEXT_PUBLIC_NOSTR_RELAYS;
+    else process.env.NEXT_PUBLIC_NOSTR_RELAYS = had;
+  }
+});
+
+test('production publishes to every connected relay, as before', async () => {
+  for (const value of [undefined, '', 'wss://one.example', `${LOCAL},wss://one.example`]) {
+    await withEnvAsync(value, async () => {
+      const { manager, sent } = managerWith([...USER_RELAYS, 'wss://one.example']);
+      assert.equal((await manager.publish({})).length, 3, String(value));
+      assert.deepEqual(sent, [...USER_RELAYS, 'wss://one.example']);
+    });
+  }
+});
+
 test('a loopback relay is still dropped from a USER relay list', () => {
   // filterReachableRelays keeps doing its job on data we did not write: a
   // localhost entry in someone's NIP-65 list is junk, not a test instruction.

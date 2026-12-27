@@ -31,8 +31,7 @@ sessions. If a write 401s while a read succeeds, that is the reason.
    ```
 
 2. **Ensure database is connected:**
-   - Verify `DATABASE_URL` is set in `.env.local`
-   - Migrations applied: `npm run db:migrate:dev`
+   - `npm run db:copy -- status` names the local copy that `npm run dev` uses; `npm run db:copy` makes it
 
 3. **Set `SESSION_SECRET` in `.env.local`.** Without it `requireUser` fails open and every test
    below passes for the wrong reason.
