@@ -81,6 +81,7 @@ export async function GET(request: NextRequest) {
               id: true,
               title: true,
               artist: true,
+              image: true,
               type: true
             }
           }

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import PersonAvatar from '@/components/PersonAvatar';
 import dynamic from 'next/dynamic';
 import { useNostr } from '@/contexts/NostrContext';
 import { useBitcoinConnect } from '@/components/Lightning/BitcoinConnectProvider';
@@ -334,20 +335,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
                 {/* Profile Section - Show if authenticated */}
                 {isAuthenticated && user && (
                   <div className="flex items-center gap-3 mb-4 pb-4 border-b border-gray-700">
-                    {user.avatar ? (
-                      <img
-                        src={user.avatar}
-                        alt={user.displayName || 'User'}
-                        className="w-12 h-12 rounded-full object-cover flex-shrink-0"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).style.display = 'none';
-                        }}
-                      />
-                    ) : (
-                      <div className="w-12 h-12 bg-gray-700 rounded-full flex items-center justify-center">
-                        <User className="w-6 h-6 text-gray-400" />
-                      </div>
-                    )}
+                    <PersonAvatar src={user.avatar} size={48} />
                     <div className="flex-1 min-w-0">
                       <h3 className="font-semibold text-white truncate">
                         {user.displayName || 'User'}

@@ -214,7 +214,6 @@ interface AudioContextType {
 
   // Audio controls
   playAlbum: (album: RSSAlbum, trackIndex?: number) => Promise<boolean>;
-  playTrack: (audioUrl: string, startTime?: number, endTime?: number) => Promise<boolean>;
   playShuffledTrack: (index: number) => Promise<boolean>;
   shuffleAllTracks: () => Promise<boolean>;
   shuffleAlbums: (albums: RSSAlbum[]) => Promise<boolean>;
@@ -5398,70 +5397,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
   }, [currentTime, chapters, currentChapterIndex]);
 
-  // Play individual track function
-  const playTrack = async (audioUrl: string, startTime: number = 0, endTime?: number): Promise<boolean> => {
-    // Offline mode (QoS): don't attempt to stream a non-downloaded track.
-    if (await blockNonDownloadedInOfflineMode({ url: audioUrl })) return false;
-    console.log('🎵 Playing individual track:', { audioUrl, startTime, endTime });
-
-    // Stop any current playback
-    stop();
-    albumCompleteRef.current = false; // after stop(), which sets it — playback is restarting
-    consecutiveUnplayableRef.current = 0;
-    
-    // Set user interaction flag
-    setHasUserInteracted(true);
-    
-    // Create a single-track "album" to enable repeat functionality
-    const singleTrackAlbum: RSSAlbum = {
-      title: 'Single Track',
-      artist: 'Unknown Artist',
-      description: '',
-      coverArt: null,
-      releaseDate: new Date().toISOString(),
-      tracks: [{
-        title: 'Track',
-        url: audioUrl,
-        startTime,
-        endTime,
-        duration: '0' // Will be updated when metadata loads
-      }]
-    };
-    
-    // Set the album context so repeat works
-    setCurrentPlayingAlbum(singleTrackAlbum);
-    setCurrentTrackIndex(0);
-
-    // Prefer a downloaded copy if this track was saved for offline.
-    await prepareLocalSource({ url: audioUrl });
-
-    // Attempt to play the track
-    const sessionId = ++playbackSessionRef.current;
-    beginAttempts(sessionId);
-    userInitiatedPauseRef.current = false;
-    signalSkippedRef.current = false;
-    lastNonZeroPositionRef.current = startTime;
-    const success = await attemptAudioPlayback(audioUrl, 'individual track', sessionId);
-    if (playbackSessionRef.current !== sessionId) return tookOver(sessionId);
-    if (!success) {
-      const outcome = await afterFailedAttempts(sessionId, { album: singleTrackAlbum, trackIndex: 0, userTapped: true }, startTime);
-      return outcome === 'waiting' || outcome === 'ended';
-    }
-    endAttempts(sessionId);
-    
-    if (startTime > 0) {
-      // Seek to start time after a short delay to ensure media is loaded
-      setTimeout(() => {
-        if (playbackSessionRef.current !== sessionId) return;
-        console.log('🎵 Seeking to start time:', startTime);
-        seek(startTime);
-      }, 500);
-    }
-    
-    console.log('🎵 Track playback result:', success);
-    return success;
-  };
-
   // Stop function
   const stop = () => {
     albumCompleteRef.current = false; // player state is being wiped
@@ -5579,7 +5514,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // Each of these is redefined on every render of this provider, so each one
   // used to invalidate the memo below on every render. See useStableFn.
   const stablePlayAlbum = useStableFn(playAlbum);
-  const stablePlayTrack = useStableFn(playTrack);
   const stablePlayShuffledTrack = useStableFn(playShuffledTrack);
   const stableShuffleAllTracks = useStableFn(shuffleAllTracks);
   const stableShuffleAlbums = useStableFn(shuffleAlbums);
@@ -5620,7 +5554,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     chapters,
     currentChapterIndex,
     playAlbum: stablePlayAlbum,
-    playTrack: stablePlayTrack,
     playShuffledTrack: stablePlayShuffledTrack,
     shuffleAllTracks: stableShuffleAllTracks,
     shuffleAlbums: stableShuffleAlbums,
@@ -5650,7 +5583,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     currentChapterIndex,
     // Permanently stable; listed so the exhaustive-deps rule stays satisfied.
     stablePlayAlbum,
-    stablePlayTrack,
     stablePlayShuffledTrack,
     stableShuffleAllTracks,
     stableShuffleAlbums,

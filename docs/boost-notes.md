@@ -121,6 +121,10 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   row names that one feed: "Individual tracks" mixes feeds, and an album-wide feed there would name the wrong feed on
   the other songs' boosts (#259 to #264). `download-group-album.test.ts` asserts that the props Now Playing hands
   `BoostButton` from `/downloads` equal the album page's; `npm run e2e:downloads-boost` drives it in a browser.
+- **/library and /music-tracks hand the player names, and no payee** (2026-12-27, `lib/player/one-song-album.ts`). They
+  gave it only the address of the file (`playTrack(url)`, gone since), so the bar, Now Playing, the lock screen and the
+  Boost sheet said "Track" by "Unknown Artist". The album of one song has no track id and no value block on purpose:
+  Send stays off and AutoBoost skips the song, as before. `one-song-album.test.ts` pins that.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
   button for this is off the bottom of the screen"). The title, the messages (`data-boost-status`: the error, the
   result, the fee note, the Nostr status, the keysend warning) and the buttons (`data-boost-actions`) are siblings of

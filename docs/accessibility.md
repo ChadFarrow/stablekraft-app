@@ -57,6 +57,13 @@ gives the focus back to a field that is gone. Pass `initialFocusRef`.
 - **No new control floats over a page.** It always hides something. Only the user menu and the way back to the top do;
   Share is in the menu and in the headers (`mobile-layout`, "Share does not float").
 - A name set by hand contains the words on the control (2.5.3), so a person who speaks to the phone hits it.
+- **A control that must always be there stands outside the part that scrolls** (2026-12-27). On a computer the album page's
+  Share stood last in the scrolling text of its card: in a window of 1280 by 800 with the player bar the footer's edge cut
+  it, and at 1024 by 768 nothing of it was left. It is in the footer now, in one line with Boost and Support from 1024 up (a
+  second line takes the artist's name out of the text above). `RadioPlayer` does not scroll at all: its label was a layer on
+  the cover, and a fixed cover pushed the buttons under the player bar. The label is a row, only the cover gives way, and
+  the page adds `--sk-player-reserve` itself, because it is `fixed`. `npm run e2e:keyboard`, lanes `share` and `radio`,
+  presses and measures both in several windows.
 
 ## What a script cannot judge
 

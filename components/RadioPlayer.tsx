@@ -143,41 +143,48 @@ export default function RadioPlayer() {
 
       {/* Content */}
       <div
-        className="relative flex flex-col h-full items-center justify-center px-8"
+        className="relative flex flex-col h-full items-center px-8"
         style={{
           color: contrastColors.textColor,
           paddingTop: 'max(var(--sk-safe-top), 24px)',
-          paddingBottom: 'max(var(--sk-safe-bottom), 24px)',
+          // The player bar shows the song of the last visit here too, and lies on top.
+          paddingBottom: 'max(var(--sk-safe-bottom), calc(var(--sk-player-reserve) + 24px))',
         }}
       >
-        {/* Radio Badge */}
-        <div className="absolute top-8 left-1/2 -translate-x-1/2">
-          <div
-            className="px-4 py-2 rounded-full text-sm font-medium"
-            style={{
-              backgroundColor: `${contrastColors.textColor}20`,
-              color: contrastColors.textColor
-            }}
-          >
-            StableKraft Radio
-          </div>
+        {/* Radio Badge: a row of its own, so it lies on nothing and clears the status bar. */}
+        <div
+          className="flex-shrink-0 mt-2 px-4 py-2 rounded-full text-sm font-medium"
+          style={{
+            backgroundColor: `${contrastColors.textColor}20`,
+            color: contrastColors.textColor
+          }}
+        >
+          StableKraft Radio
         </div>
 
+        {/* The rest stands in the middle of the room that is left. Of its rows only the cover gives way:
+            this screen does not scroll, so in a low window a fixed cover pushes the buttons out of it. */}
+        <div className="flex-1 min-h-0 w-full max-w-sm flex flex-col justify-center pt-4">
         {/* Album Art */}
-        <div className="w-full max-w-sm aspect-square mb-8">
+        <div
+          className="w-full min-h-0 mb-8 flex items-center justify-center"
+          style={{ flex: '0 1 min(24rem, 100vw - 4rem)', containerType: 'size' }}
+        >
           <img
             src={albumArt}
             alt={currentPlayingAlbum.title}
-            className="w-full h-full object-cover rounded-2xl shadow-2xl"
+            className="object-cover rounded-2xl shadow-2xl"
             onError={showPlaceholder.large}
             style={{
+              width: 'min(100cqw, 100cqh)',
+              height: 'min(100cqw, 100cqh)',
               boxShadow: `0 25px 50px ${dominantColor}30`
             }}
           />
         </div>
 
         {/* Track Info */}
-        <div className="w-full max-w-sm text-center mb-8">
+        <div className="flex-shrink-0 w-full text-center mb-8">
           <div className="overflow-hidden">
             <Link href={generateAlbumHref(currentPlayingAlbum)} className="underline decoration-1 underline-offset-4 hover:decoration-2">
               <h1
@@ -200,7 +207,7 @@ export default function RadioPlayer() {
         </div>
 
         {/* Progress Bar */}
-        <div className="w-full max-w-sm mb-8">
+        <div className="flex-shrink-0 w-full mb-8">
           <div
             className="relative h-1 rounded-full"
             style={{ backgroundColor: `${contrastColors.textColor}30` }}
@@ -236,7 +243,7 @@ export default function RadioPlayer() {
         </div>
 
         {/* Controls - Simplified */}
-        <div className="flex items-center justify-center gap-8">
+        <div className="flex-shrink-0 flex items-center justify-center gap-8">
           {/* Previous Button */}
           <button
             aria-label="Previous track"
@@ -279,6 +286,7 @@ export default function RadioPlayer() {
           >
             <SkipForward className="w-8 h-8" />
           </button>
+        </div>
         </div>
       </div>
     </div>

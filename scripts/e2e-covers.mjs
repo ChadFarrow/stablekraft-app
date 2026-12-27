@@ -119,7 +119,7 @@ const ANSWERS = {
   '/api/nostr/global-favorites': {
     success: true,
     people: [{
-      pubkey: 'ab'.repeat(32), npub: 'npub1probe', displayName: 'Probe Fan', favoriteCount: 1, mostRecentAt: 1766700000,
+      pubkey: 'ab'.repeat(32), npub: 'npub1probe', displayName: 'Probe Fan', avatar: cover('fan'), favoriteCount: 1, mostRecentAt: 1766700000,
       favorites: [{ type: 'album', item: { id: 'dead-album', title: 'Dead Album', artist: 'Probe Band', image: cover('fan-album'), trackCount: 2 }, favoritedAt: 1766700000, nostrEventId: 'e1', originalItemId: 'dead-album' }],
     }],
   },
@@ -148,6 +148,19 @@ const lanes = {
     await t.place('/favorites, albums', () => t.open('/favorites', 'Dead Album'));
     await t.place('/favorites, songs', () => t.open('/favorites?tab=tracks', 'Dead Song 1'));
     await t.place('/favorites, community', () => t.open('/favorites?tab=community', 'Probe Fan'));
+    t.check(await t.page.evaluate(() => !!document.querySelector('[data-avatar="none"] svg')?.getClientRects().length), 'a person with a dead picture gets the outline of a person');
+  },
+  /** The person's own picture. A NIP-05 sign-in needs no signer and no session. */
+  async person(t) {
+    await t.page.evaluateOnNewDocument((user) => {
+      localStorage.setItem('nostr_user', JSON.stringify(user));
+      localStorage.setItem('nostr_login_type', 'nip05');
+    }, { id: 'probe', nostrPubkey: '0'.repeat(63) + '1', nostrNpub: 'npub1probe', displayName: 'Probe Person', avatar: cover('me') });
+    const outlines = (inside) => t.page.evaluate((s) => [...document.querySelectorAll(`${s} [data-avatar="none"] svg`)].filter((e) => e.getClientRects().length).length, inside);
+    await t.place('/settings', () => t.open('/settings', 'Probe Person'), 2 /* the menu's button has it too */);
+    t.check((await outlines('main')) === 1, 'the profile in the settings gets the outline of a person', await outlines('main'));
+    await t.press('User Menu');
+    t.check(await until(async () => (await outlines('#sk-user-menu')) === 1, 5_000), 'so does the profile in the menu', await outlines('#sk-user-menu'));
   },
   async player(t) {
     await t.place('the album page', () => t.open('/album/dead-album', 'Dead Song 1'));
@@ -169,7 +182,7 @@ const lanes = {
     await t.place('the list of playlists', () => t.open('/playlist/index', 'Dead playlist'));
   },
   async featured(t) {
-    await t.place('the featured playlist of /music-tracks', () => t.open('/music-tracks', 'Featured Playlist'));
+    await t.place('the featured playlist of /music-tracks', () => t.open('/music-tracks', 'Featured Playlist'), 2 /* many of its songs share the cover of the show: 1 to 3 requests, all in the first 0.1 s */);
   },
   async library(t) {
     await t.place('/library', () => t.open('/library', 'Dead Song 1'));
@@ -237,20 +250,21 @@ async function openLane(browser, name, size) {
       return until(() => page.evaluate((s) => document.body.innerText.includes(s), text), 30_000);
     },
     async press(label) {
-      const find = () => page.evaluateHandle((s) => [...document.querySelectorAll('button')].find((e) => e.getClientRects().length && (e.getAttribute('aria-label') || '').includes(s)) ?? null, label);
+      const find = () => page.evaluateHandle((s) => [...document.querySelectorAll('button')].find((e) => e.getClientRects().length && (e.getAttribute('aria-label') || e.title).includes(s)) ?? null, label);
       const button = await until(async () => (await find()).asElement(), 10_000);
       await button?.evaluate((e) => e.click());
       return !!button;
     },
     /** Go there, wait, and count. */
-    async place(what, go) {
+    async place(what, go, pictures = 1 /* of the one address, on this page */) {
+      const max = MAX * pictures;
       asked.clear();
       if (!(await go())) check(false, `${what}: the page is there`);
       await sleep(WATCH_MS);
       const counts = [...asked].sort((a, b) => b[1] - a[1]);
       const most = counts[0]?.[1] ?? 0;
       if (!counts.length) check(false, `${what}: a dead cover was asked for`);
-      check(most <= MAX, `${what}: ${counts.length} dead covers, each asked for ${MAX} times at most (${most})`, counts.slice(0, 3).map(([url, n]) => `${n} x ${url.replace(APP, '').slice(0, 130)}`));
+      check(most <= max, `${what}: ${counts.length} dead covers, each asked for ${max} times at most (${most})`, counts.slice(0, 3).map(([url, n]) => `${n} x ${url.replace(APP, '').slice(0, 130)}`));
       // What the person sees: no broken picture, and a placeholder (or no picture at all) in its place.
       const broken = await page.evaluate(() => [...document.images].filter((i) => i.checkVisibility({ checkOpacity: true }) && i.complete && !i.naturalWidth).map((i) => i.currentSrc || i.src));
       check(broken.length === 0, `${what}: no broken picture`, broken);

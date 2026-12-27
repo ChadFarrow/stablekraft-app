@@ -6,6 +6,7 @@ import CurrentTrackMark from './CurrentTrackMark';
 import { useSeekBar } from '@/hooks/useSeekBar';
 import type { V4VValue } from '@/lib/v4v-utils';
 import { showPlaceholder } from '@/lib/image-fallback';
+import { oneSongAlbum, songArtist } from '@/lib/player/one-song-album';
 import {
   Play,
   Pause,
@@ -30,9 +31,11 @@ interface Track {
   image?: string;
   explicit: boolean;
   v4vValue?: V4VValue | null;
-  feed?: {
+  Feed?: {
+    id: string;
     title: string;
     artist?: string;
+    image?: string;
     type: string;
   };
 }
@@ -56,7 +59,7 @@ export default function DatabaseMusicPlayer() {
   const [totalPages, setTotalPages] = useState(1);
   
   const { 
-    playTrack, 
+    playAlbum, 
     pause, 
     resume, 
     isPlaying, 
@@ -110,7 +113,7 @@ export default function DatabaseMusicPlayer() {
       resume();
     } else {
       setCurrentTrack(track);
-      const success = await playTrack(track.audioUrl);
+      const success = await playAlbum(oneSongAlbum(track));
       if (!success) {
         console.error('Failed to play track');
       }
@@ -298,7 +301,7 @@ export default function DatabaseMusicPlayer() {
             <div className="flex-1">
               <h2 className="text-lg font-semibold">{currentTrack.title}</h2>
               <p className="text-gray-300">
-                {currentTrack.artist || currentTrack.feed?.artist || 'Unknown Artist'}
+                {songArtist(currentTrack)}
               </p>
               {currentTrack.album && (
                 <p className="text-sm text-gray-300">{currentTrack.album}</p>
@@ -384,7 +387,7 @@ export default function DatabaseMusicPlayer() {
                       )}
                     </div>
                     <p className="text-sm text-gray-300 truncate">
-                      {track.artist || track.feed?.artist || 'Unknown Artist'}
+                      {songArtist(track)}
                       {track.album && ` • ${track.album}`}
                     </p>
                   </div>
