@@ -726,7 +726,10 @@ async function main() {
   });
   cleanups.push(['close Chrome', async () => { await browser.close(); await sleep(500); fs.rmSync(PROFILE, { recursive: true, force: true }); }]);
   // Two pages open at a time (the slow part for the processor); each lane starts when its page is there.
-  const todo = [...Object.keys(lanes).entries()].filter(([, name]) => wanted.includes(name));
+  // The longest start first: these wait for sound, which plays in real time.
+  const longest = ['restart', 'shuffle', 'once', 'pending', 'other', 'long'];
+  const place = (name) => (longest.indexOf(name) + 1 || longest.length + 1);
+  const todo = [...Object.keys(lanes).entries()].filter(([, name]) => wanted.includes(name)).sort((a, b) => place(a[1]) - place(b[1]));
   const running = [];
   await Promise.all([0, 1].map(async () => {
     for (let next; (next = todo.shift()); ) running.push((await openLane(browser, next[1], next[0])).go());
