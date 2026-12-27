@@ -194,14 +194,19 @@ NEXT_PUBLIC_LOG_LEVEL="warn"
 
 ```bash
 npm install
-npm run dev
+npm run db:copy   # once: a local copy of the database (maintainer: needs the Railway login and Postgres 17)
+npm run dev       # on that copy
 ```
+
+With a database of your own on this machine, put its address before the command:
+`DATABASE_URL=postgresql://…@localhost:5432/… npm run dev`. A `DATABASE_URL` in `.env.local` that names another
+machine stops the server.
 
 ### Database
 
 ```bash
 npm run db:generate      # prisma generate
-npm run db:migrate:dev   # create + apply a migration locally
+npm run db:migrate:dev   # create + apply a migration, on the local copy
 npm run db:studio        # Prisma Studio
 ```
 
@@ -291,7 +296,7 @@ nothing applies `prisma/migrations/`. After merging a migration, apply it manual
 code that reads the new column goes live:
 
 ```bash
-railway run --service StableKraft --environment production npm run db:migrate
+railway run --service StableKraft --environment production npm run db:migrate:real
 ```
 
 Skipping this means every query selecting the new column 500s (issue #122).

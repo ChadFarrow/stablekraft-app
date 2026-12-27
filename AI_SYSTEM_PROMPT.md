@@ -34,7 +34,7 @@ These are the ones where getting it wrong causes damage rather than a failed bui
 - **`git push origin main` IS the production deploy.** There is no preview environment. Anything
   merged is live.
 - **Railway does not run migrations.** The Dockerfile has no `prisma migrate deploy`. After merging
-  a migration, run `railway run --service StableKraft --environment production npm run db:migrate`
+  a migration, run `railway run --service StableKraft --environment production npm run db:migrate:real`
   **before** the code reading the new column goes live, or every query selecting it 500s.
 - **All feed lookups go through the Podcast Index API.** Never fetch Wavlake directly.
 - **No JSON-file databases.** All data is PostgreSQL via Prisma. Scripts that read
@@ -79,7 +79,7 @@ Use `type` for local behaviour, `medium` for anything published or shown as fact
 ## Commands
 
 ```bash
-npm run dev          # dev server
+npm run dev          # dev server, on the local copy of the database (npm run db:copy makes it)
 npm run build        # production build — stop `npm run dev` first, both write .next/
 npm run typecheck    # tsc --noEmit
 npm run test:all     # tsx --test lib/*.test.ts lib/*/*.test.ts
