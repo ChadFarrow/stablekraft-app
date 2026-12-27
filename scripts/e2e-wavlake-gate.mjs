@@ -171,7 +171,7 @@ async function main() {
   check(res1.stoppedFor === 'rate-limited', 'stopped for rate-limited');
   check(res1.parsed === 3, `3 read before the 429: the real Wavlake feed, a, b (got ${res1.parsed})`);
   check(res1.failed === 1 && otherHits.length === 1, `the other host's 503 counted as one failure and the run went on (failed ${res1.failed}, hits ${otherHits.length})`);
-  check(/^active\|2026-12-\d\d\|HTTP 503/.test(rowOf('pub-other')), `the other host's 503 is recorded, row visible and moved back: ${rowOf('pub-other')}`);
+  check(/^active\|\d{4}-\d\d-\d\d\|HTTP 503/.test(rowOf('pub-other')) && !rowOf('pub-other').startsWith('active|2026-02-01'), `the other host's 503 is recorded, row visible and moved back: ${rowOf('pub-other')}`);
   check(res1.remaining === 2, `limit and c left for the next night (got ${res1.remaining})`);
   check(/HTTP 429/.test(res1.refusal || ''), `the refusal is named: ${res1.refusal}`);
   const stubPaths = hits.map((h) => h.path);

@@ -27,6 +27,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { REST_MS, pageClock } from './page-clock.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
@@ -224,9 +225,9 @@ async function main() {
     },
   });
   cleanups.push(['stop next dev', () => { try { process.kill(-next.pid, 'SIGTERM'); } catch {} }]);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 600; i++) {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
-    await sleep(1000);
+    await sleep(200);
   }
   if (!fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
   ok('the server runs with the network guard');
@@ -285,6 +286,9 @@ async function main() {
     }
   }]);
   const page = await browser.newPage();
+  const clock = await pageClock(page);
+  /** `ms` of the page's time, 10 times as fast, then a moment of real time (docs/testing.md, "Skip a wait"). */
+  const pass = async (ms) => { await clock.skip(ms, { rate: 10 }); await sleep(REST_MS); };
   // A phone, as in the report (CDP device metrics with mobile: true).
   await page.emulate({
     viewport: { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
@@ -330,13 +334,13 @@ async function main() {
   /** Waits for the player's audio element to play; returns its source kind. */
   async function waitForPlayback() {
     let audio = null;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 150; i++) {
       audio = await page.evaluate(() => {
         const a = [...document.querySelectorAll('audio')].find((e) => e.src && !e.paused);
         return a ? { blob: a.src.startsWith('blob:'), t: a.currentTime } : null;
       });
       if (audio && audio.t > 0) break;
-      await sleep(1000);
+      await sleep(200);
     }
     return audio;
   }
@@ -353,8 +357,8 @@ async function main() {
     }, title);
     check(opened, `opened Now Playing for "${title}"`);
     let boosted = false;
-    for (let i = 0; i < 20 && !boosted; i++) {
-      await sleep(500);
+    for (let i = 0; i < 100 && !boosted; i++) {
+      await sleep(100);
       // Now Playing's own Boost button: 56 px, "Send a boost".
       boosted = await page.evaluate(() => {
         const b = [...document.querySelectorAll('button[title="Send a boost"]')]
@@ -367,8 +371,8 @@ async function main() {
     check(boosted, 'pressed Now Playing\'s Boost button');
     if (process.env.E2E_SHOTS) await page.screenshot({ path: path.join(process.env.E2E_SHOTS, `sheet-${title.replace(/\W+/g, '-')}-${Date.now()}.png`) });
     let sheet = null;
-    for (let i = 0; i < 20 && !sheet; i++) {
-      await sleep(500);
+    for (let i = 0; i < 100 && !sheet; i++) {
+      await sleep(100);
       sheet = await page.evaluate(() => {
         const p = [...document.querySelectorAll('p')].find((e) => (e.textContent || '').trim() === 'Boosting' && e.offsetParent);
         return p ? true : null;
@@ -399,7 +403,7 @@ async function main() {
   // A. Control: the album page.
   console.log('\nA. The album page (control)');
   await page.goto(`${APP}/album/${ids.album}`, { waitUntil: 'networkidle2', timeout: 180000 });
-  await sleep(2000);
+  await pass(2000);
   check(await clickText('Probe Song Two'), 'clicked "Probe Song Two"');
   const playA = await waitForPlayback();
   check(!!playA && playA.t > 0, 'song two plays from the network');
@@ -412,12 +416,12 @@ async function main() {
   // B. The album downloaded from its album page, played from /downloads.
   console.log('\nB. The album downloaded from its album page, played from /downloads');
   await page.goto(`${APP}/album/${ids.album}`, { waitUntil: 'networkidle2', timeout: 180000 });
-  await sleep(2000);
+  await pass(2000);
   // The first visible download control is the album's; the track rows' come after it.
   check(await clickLabel('Download for offline'), 'pressed the album\'s download button');
   let saved = 0;
-  for (let i = 0; i < 40 && saved < 2; i++) {
-    await sleep(1000);
+  for (let i = 0; i < 200 && saved < 2; i++) {
+    await sleep(200);
     saved = await page.evaluate(() => new Promise((resolve) => {
       const open = indexedDB.open('StableKraftDownloadsDB');
       open.onsuccess = () => {
@@ -432,7 +436,7 @@ async function main() {
   }
   check(saved === 2, `both songs downloaded (${saved})`);
   await page.goto(`${APP}/downloads`, { waitUntil: 'networkidle2', timeout: 180000 });
-  await sleep(1500);
+  await pass(1500);
   check(await clickText(ALBUM.title), `expanded "${ALBUM.title}"`);
   await sleep(500);
   lookups = [];
@@ -449,7 +453,7 @@ async function main() {
   // C. One song downloaded on its own ("Individual tracks"), played from /downloads.
   console.log('\nC. A single track downloaded on its own, played from /downloads');
   await page.goto(`${APP}/album/${ids.single}`, { waitUntil: 'networkidle2', timeout: 180000 });
-  await sleep(2000);
+  await pass(2000);
   // Open the track row's actions (a phone hides them behind "Show track actions"), then press the
   // row's download button: the last visible one, after the album's.
   check(await clickLabel('Show track actions'), 'opened the track row\'s actions');
@@ -463,8 +467,8 @@ async function main() {
   });
   check(rowDownload, 'pressed the track row\'s download button');
   let loose = 0;
-  for (let i = 0; i < 40 && loose < 1; i++) {
-    await sleep(1000);
+  for (let i = 0; i < 200 && loose < 1; i++) {
+    await sleep(200);
     loose = await page.evaluate(() => new Promise((resolve) => {
       const open = indexedDB.open('StableKraftDownloadsDB');
       open.onsuccess = () => {
@@ -479,7 +483,7 @@ async function main() {
   }
   check(loose === 1, `one individually saved track (${loose})`);
   await page.goto(`${APP}/downloads`, { waitUntil: 'networkidle2', timeout: 180000 });
-  await sleep(1500);
+  await pass(1500);
   check(await clickText('Individual tracks'), 'expanded "Individual tracks"');
   await sleep(500);
   check(await clickLabel('Play Loose Song', 'Now playing Loose Song'), 'pressed Play on "Loose Song"');
@@ -497,7 +501,7 @@ async function main() {
   // Counted from before the page opens: the lookup runs when the page opens, not at the tap.
   lookups = [];
   await page.goto(`${APP}/downloads`, { waitUntil: 'networkidle2', timeout: 180000 });
-  await sleep(1500);
+  await pass(1500);
   check(await clickText(ALBUM.title), `expanded "${ALBUM.title}"`);
   await sleep(500);
   check(await clickLabel('Play Probe Song One', 'Now playing Probe Song One'), 'pressed Play on song one');

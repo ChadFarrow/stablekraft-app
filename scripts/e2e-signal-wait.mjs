@@ -28,7 +28,8 @@
  * The wallet is a stub that counts, and pays nothing. Everything is on loopback: a throwaway
  * database, the standalone server of a PRODUCTION build, the songs over TLS. Build first:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
- * The lanes run side by side, about 90 s. E2E_LANES=long,dead runs only those.
+ * The lanes run side by side, about 60 s. While a song waits, the page's clock runs 10 times as fast
+ * (scripts/page-clock.mjs); while one sounds, every second is real. E2E_LANES=long,dead runs only those.
  *
  * Needs: a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none
  * answers), Chrome (CHROME_PATH), openssl, and the ports E2E_PORT (4070) to E2E_PORT + 29.
@@ -42,6 +43,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { findChrome } from '../lib/probe-chrome.mjs';
+import { REST_MS, pageClock } from './page-clock.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-signal-wait-'));
@@ -198,7 +200,7 @@ const lanes = {
     t.check((await t.paid()) === 1, 'the first time split was paid once');
     const lostAt = await t.lose('cut');
     await t.shot('bar-waiting');
-    await sleep(Math.max(0, lostAt + 10_000 - Date.now()));
+    await t.pass(Math.max(0, lostAt + 10_000 - (await t.clock())));
     const held = await t.now();
     t.check(held.song === 1 && held.button === 'Pause', 'after 10 s: the same song, and the button is Pause', held);
     await t.fullscreen('screen-waiting');
@@ -210,7 +212,7 @@ const lanes = {
     await t.play(1);
     await t.reach(5);
     await t.lose('weak');
-    await sleep(8_000);
+    await t.pass(8_000);
     t.check((await t.paid()) === 0, 'nothing is paid while it waits');
     const { shown } = await t.now();
     await t.back(shown);
@@ -227,15 +229,15 @@ const lanes = {
     await t.shot('bar-waiting');
     await t.fullscreen('screen-waiting');
     const { shown } = await t.now();
-    const stopped = await until(async () => /^No signal/.test((await t.now()).line), 60_000);
-    const took = Math.round((Date.now() - lostAt) / 1000);
+    const stopped = await t.passUntil(async () => /^No signal/.test((await t.now()).line), 60_000);
+    const took = Math.round(((await t.clock()) - lostAt) / 1000);
     t.check(stopped && took >= 44 && took <= 58, `it gave up after the wait (${took} s after the loss)`);
     await t.shot('bar-lost');
     const held = await t.now();
     t.check(held.song === 1 && held.button === 'Play' && Math.abs(held.shown - shown) <= 1, 'it stopped on the same song and place', { held, shown });
     t.check(!t.asked().some((p) => !p.includes('/1-')), 'it did not run through the album', t.asked());
     t.signal.set('up');
-    await sleep(6_000);
+    await t.pass(6_000);
     t.check(!(await t.now()).playing, 'nothing starts by itself when the signal is back');
     await t.press('Play');
     const on = await until(async () => { const n = await t.now(); return n.playing && n.t > shown + 0.5 && n; }, 8_000);
@@ -262,7 +264,7 @@ const lanes = {
     t.signal.set('up');
     await t.page.evaluate(() => window.dispatchEvent(new Event('online')));
     await t.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await sleep(10_000);
+    await t.pass(10_000);
     const still = await t.now();
     t.check(!still.playing && still.button === 'Play' && still.shown === p.shown, 'nothing starts by itself later', still);
     await t.press('Play');
@@ -273,7 +275,7 @@ const lanes = {
     await sleep(300);
     const again = (await t.now()).shown;
     t.signal.set('cut');
-    await sleep(8_000);
+    await t.pass(8_000);
     const quiet = await t.now();
     t.check(!quiet.playing && quiet.song === 1 && quiet.line === '', 'a signal lost during a pause starts nothing', quiet);
     t.signal.set('up');
@@ -297,7 +299,7 @@ const lanes = {
     const o = await until(async () => { const x = await t.now(); return x.song === 3 && x; }, 1_000, 50);
     t.check(o, 'a tap on another song ends the wait at once', await t.now());
     const mark = Date.now();
-    await sleep(2_000);
+    await t.pass(2_000);
     t.signal.set('up');
     const on = await until(async () => { const x = await t.now(); return x.song === 3 && x.playing && x.t > 0.5 && x; }, 14_000);
     t.check(on && on.t < 6, 'that song plays from its start when the signal is back', on || (await t.now()));
@@ -327,7 +329,7 @@ const lanes = {
     await t.play(1);
     await t.reach(5);
     await t.lose('cut');
-    const on = await until(async () => { const n = await t.now(); return n.song === 2 && n.playing && n; }, 60_000);
+    const on = await t.passUntil(async () => { const n = await t.now(); return n.song === 2 && n.playing && n; }, 60_000);
     t.check(on && on.blob, 'after the whole wait, the downloaded song plays', on || (await t.now()));
     t.check((await t.paid()) === 0, 'nothing was paid for the song that did not end');
   },
@@ -365,7 +367,7 @@ const lanes = {
     await t.press('Next track');
     const next = await until(async () => { const n = await t.now(); return n.song !== song && n.line === WAITING && n; }, 9_000);
     t.check(next, 'Next during the wait: the next song of the shuffle waits', next || (await t.now()));
-    await sleep(3_000);
+    await t.pass(3_000);
     t.check((await t.now()).song === next.song, 'and it is not skipped');
     await t.back(0);
     t.check((await t.now()).song === next.song && (await t.paid()) === 0, 'it plays, and nothing was paid');
@@ -379,7 +381,7 @@ const lanes = {
     const end = await t.now();
     t.check(end.line === '' && end.button === 'Play', 'Next on the last song ends the wait', end);
     t.signal.set('up');
-    await sleep(9_000);
+    await t.pass(9_000);
     t.check(!(await t.now()).playing, 'and nothing starts by itself later', await t.now());
   },
   async pending(t) {
@@ -469,6 +471,7 @@ async function openLane(browser, name, index) {
   const page = await context.newPage();
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
   if (name === 'android' || name === 'pending') await page.setUserAgent(ANDROID_UA);
+  const clock = await pageClock(page);
   await page.evaluateOnNewDocument(seed);
   const outside = [];
   page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1') outside.push(r.url()); });
@@ -515,6 +518,21 @@ async function openLane(browser, name, index) {
       return bar ? parseFloat(bar.style.width) : 0;
     }).then((pct) => Math.round((pct / 100) * t.length * 10) / 10),
     length: 0,
+    /**
+     * `ms` of the page's time in which the song only waits, 10 times as fast, so a load of the song has its real
+     * time; then a moment of real time. Never while a song sounds: the media element does not go faster.
+     */
+    async pass(ms) {
+      await clock.skip(ms, { rate: 10 });
+      await sleep(REST_MS);
+    },
+    /** Let the page's time pass until `test` is true: its value, or a falsy one after `ms`. */
+    async passUntil(test, ms) {
+      let value;
+      await clock.skipUntil(async () => (value = await test()), ms, { rate: 10 });
+      return value;
+    },
+    clock: () => page.evaluate(() => Date.now()),
     paid: () => page.evaluate(() => window.__paid.length),
     lines: () => page.evaluate(() => window.__lines.filter(Boolean)),
     reloaded: () => page.evaluate((at) => window.__loadedAt !== at, t.loadedAt),
@@ -539,10 +557,10 @@ async function openLane(browser, name, index) {
     },
     /** Take the signal away and wait until the player says so. */
     async lose(how) {
-      const at = Date.now();
+      const [at, from] = [await t.clock(), Date.now()];
       signal.set(how);
       const ok = await until(async () => (await t.now()).line === WAITING, 22_000);
-      check(ok, `the signal is ${how}: the player says "${WAITING}" (${((Date.now() - at) / 1000).toFixed(1)} s, when its data ran out)`, await t.now());
+      check(ok, `the signal is ${how}: the player says "${WAITING}" (${((Date.now() - from) / 1000).toFixed(1)} s, when its data ran out)`, await t.now());
       return at;
     },
     /** Give it back and wait for sound at the same place. */
@@ -708,7 +726,10 @@ async function main() {
   });
   cleanups.push(['close Chrome', async () => { await browser.close(); await sleep(500); fs.rmSync(PROFILE, { recursive: true, force: true }); }]);
   // Two pages open at a time (the slow part for the processor); each lane starts when its page is there.
-  const todo = [...Object.keys(lanes).entries()].filter(([, name]) => wanted.includes(name));
+  // The longest start first: these wait for sound, which plays in real time.
+  const longest = ['restart', 'shuffle', 'once', 'pending', 'other', 'long'];
+  const place = (name) => (longest.indexOf(name) + 1 || longest.length + 1);
+  const todo = [...Object.keys(lanes).entries()].filter(([, name]) => wanted.includes(name)).sort((a, b) => place(a[1]) - place(b[1]));
   const running = [];
   await Promise.all([0, 1].map(async () => {
     for (let next; (next = todo.shift()); ) running.push((await openLane(browser, next[1], next[0])).go());

@@ -66,6 +66,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -79,6 +80,7 @@ import { nip19, nip44 } from 'nostr-tools';
 import { SINGLE_LIST_KIND, LIST_ALT, decodePrivateFavorites } from '../lib/nostr/favorites-single-list';
 import { findChrome } from '../lib/probe-chrome.mjs';
 import { StandInSigner } from './e2e-standin-signer';
+import { PAGE_CLOCK, REST_MS, clockDriver, newClock } from './page-clock.mjs';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -134,14 +136,17 @@ const PRODUCTION_BLOCK = ['*stablekraft.app*', '*rlwy.net*', '*railway.app*'];
 // ---------------------------------------------------------------------------
 
 let failures = 0;
-const ok = (msg: string) => console.log(`  ✅ ${msg}`);
+/** Parts that run side by side: each keeps its lines and prints them at its end. */
+const lane = new AsyncLocalStorage<string[]>();
+const say = (line: string) => void (lane.getStore()?.push(line) ?? console.log(line));
+const ok = (msg: string) => say(`  ✅ ${msg}`);
 const bad = (msg: string) => {
   failures++;
-  console.log(`  ❌ ${msg}`);
+  say(`  ❌ ${msg}`);
 };
 const check = (cond: boolean, msg: string) => (cond ? ok(msg) : bad(msg));
-const note = (msg: string) => console.log(`  ·  ${msg}`);
-const section = (msg: string) => console.log(`\n${msg}`);
+const note = (msg: string) => say(`  ·  ${msg}`);
+const section = (msg: string) => say(`\n${msg}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class Fatal extends Error {}
@@ -258,7 +263,7 @@ async function until<T>(
   fn: () => Promise<T | null | undefined | false> | T | null | undefined | false,
   timeoutMs: number,
   what: string,
-  every = 500,
+  every = 100,
 ): Promise<T> {
   const end = Date.now() + timeoutMs;
   let lastErr = '';
@@ -771,6 +776,9 @@ const PAGE_HELPERS = `(() => {
 type Page = Awaited<ReturnType<typeof openPage>>;
 const productionHits: string[] = [];
 
+/** The tabs of one browser context share a clock (scripts/page-clock.mjs). */
+const pageClocks = new Map<string, ReturnType<typeof newClock>>();
+
 async function openPage(browser: Browser, browserContextId?: string) {
   const { targetId } = await browser.send('Target.createTarget', {
     url: 'about:blank',
@@ -810,6 +818,7 @@ async function openPage(browser: Browser, browserContextId?: string) {
       })),
     }).catch(() => note('this Chrome refuses Network.setBlockedURLs; production requests are still counted')),
   );
+  await s('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_CLOCK });
   await s('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_HELPERS });
 
   const evaluate = async <T = any>(expression: string): Promise<T> => {
@@ -831,7 +840,21 @@ async function openPage(browser: Browser, browserContextId?: string) {
       `${url} to load`,
     );
   };
+  const context = `${browser.profile} ${browserContextId ?? ''}`;
+  const store = pageClocks.get(context) ?? newClock();
+  pageClocks.set(context, store);
+  const clock = clockDriver({
+    send: async (method: string, params: Record<string, unknown>) => ({ result: await s(method, params) }),
+    js: (code: string) => evaluate(code).catch(() => undefined),
+    store,
+  });
   return {
+    clock,
+    /** `ms` of the page's time, 10 times as fast, then a moment of real time: what is on its way must arrive. */
+    pass: async (ms: number) => {
+      await clock.skip(ms, { rate: 10 });
+      await sleep(REST_MS);
+    },
     send: s,
     targetId,
     sessionId,
@@ -961,7 +984,7 @@ async function pollList(ctx: Ctx, pred: (v: ListView) => boolean, timeoutMs: num
     const v = await readList(ctx).catch(() => null);
     if (v && pred(v)) return v;
     if (Date.now() > end) return null;
-    await sleep(750);
+    await sleep(200);
   }
 }
 
@@ -974,10 +997,10 @@ async function waitList(ctx: Ctx, pred: (v: ListView) => boolean, what: string, 
     if (Date.now() > end) {
       bad(`the list never showed ${what} within ${timeoutMs / 1000}s`);
       if (last) note(`last event ${last.event.id.slice(0, 12)}…: public ${JSON.stringify(last.pub)} private ${JSON.stringify(last.priv)}`);
-      if (ctx.diag) console.log((await ctx.diag()).replace(/^/gm, '     | '));
+      if (ctx.diag) say((await ctx.diag()).replace(/^/gm, '     | '));
       return last ?? fatal('no list event at all on the local relay');
     }
-    await sleep(750);
+    await sleep(200);
   }
 }
 
@@ -1065,7 +1088,7 @@ async function openAlbum(p: Page, album: Album) {
   );
   // The hearts render before the session is read; a tap before then is a guest favorite.
   await p.waitFor(`!!__sk.find('^User Menu$')`, 60000, 'the User Menu');
-  await sleep(1500);
+  await p.pass(1500);
 }
 
 /** The album-and-one-track cycle, read off the page, the relay and the rows. */
@@ -1082,10 +1105,13 @@ async function openAlbum(p: Page, album: Album) {
 async function afterTap(ctx: Ctx, p: Page, album: Album, pred: (v: ListView) => boolean, what: string): Promise<ListView> {
   ctx.taps.total++;
   const quick = await pollList(ctx, pred, 30000);
-  if (quick) return quick;
+  if (quick) {
+    await p.pass(1000); // the published record is written after the relay's answer, and the next tap needs it
+    return quick;
+  }
   ctx.taps.lost.push(what);
   note(`the heart tap did not publish ${what} within 30s`);
-  if (ctx.diag) console.log((await ctx.diag()).replace(/^/gm, '     | '));
+  if (ctx.diag) say((await ctx.diag()).replace(/^/gm, '     | '));
   for (let i = 1; i <= 3; i++) {
     note(`reload ${i} of 3, which syncs the list on load`);
     await openAlbum(p, album);
@@ -1150,7 +1176,7 @@ async function albumCycle(ctx: Ctx, p: Page, album: Album, half: 'public' | 'pri
   // unchanged list must not be published again.
   const id = v.event.id;
   await openAlbum(p, album);
-  await sleep(12000);
+  await p.pass(12000);
   const after = await heartsOf(p, album);
   check(
     after.some((h) => h.owner === 'album' && !h.on) &&
@@ -1168,7 +1194,7 @@ async function albumCycle(ctx: Ctx, p: Page, album: Album, half: 'public' | 'pri
   // /favorites: the album is not listed, the tracks are.
   await p.goto(`${APP}/favorites`);
   await p.waitFor(`!!__sk.find('^Tracks')`, 120000, 'the /favorites tabs');
-  await sleep(3000);
+  await p.pass(3000);
   const albumsTab = await p.evaluate<string>('__sk.text()');
   check(!albumsTab.includes(album.title), `/favorites: ${album.title} is not under Albums`);
   const want = [...keptTracks, track].map((t) => t.title);
@@ -1195,7 +1221,7 @@ async function albumCycle(ctx: Ctx, p: Page, album: Album, half: 'public' | 'pri
 async function switchToPrivate(ctx: Ctx, p: Page, keptTracks: Album['tracks'][number][]) {
   await p.goto(`${APP}/settings`);
   await p.waitFor(`!!__sk.find('^Private$', '', '[role=radio],button')`, 120000, 'the Private choice in Settings');
-  await sleep(1500);
+  await p.pass(1500);
   await p.evaluate(`__sk.click('^Private$', '', '[role=radio],button')`);
   const v = await waitList(
     ctx,
@@ -1218,7 +1244,7 @@ async function switchToPrivate(ctx: Ctx, p: Page, keptTracks: Album['tracks'][nu
 async function startSignIn(p: Page, how: 'extension' | 'bunker', bunkerUri?: string) {
   await p.goto(`${APP}/`);
   await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
-  await sleep(1500);
+  await p.pass(1500);
   await p.evaluate(`__sk.click('^User Menu$')`);
   await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
   await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
@@ -1406,7 +1432,7 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
     90000,
     'the reconcile to favorite the item-first track',
   );
-  await sleep(5000); // let the whole reconcile land before reading what it did NOT add
+  await p.pass(5000); // let the whole reconcile land before reading what it did NOT add
   await checkRows(ctx, { albums: [], tracks: [held] }, 'after the reconcile (the item-first track matched by its pair, the wrong-feed one not)');
   const r1 = await rows(ctx);
   check(!r1.tracks.some(isTrack(wrong)), `"${wrong.title}" of ${B.title}, named under ${A.title}, was NOT favorited by its item guid alone`);
@@ -1439,7 +1465,7 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
     await picture(p, `favorites-${name}`);
     await p.goto(`${APP}/album/${A.id}`);
     await p.waitFor(`__sk.hearts([]).length > 0 && __sk.text().includes(${JSON.stringify(held.title)})`, 60000, 'the album page');
-    await sleep(3000);
+    await p.pass(3000);
     const hearts = await heartsOf(p, A);
     // The phone layout draws the album's heart alone; the track hearts are in a menu.
     const right = hearts.every((h) => h.on === (h.owner === held.title)) && hearts.some((h) => h.owner === (mobile ? 'album' : held.title));
@@ -1464,7 +1490,7 @@ async function itemFirstPhase(ctx: Ctx, browser: Browser, bunkerUri: string) {
   section('Item-first: a reload republishes nothing');
   const before = v.event.id;
   await openAlbum(p, A);
-  await sleep(15000);
+  await p.pass(15000);
   const after = await readList(ctx);
   check(after?.event.id === before, `the list is the same event after a reload and 15s (${after?.event.id.slice(0, 12)}…)`);
   return p;
@@ -1507,7 +1533,7 @@ async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
         JSON.stringify(e.tags) === JSON.stringify(want.tags) && e.content === want.content,
       `the relay that was ${name} now holds the newest event byte for byte (same id, sig, created_at, tags, content)`,
     );
-    await sleep(5000);
+    await p.pass(5000);
     const main = await readList(ctx);
     check(main?.event.id === want.id, `no new publish: the main relay still holds ${want.id.slice(0, 8)}… (${main?.event.id.slice(0, 8)}…)`);
     check(signs() === signsBefore, `the signer was not asked: nak sign_event count ${signsBefore} -> ${signs()}`);
@@ -1535,7 +1561,7 @@ async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
   section('Old copy: every relay current, so a reload sends nothing');
   const reloadAt = (Date.now() - STARTED) / 1000;
   await openAlbum(p, A);
-  await sleep(10000);
+  await p.pass(10000);
   const again = p.consoleLines.filter((l) => l.includes('sent the newest list') && parseFloat(l) >= reloadAt);
   check(again.length === 0, `no resend once every relay holds the newest event (${again.length} line(s))`);
   check((await readList(ctx))?.event.id === winner.id, 'and still no new publish');
@@ -1549,6 +1575,7 @@ async function resendPhase(ctx: Ctx, p: Page, nakLog: string) {
  */
 async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
   section('Old copy in doubt: sign in');
+  await reset(ctx); // a favorite that an earlier part left in the database would be published here
   const { browserContextId } = await browser.send('Target.createBrowserContext');
   const p = await openPage(browser, browserContextId);
   ctx.diag = undefined;
@@ -1580,15 +1607,17 @@ async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
   };
   const setMode = (mode: 'public' | 'private') => p.evaluate(`localStorage.setItem('sk_favorites_privacy:${ctx.pk}', '${mode}')`);
   /** Load a page and wait for its sync to end. Returns what the page said about older copies. */
-  const load = async (ends = 'favorites sync:') => {
+  const load = async (ends = 'favorites sync:', silent = false) => {
     const since = (Date.now() - STARTED) / 1000;
     const lines = (text: string) => p.consoleLines.filter((l) => l.includes(text) && parseFloat(l) >= since);
     await p.goto(`${APP}/favorites`);
+    // The app waits for a silent relay until its own limit.
+    if (silent) await p.clock.skipUntil(() => lines(ends).length > 0, 40000, { rate: 10 });
     await until(() => lines(ends).length > 0, 40000, `the page to say "${ends}"`).catch((e) => {
-      console.log(p.consoleLines.slice(-30).join('\n').replace(/^/gm, '     | '));
+      say(p.consoleLines.slice(-30).join('\n').replace(/^/gm, '     | '));
       throw e;
     });
-    await sleep(3000);
+    await p.pass(3000);
     return lines('older copy').join('\n');
   };
   /** `sent`: the second relay has the newest list. Else it has its own copy still. Nothing is published or signed. */
@@ -1616,7 +1645,7 @@ async function oldCopyDoubts(ctx: Ctx, browser: Browser) {
   section('Old copy in doubt: Reed 1, twenty favorites on a relay that is silent at first, and a wipe to one');
   events = await put(publicList(20), publicList(1));
   relayProcs[1].kill('SIGSTOP');
-  await load().finally(() => relayProcs[1].kill('SIGCONT'));
+  await load(undefined, true).finally(() => relayProcs[1].kill('SIGCONT'));
   await expect(events, false, 'the first load, that relay silent');
   await p.evaluate(`localStorage.removeItem('sk_relay_unreachable')`); // held back for 5 minutes otherwise
   check((await load()).includes('19 of the 20 entries'), 'the second load compared the two, and says what is missing');
@@ -1727,7 +1756,7 @@ async function removedSong(ctx: Ctx, browser: Browser) {
   await tapHeart(p, A, song.title);
   await waitList(ctx, (v) => has(v.pub, itemTag(A.guid, song.guid)), `"${song.title}"`);
   await checkRows(ctx, { albums: [], tracks: [song] }, 'with the song');
-  await sleep(2000); // the published record is written after the relay's answer
+  await p.pass(2000); // the published record is written after the relay's answer
 
   section('A removed song: remove it, and reload before the list goes out');
   await tapHeart(p, A, song.title);
@@ -1735,13 +1764,13 @@ async function removedSong(ctx: Ctx, browser: Browser) {
   await p.s('Page.reload');
   check(has((await readList(ctx))?.pub ?? null, itemTag(A.guid, song.guid)), 'the list still names the song when the page loads again');
   const v = await waitList(ctx, (x) => !has(x.pub, itemTag(A.guid, song.guid)), 'the removal');
-  await sleep(4000);
+  await p.pass(4000);
   check(!has((await readList(ctx))!.pub, feedTag(A.guid)), `the list does not name ${A.title}`);
   checkForeign(ctx, v, 'public');
   await checkRows(ctx, { albums: [], tracks: [] }, 'after the reload');
 
   await p.goto(`${APP}/favorites`);
-  await sleep(4000);
+  await p.pass(4000);
   await bothWidths(p, 'removed-favorites', () => p.evaluate<boolean>(`!__sk.text().includes(${JSON.stringify(A.title)})`), `Favorites does not show ${A.title}`);
   await openAlbum(p, A);
   await bothWidths(p, 'removed-album', async () => (await heartsOf(p, A)).every((h) => !h.on), 'every heart of the album page is empty');
@@ -1775,13 +1804,13 @@ async function twoAccounts(ctx: Ctx, browser: Browser) {
   await openAlbum(first, A);
   await tapHeart(first, A, 'album');
   await waitList(ctx, (v) => has(v.pub, feedTag(A.guid)), A.title);
-  await sleep(2000);
+  await first.pass(2000);
 
   section('Two accounts: the other tab signs out between a heart tap and its sync');
   const second = await openPage(browser, browserContextId);
   await second.goto(`${APP}/settings`);
   await second.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
-  await sleep(4000); // its own page load syncs too
+  await second.pass(4000); // its own page load syncs too
   const settled = (await readList(ctx))!;
   await first.s('Page.bringToFront');
   await first.evaluate(`window.__hold = true`);
@@ -1794,7 +1823,7 @@ async function twoAccounts(ctx: Ctx, browser: Browser) {
     'the session to end',
   );
   await first.evaluate(`window.__hold = false`);
-  await sleep(6000);
+  await first.pass(6000);
   check((await readList(ctx))?.event.id === settled.event.id, `the first tab published nothing: ${A.title} is still on the list`);
   await checkRows(ctx, { albums: [A], tracks: [song] }, 'of the first account: nothing is lost');
 
@@ -1804,10 +1833,10 @@ async function twoAccounts(ctx: Ctx, browser: Browser) {
   await openAlbum(second, B);
   await tapHeart(second, B, 'album');
   await waitList(two, (v) => has(v.pub, feedTag(B.guid)), B.title);
-  await sleep(3000);
+  await second.pass(3000);
   const before = { one: (await readList(ctx))!.event.id, two: (await readList(two))!.event.id, signs: signs() };
   const unchanged = async (what: string) => {
-    await sleep(6000);
+    await first.pass(6000);
     const now = { one: await readList(ctx), two: await readList(two) };
     check(now.one?.event.id === before.one, `${what}: the list of the first account is the same event`);
     check(now.two?.event.id === before.two, `${what}: the list of the second account is the same event`);
@@ -1875,7 +1904,7 @@ async function amberLink(p: Page): Promise<string> {
     'the pairing link for Amber',
   ).catch(async (e) => {
     const dialog = await p.evaluate<string>(`document.querySelector('[role="dialog"]')?.innerText ?? 'no dialog'`);
-    console.log([dialog, ...p.consoleLines.slice(-20)].join('\n').replace(/^/gm, '     | '));
+    say([dialog, ...p.consoleLines.slice(-20)].join('\n').replace(/^/gm, '     | '));
     throw e;
   });
 }
@@ -1883,7 +1912,7 @@ async function amberLink(p: Page): Promise<string> {
 async function freshAmberLink(p: Page): Promise<string> {
   await p.goto(`${APP}/`);
   await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
-  await sleep(1500);
+  await p.pass(1500);
   await p.evaluate(`__sk.click('^User Menu$')`);
   await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
   await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
@@ -1988,7 +2017,7 @@ async function walletPicker(p: Page, what: string, text: string) {
 
 async function openMenu(p: Page) {
   await p.waitFor(`!!__sk.find('^User Menu$')`, 60000, 'the User Menu');
-  await sleep(1500);
+  await p.pass(1500);
   await p.evaluate(`__sk.click('^User Menu$')`);
 }
 
@@ -2036,11 +2065,11 @@ async function largeList(album: Album) {
   const keepsTheirs = (e: Event | null) => theirs.every((t) => has(entriesOf(e), t));
   const listWith = (tag: string[], ms: number) =>
     until(async () => { const e = await newestList(pk); return has(entriesOf(e), tag) ? e : null; }, ms, 'the list').catch(() => null);
-  const diag = () => console.log(p.consoleLines.slice(-14).join('\n').replace(/^/gm, '     | '));
+  const diag = () => say(p.consoleLines.slice(-14).join('\n').replace(/^/gm, '     | '));
 
   await p.goto(`${APP}/`);
   await p.waitFor(`!!__sk.find('^User Menu$')`, 180000, 'the User Menu');
-  await sleep(1500);
+  await p.pass(1500);
   await p.evaluate(`__sk.click('^User Menu$')`);
   await p.waitFor(`!!__sk.find('Sign in with Nostr', 'i')`, 15000, '"Sign in with Nostr"');
   await p.evaluate(`__sk.click('Sign in with Nostr', 'i')`);
@@ -2051,7 +2080,7 @@ async function largeList(album: Album) {
     await p.goto(`${APP}/album/${album.id}`);
     await p.waitFor(`__sk.hearts([]).length > 0 && __sk.text().includes(${JSON.stringify(album.title)})`, 60000, 'the album page at phone width');
     await p.waitFor(`!!__sk.find('^User Menu$')`, 30000, 'the User Menu');
-    await sleep(1500);
+    await p.pass(1500);
   };
   const tapAlbum = async (on: boolean) => {
     await p.evaluate(`__sk.hearts([])[0].el.click()`);
@@ -2121,7 +2150,7 @@ async function largeList(album: Album) {
   // answer loads /favorites anew. A dialog that the notice opened before that answer is gone after it.
   const pressNotice = async () => {
     await p.waitFor(`performance.getEntriesByType('resource').some((e) => e.name.includes('/api/nostr/auth/me'))`, 30000, 'the second profile read');
-    await sleep(1500);
+    await p.pass(1500);
     await p.waitFor(`${noticeText} !== ''`, 30000, 'the notice');
     await p.evaluate(`document.querySelector('[role="status"].text-yellow-200 button').click()`);
   };
@@ -2137,9 +2166,9 @@ async function largeList(album: Album) {
   const abandoned = await amberLink(p);
   await p.evaluate(`document.querySelector('[role="dialog"] [aria-label="Close"]').click()`);
   await p.waitFor(`!document.querySelector('input[readonly]')`, 10000, 'the sign-in dialog to close');
-  await sleep(1000);
+  await p.pass(1000);
   await signer.pair(abandoned);
-  await sleep(3000);
+  await p.pass(3000);
   check(
     await p.evaluate<boolean>(`!JSON.parse(localStorage.getItem('nostr_nip46_connection') || 'null')`),
     'a pairing that the user closed is not finished by a late answer of the signer',
@@ -2150,7 +2179,7 @@ async function largeList(album: Album) {
   check(!!repaired && keepsTheirs(repaired), '"Sign in again" pairs over both relays, and the favorite that waited is published with every other entry');
   if (!repaired) diag();
   await openFavorites();
-  await sleep(4000);
+  await p.pass(4000);
   await noticeGone('the notice is gone after the new pairing');
 
   // 8 days without use: there is no signer to retry with, so the notice opens the sign-in.
@@ -2249,7 +2278,7 @@ async function pairingSecret(ctx: Ctx, nak: string) {
     if (!relays) {
       const state = `['nostr_nip46_connection', 'nostr_user', 'nostr_login_type', 'nostr_pending_nwc_backup_offer'].filter((k) => localStorage.getItem(k))`;
       const notASignIn = async (what: string) => {
-        await sleep(3000);
+        await p.pass(3000);
         const set = await p.evaluate<string[]>(state);
         check(set.length === 0 && other.heard.length === 0, `${what} is not a sign-in${set.length ? `: it set ${set.join(', ')}` : ''}`);
       };
@@ -2292,7 +2321,7 @@ async function pairingSecret(ctx: Ctx, nak: string) {
       // The secret is good once: a second signer with the same link changes nothing.
       const requests = other.heard.length;
       await other.pair(link);
-      await sleep(3000);
+      await p.pass(3000);
       check(other.heard.length === requests, 'the secret is accepted one time: a second signer gets no request');
       await isSaved('after the second answer');
 
@@ -2313,7 +2342,7 @@ async function pairingSecret(ctx: Ctx, nak: string) {
       await p.send('Network.enable');
       await p.send('Network.setBlockedURLs', { urls: ['*/api/nostr/auth/logout'] });
       await p.goto(`${APP}/`);
-      await sleep(5000);
+      await p.pass(5000);
       check((await p.evaluate<string>(savedOne)) === 'kept', 'with the server out of reach the old sign-in is left whole for the next load');
       await p.send('Network.setBlockedURLs', { urls: [] });
       await signInEnds(p, 'a sign-in from before the proof was recorded');
@@ -2325,18 +2354,11 @@ async function pairingSecret(ctx: Ctx, nak: string) {
       await amberSignIn(p, signer, account, { link: await freshAmberLink(p) });
       check((await favorites()).includes(track.title), 'and it is there again after the new sign-in');
       await p.goto(`${APP}/`);
-      await sleep(5000);
+      await p.pass(5000);
       check((await p.evaluate<string>(`localStorage.getItem('nostr_signer_proved_account') || ''`)) === account, 'the new sign-in stays');
     }
     await p.close();
   };
-  // `next dev` reloads every open page when it compiles a new one, so compile both before the cases.
-  const warm = await openPage(browser);
-  for (const path of ['/settings', '/']) {
-    await warm.goto(`${APP}${path}`);
-    await sleep(3000);
-  }
-  await warm.close();
   await Promise.all([pairs('two relays'), pairs('one relay', [RELAY_WSS]), bunkerOtherKey(browser), bunkerAccount(browser), usedSigner(browser), usedSigner(browser, nak)]);
   await browser.close();
 }
@@ -2373,7 +2395,7 @@ async function bunkerAccount(browser: Browser) {
   const reconnect = async (text: string) => {
     await q.goto(`${APP}/settings`);
     await q.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
-    await sleep(3000);
+    await q.pass(3000);
     await q.evaluate(`__sk.click('${RECONNECT}')`);
     return q.waitFor(`document.body.innerText.includes(${JSON.stringify(text)})`, 40000, text).then(() => true, () => false);
   };
@@ -2405,10 +2427,11 @@ async function bunkerAccount(browser: Browser) {
   await other.goto(`${APP}/settings`);
   await other.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
   await other.waitFor(`window.__held.length > 0`, 60000, 'the profile of the other tab');
-  await sleep(3000); // Its own renewal
+  await other.pass(3000); // Its own renewal
   await makeOld(q);
   const before = await q.evaluate<Record<string, string>>(`({ ...localStorage })`);
   holder.answerAfterMs = 6000;
+  holder.wait = q.clock.hold;
   const asked = holder.heard.length;
   await q.s('Page.bringToFront'); // Chrome slows the timers of a hidden tab
   await q.goto(`${APP}/`);
@@ -2419,7 +2442,7 @@ async function bunkerAccount(browser: Browser) {
   const theirs = Object.fromEntries(SIGN_IN_KEYS.filter((k) => before[k]).map((k) => [k, before[k].replaceAll(getPublicKey(accountSk), somebody)]));
   await other.evaluate(`Object.entries(${JSON.stringify(theirs)}).forEach(([k, v]) => localStorage.setItem(k, v))`);
   await other.evaluate(`window.__held.forEach((go) => go())`);
-  await sleep(holder.answerAfterMs * 2 + 3000); // `connect`, then the account
+  await q.pass(holder.answerAfterMs * 2 + 3000); // `connect`, then the account
   const kept = await q.evaluate<Record<string, string>>(`({ ...localStorage })`);
   const quiet = !(await q.evaluate<string>(`document.body.innerText`)).includes(SIGN_IN_AGAIN);
   const changed = Object.keys(theirs).filter((k) => kept[k] !== theirs[k]);
@@ -2504,12 +2527,13 @@ async function usedSigner(browser: Browser, nak?: string) {
     const before = await saved();
     const answerAfterMs = 6000;
     amber.answerAfterMs = answerAfterMs;
+    amber.wait = p.clock.hold;
     const asked = amber.heard.length;
     await p.s('Page.bringToFront'); // Chrome slows the timers of a hidden tab
     await load(13);
     await until(() => amber.heard.length > asked, 40000, 'the question to the signer', 100);
     await other.evaluate(`__sk.click('^Logout$')`);
-    await sleep(answerAfterMs + 3000);
+    await p.pass(answerAfterMs + 3000);
     await other.close();
     const after = await saved();
     check(before.list.length > 0 && !after.user && after.current === null && after.list.length === 0, 'Amber: a sign-out in another tab clears the saved connection, and it stays a sign-out when the answer comes after it');
@@ -2522,7 +2546,7 @@ async function usedSigner(browser: Browser, nak?: string) {
   await p.goto(`${APP}/settings`);
   const RECONNECT = '^Rebuild the NIP-46 signer connection';
   await p.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
-  await sleep(3000);
+  await p.pass(3000);
   await p.evaluate(`__sk.click('${RECONNECT}')`);
   const said = await p.waitFor(`document.body.innerText.includes(${JSON.stringify(`${ENDED} Log out, then sign in with your signer again.`)})`, 40000, 'the message').then(() => true, () => false);
   check(said && (await saved()).current === null, `${name}: after 8 days without use the signer is gone, and "Reconnect signer" says what to do`);
@@ -2564,7 +2588,6 @@ async function main() {
 
   const sk = generateSecretKey();
   const pk = getPublicKey(sk);
-  const skHex = Buffer.from(sk).toString('hex');
   note(`throwaway key ${nip19.npubEncode(pk).slice(0, 20)}…`);
 
   const dbUrl = localDatabaseUrl();
@@ -2584,51 +2607,66 @@ async function main() {
   await startTlsProxy(BIG_TLS_PORT, BIG_PORT);
   ok(`two local relays: ${RELAY_WSS} refuses an event above ${STRFRY_MAX_EVENT} bytes, ${BIG_WSS} does not`);
 
-  const ctx: Ctx = {
+  // One account for each part that runs beside another one: a list is one event per key.
+  const account = (sk: Uint8Array): Ctx => ({
     taps: { total: 0, lost: [] },
     prisma,
     sk,
-    pk,
-    convo: nip44.getConversationKey(sk, pk),
+    pk: getPublicKey(sk),
+    convo: nip44.getConversationKey(sk, getPublicKey(sk)),
     albums,
     // Another app's entries: a podcast feed, and a kind this app does not model.
     foreign: [
       ['i', `podcast:guid:${crypto.randomUUID()}`],
       ['i', `podcast:publisher:guid:${crypto.randomUUID()}`],
     ],
-  };
-  const appLog = path.join(RUN, 'app.log');
-  start('next dev', path.join(ROOT, 'node_modules', '.bin', 'next'), ['dev', '-p', String(APP_PORT)], {
-    env: {
-      DATABASE_URL: dbUrl,
-      NEXT_DIST_DIR: DIST_DIR,
-      NEXT_PUBLIC_NOSTR_RELAYS: `${RELAY_WSS},${BIG_WSS}`,
-      NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: `${pk},${getPublicKey(LARGE_SK)}`,
-      SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
-      ADMIN_SECRET: crypto.randomBytes(24).toString('hex'),
-      // Server routes reach the same relay through the TLS front.
-      NODE_TLS_REJECT_UNAUTHORIZED: '0',
-      NEXT_TELEMETRY_DISABLED: '1',
-      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
-    },
-    log: appLog,
-    group: true,
   });
+  const ctx = account(sk);
+  const [forNak, forDoubts, forSong, forTabs] = Array.from({ length: 4 }, () => account(generateSecretKey()));
+  const accounts = [ctx, forNak, forDoubts, forSong, forTabs];
+  const appLog = path.join(RUN, 'app.log');
+  const appEnv = {
+    DATABASE_URL: dbUrl,
+    NEXT_DIST_DIR: DIST_DIR,
+    NEXT_PUBLIC_NOSTR_RELAYS: `${RELAY_WSS},${BIG_WSS}`,
+    NEXT_PUBLIC_SHARED_FAVORITES_PUBKEYS: [...accounts.map((a) => a.pk), getPublicKey(LARGE_SK)].join(),
+    SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+    ADMIN_SECRET: crypto.randomBytes(24).toString('hex'),
+    // Server routes reach the same relay through the TLS front.
+    NODE_TLS_REJECT_UNAUTHORIZED: '0',
+    NEXT_TELEMETRY_DISABLED: '1',
+    NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
+  };
+  // `next dev`, not a build: the parts read `console.log` lines of the app, and a build removes them.
+  const startApp = async () => {
+    const next = path.join(ROOT, 'node_modules', '.bin', 'next');
+    const logged = fs.existsSync(appLog) ? fs.readFileSync(appLog, 'utf8').length : 0;
+    start('next dev', next, ['dev', '-p', String(APP_PORT)], { env: appEnv, log: appLog, group: true });
+    await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
+    // It reloads every open page when it compiles a new one, so compile them all before the first tab opens.
+    await Promise.all(['/', '/settings', '/favorites', `/album/${albums[0].id}`].map((page) => fetch(`${APP}${page}`).then((r) => r.text())));
+    // Of this server: the log goes on from the one before it.
+    check(fs.readFileSync(appLog, 'utf8').slice(logged).includes('loopback-only: on'), 'the server can open no socket beyond this machine (scripts/loopback-only.cjs)');
+  };
   cleanups.push({
     name: 'show the app log on failure',
     fn: () => void (failures && console.log(`\n--- app log (last lines) ---\n${tail(appLog)}`)),
   });
-  await until(() => fetch(`${APP}/api/version`).then((r) => r.ok), 180000, `the app on ${APP}`, 1000);
+  await startApp();
   ok(`app on ${APP} (next dev, DATABASE_URL on loopback, only the two local relays)`);
-  check(fs.readFileSync(appLog, 'utf8').includes('loopback-only: on'), 'the server can open no socket beyond this machine (scripts/loopback-only.cjs)');
 
   // The large list first. It restarts
   // the relays, which empties them, so the list of the other parts is seeded after it.
   if (runs('large')) await largeList(albums[0]);
   if (runs('pairing')) await pairingSecret(ctx, nak);
   if (ONLY === 'large' || ONLY === 'pairing') return;
-  await seedList(ctx, Math.floor(Date.now() / 1000) - 600);
-  ok("another app's list seeded under the throwaway key");
+  if (!ONLY) {
+    // A server that serves every part grows past 3 GB. The next parts get a new one.
+    await stopChild(children.find((c) => c.name === 'next dev')!);
+    await startApp();
+  }
+  for (const a of accounts) await seedList(a, Math.floor(Date.now() / 1000) - 600);
+  ok(`another app's list seeded under ${accounts.length} throwaway keys`);
 
   const browser = await Browser.launch();
   const { prompts } = await setUpNos2x(browser, nos2xDir, nip19.nsecEncode(sk));
@@ -2642,24 +2680,24 @@ async function main() {
     if (bunker) return bunker;
     const secret = crypto.randomBytes(16).toString('hex');
     start('nak bunker', nak, ['bunker', '-s', secret, RELAY_WS], {
-      env: { NOSTR_SECRET_KEY: skHex },
+      env: { NOSTR_SECRET_KEY: Buffer.from(forNak.sk).toString('hex') },
       log: nakLog,
     });
     const announced = await until(() => tail(nakLog, 50).match(/bunker:\/\/([0-9a-f]{64})/)?.[1], 20000, 'nak to print its bunker URI');
-    check(announced === pk, 'nak bunker serves the throwaway key');
-    bunker = `bunker://${pk}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${secret}`;
+    check(announced === forNak.pk, 'nak bunker serves the throwaway key');
+    bunker = `bunker://${forNak.pk}?relay=${encodeURIComponent(RELAY_WSS)}&secret=${secret}`;
     return bunker;
   };
 
   // ---------------------------------------------------------------- NIP-07
-  if (runs('nip07')) {
+  const nip07 = async () => {
     const p7 = await openPage(browser);
     await runSigner(ctx, 'NIP-07 (nos2x)', p7, 'extension');
     await walletPicker(p7, 'an extension sign-in has its wallet backup', RESTORE);
     // A NIP-05 name is read only, also in a browser that has an extension.
     await p7.evaluate(`localStorage.setItem('nostr_login_type', 'nip05')`);
     await walletPicker(p7, 'the wallet picker opens for a NIP-05 sign-in', 'wallet');
-    await sleep(5000);
+    await p7.pass(5000);
     check(!(await p7.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(RESTORE)})`)), 'and it offers no wallet backup');
     await p7.evaluate(`localStorage.setItem('nostr_login_type', 'extension')`);
     const kinds = [...new Set(prompts)];
@@ -2669,12 +2707,12 @@ async function main() {
       `nos2x asked, and was answered, for: ${kinds.join(', ')}`,
     );
     await p7.close();
-  }
+  };
 
   // ---------------------------------------------------------------- NIP-46
-  if (runs('nip46')) {
+  const nip46 = async () => {
     section('NIP-46 (nak bunker): start from the same line');
-    await reset(ctx);
+    await reset(forNak);
     const bunkerUri = await startBunker();
     // A fresh browser context: no nos2x, no window.nostr, no stored session or published record.
     const { browserContextId } = await browser.send('Target.createBrowserContext');
@@ -2684,32 +2722,54 @@ async function main() {
       (await p46.evaluate<boolean>('typeof window.nostr === "undefined"')) === true,
       'no NIP-07 provider in this context, so nothing but the bunker can sign',
     );
-    await runSigner(ctx, 'NIP-46 (nak bunker)', p46, 'bunker', bunkerUri);
+    await runSigner(forNak, 'NIP-46 (nak bunker)', p46, 'bunker', bunkerUri);
     await walletPicker(p46, 'after a reload the bunker sign-in has its wallet backup', RESTORE);
     const nakText = tail(nakLog, 400);
     for (const method of ['connect', 'sign_event', 'nip44_encrypt', 'nip44_decrypt']) {
       check(nakText.includes(method), `nak handled ${method}`);
     }
     await p46.close();
-  }
+  };
 
-  // ---------------------------------------------------------------- item-first
-  if (runs('item-first')) {
-    const p = await itemFirstPhase(ctx, browser, await startBunker());
-    await resendPhase(ctx, p, nakLog);
+  const itemFirst = async () => {
+    const p = await itemFirstPhase(forNak, browser, await startBunker());
+    await resendPhase(forNak, p, nakLog);
     await p.close();
-  }
-  if (runs('old-copy')) await oldCopyDoubts(ctx, browser);
-  if (runs('removed-song')) await removedSong(ctx, browser);
-  if (runs('two-accounts')) await twoAccounts(ctx, browser);
+  };
+
+  // Side by side: each has its own account and its own storage in the browser. The two that share the bunker run
+  // one after the other. `old-copy` runs alone, because it stops a relay for a while.
+  await Promise.all(
+    [
+      [['nip07', nip07]],
+      [['nip46', nip46], ['item-first', itemFirst]],
+      [['removed-song', () => removedSong(forSong, browser)]],
+      [['two-accounts', () => twoAccounts(forTabs, browser)]],
+    ].map((parts) =>
+      lane.run([], async () => {
+        try {
+          for (const [part, go] of parts as [string, () => Promise<void>][]) if (runs(part)) await go();
+        } catch (err) {
+          bad(err instanceof Fatal ? err.message : String((err as Error).stack));
+        } finally {
+          if (lane.getStore()!.length) console.log(lane.getStore()!.join('\n'));
+        }
+      }),
+    ),
+  );
+  if (runs('old-copy')) await oldCopyDoubts(forDoubts, browser);
 
   section('Isolation');
   check(
     productionHits.length === 0,
     `the browser sent ${productionHits.length} request(s) to a production host${productionHits.length ? `: ${productionHits.slice(0, 3).join(', ')}` : ''}`,
   );
-  const user = await prisma.user.findUnique({ where: { nostrPubkey: pk } });
-  check(!!user, `the server wrote its rows to the local database (${DB_NAME} holds the throwaway user)`);
+  const signedIn: [string, Ctx][] = [
+    ['nip07', ctx], ['nip46', forNak], ['item-first', forNak], ['old-copy', forDoubts], ['removed-song', forSong], ['two-accounts', forTabs],
+  ];
+  const expected = [...new Set(signedIn.filter(([part]) => runs(part)).map(([, a]) => a.pk))];
+  const users = await prisma.user.count({ where: { nostrPubkey: { in: expected } } });
+  check(users === expected.length, `the server wrote its rows to the local database (${DB_NAME} holds ${users} of ${expected.length} throwaway users)`);
 }
 
 main()

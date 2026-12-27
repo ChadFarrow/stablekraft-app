@@ -23,6 +23,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { REST_MS, pageClock } from './page-clock.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -199,9 +200,9 @@ async function main() {
     },
   });
   cleanups.push(['stop next dev', () => { try { process.kill(-next.pid, 'SIGTERM'); } catch {} }]);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 600; i++) {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
-    await sleep(1000);
+    await sleep(200);
   }
   if (!fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
   ok('the server runs with the network guard');
@@ -287,6 +288,9 @@ async function main() {
     }
   }]);
   const page = await browser.newPage();
+  const clock = await pageClock(page);
+  /** `ms` of the page's time, 10 times as fast, then a moment of real time (docs/testing.md, "Skip a wait"). */
+  const pass = async (ms) => { await clock.skip(ms, { rate: 10 }); await sleep(REST_MS); };
   await page.setViewport({ width: 1280, height: 900 });
 
   // A fresh visit each time: the home page keeps the catalog in client storage and
@@ -308,12 +312,13 @@ async function main() {
     const res = await catalog;
     lastCatalogBody = await res.text().catch(() => '');
     await page.waitForNetworkIdle({ idleTime: 1000, timeout: 60000 }).catch(() => {});
-    await sleep(1500);
+    await pass(1500);
     return page.evaluate(() => document.body.innerText);
   };
-  const albumPage = async (id) => {
+  /** `shows`: a text that must come. After a fixed pause it was not there yet in one run of the old test. */
+  const albumPage = async (id, shows) => {
     const resp = await page.goto(`${APP}/album/${id}`, { waitUntil: 'networkidle2', timeout: 120000 });
-    await sleep(1500);
+    await page.waitForFunction((t) => document.body.innerText.includes(t), { timeout: 30000, polling: 100 }, shows).catch(() => {});
     return { status: resp?.status(), text: await page.evaluate(() => document.body.innerText) };
   };
   const searchHas = async (q, title) => {
@@ -334,7 +339,7 @@ async function main() {
   if (heyCitizenBlocked === true) check(!home.includes("HeyCitizen's Test Album"), "home grid does not show HeyCitizen's Test Album (it blocks us now)");
   if (heyCitizenBlocked === false) check(home.includes("HeyCitizen's Test Album"), "home grid shows HeyCitizen's Test Album");
   check(!home.includes('Bareyes Album') && !home.includes('Namedslug Album'), 'refused feeds are nowhere on the grid');
-  let ap = await albumPage(albumId);
+  let ap = await albumPage(albumId, 'Blockflip Album Song One');
   check(ap.text.includes('Blockflip Album Song One'), `album page /album/${albumId} lists its track`);
   check(await searchHas('Blockflip', 'Blockflip Album'), 'search finds Blockflip Album');
 
@@ -348,8 +353,8 @@ async function main() {
   console.log(`    (browser got albums-fast with Blockflip: ${lastCatalogBody.includes('Blockflip Album')})`);
   check(!home.includes('Blockflip Album'), 'home grid no longer shows Blockflip Album');
   check(home.includes('Googleonly Album'), 'the other albums still show');
-  ap = await albumPage(albumId);
-  check(!ap.text.includes('Blockflip Album Song One'), `album page no longer shows the album (status ${ap.status})`);
+  ap = await albumPage(albumId, 'Error loading album data');
+  check(ap.text.includes('Error loading album data') && !ap.text.includes('Blockflip Album Song One'), `album page no longer shows the album (status ${ap.status})`);
   check(!(await searchHas('Blockflip', 'Blockflip Album')), 'search no longer finds it');
   check(!(await trackSearchHas('Blockflip', 'Blockflip Album Song One')), 'track search no longer finds its track');
 
@@ -370,7 +375,7 @@ async function main() {
   home = await homeText();
   console.log(`    (browser got albums-fast with Blockflip: ${lastCatalogBody.includes('Blockflip Album')})`);
   check(home.includes('Blockflip Album'), 'home grid shows Blockflip Album again');
-  ap = await albumPage(albumId);
+  ap = await albumPage(albumId, 'Blockflip Album Song One');
   check(ap.text.includes('Blockflip Album Song One'), 'album page shows it again');
 
   console.log('\n6. The block goes away entirely (no tag): it stays visible');

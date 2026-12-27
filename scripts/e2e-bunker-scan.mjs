@@ -40,6 +40,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-too
 import { WebSocketServer } from 'ws';
 import { findChrome } from '../lib/probe-chrome.mjs';
 import { cameraClip, picturePng } from './e2e-camera.mjs';
+import { REST_MS, pageClock } from './page-clock.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-bunker-scan-'));
@@ -98,10 +99,12 @@ function bunker({ answerAfterMs = 0 } = {}) {
   return me;
 }
 
+/** How `/slow` waits. A lane that moves its page's clock gives `clock.hold`. */
+let slowly = sleep;
 /** The one relay: it keeps nothing, and answers each request as the signer that it is for. */
 function serveRelay(server) {
   // `/slow`: a relay that takes 4 s to let somebody in.
-  const verifyClient = ({ req }, done) => setTimeout(done, req.url === '/slow' ? 4_000 : 0, true);
+  const verifyClient = ({ req }, done) => void (req.url === '/slow' ? slowly(4_000) : sleep(0)).then(() => done(true));
   new WebSocketServer({ server, verifyClient }).on('connection', (ws) => {
     const send = (...msg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
     const subs = new Map(); // id → the keys it reads for
@@ -181,6 +184,7 @@ async function openPhone(name, { ua = IPHONE, args }) {
   const page = await browser.newPage();
   await page.setViewport(PHONE);
   await page.setUserAgent(ua);
+  const clock = await pageClock(page);
   await page.evaluateOnNewDocument(seed);
   const heard = [];
   page.on('console', (m) => heard.push(`console ${m.text()}`));
@@ -188,7 +192,12 @@ async function openPhone(name, { ua = IPHONE, args }) {
   page.on('request', (r) => heard.push(`request ${r.url()} ${r.postData() ?? ''}`));
   const out = (lines[name] = []);
   const p = {
-    page, browser, heard,
+    page, browser, heard, clock,
+    /** `ms` of the page's time in which something must NOT happen, 10 times as fast, then a moment of real time. */
+    async pass(ms) {
+      await clock.skip(ms, { rate: 10 });
+      await sleep(REST_MS);
+    },
     check(cond, m, detail) {
       if (!cond) failures++;
       out.push(`  ${cond ? '✔' : '✖'} ${m}${cond || detail === undefined ? '' : `\n      ${JSON.stringify(detail).slice(0, 700)}`}`);
@@ -306,6 +315,7 @@ const lanes = {
     // The nostr-login package restores a signer of its own at a page load. Here it is still busy with that at the sign-out.
     const own = { pubkey: signer.account, authMethod: 'connect', bunkerUrl: signer.link, signerPubkey: getPublicKey(signer.sk), relays: [`${RELAY}/slow`], sk: Buffer.from(generateSecretKey()).toString('hex') };
     await p.js((row) => localStorage.setItem('__nostrlogin_nip46', JSON.stringify(row)), own);
+    slowly = p.clock.hold;
     const slow = until(() => p.heard.some((l) => l.includes('startAuth')), 20_000, 50);
     await p.page.reload({ waitUntil: 'load' });
     p.check(await slow, 'nostr-login restores its own signer', p.heard.filter((l) => l.startsWith('console') && !l.includes('WebSocket')).slice(-14));
@@ -320,11 +330,11 @@ const lanes = {
     await p.press('^Logout$');
     const left = await until(async () => { const h = await held().catch(() => null); return h && !h.link.length && !h.keys.length && h; }, 3_000);
     p.check(left, 'the sign-out clears the saved signer connection', await held());
-    await sleep(5_000); // Past the end of the restore of nostr-login
+    await p.pass(5_000); // Past the end of the restore of nostr-login
     const late = await held();
     p.check(!late.link.length && !late.keys.length, 'nothing puts it back later', late);
     await p.page.reload({ waitUntil: 'load' });
-    await sleep(2_500);
+    await p.pass(2_500);
     const after = await held();
     p.check(!after.link.length && !after.keys.length, 'and nothing puts it back, also after a page load', after);
 
@@ -339,10 +349,10 @@ const lanes = {
         put('__nostrlogin_nip46', { pubkey: account, bunkerUrl: link });
         for (const key of ['__nostrlogin_accounts', '__nostrlogin_recent']) put(key, [{ pubkey: other, bunkerUrl: link }]);
         put('sk_data_saver', 1);
-      }, signer.link, signer.account, Date.now() - minutes * 60_000);
+      }, signer.link, signer.account, Date.now() + p.clock.ahead() - minutes * 60_000);
       const stood = (await held()).keys.length;
       await p.page.reload({ waitUntil: 'load' });
-      await sleep(2_500);
+      await p.pass(2_500);
       return { stood, stand: (await held()).keys, setting: await p.js(() => localStorage.getItem('sk_data_saver')) };
     };
     const young = await loadWith(1);
@@ -357,13 +367,13 @@ const lanes = {
     await p.press('^Scan$');
     const refused = () => p.see(() => /Invalid or used secret/.test(window.__ui.dialog()?.innerText ?? '') && !!window.__ui.button('^Scan$'), 20_000);
     p.check((await refused()) && /Invalid or used secret/.test(await p.js(() => window.__ui.spoken())), 'a link that the signer refuses shows the error, also to a screen reader', await p.text());
-    await sleep(2_000);
+    await p.pass(2_000);
     const scanned = signer.heard.splice(0).join();
     p.check(!(await p.live()), 'the camera is off');
     await p.press('^Connect$');
     await p.see(() => !!window.__ui.button('^Connecting'), 2_000);
     await refused();
-    await sleep(2_000);
+    await p.pass(2_000);
     p.check(scanned === signer.heard.join(), 'the signer heard the same as for a paste of that link, and nothing tried again', { scanned, pasted: signer.heard });
     return p;
   },
@@ -422,7 +432,7 @@ const lanes = {
     await p.pick(good);
     p.check(await p.says(/^Reading the picture…$/, 900), 'while a picture is read, one line says so', await p.status());
     await p.press('Back$');
-    await sleep(2_500);
+    await p.pass(2_500);
     p.check(signer.connects.length === 0, 'Back while a picture is read: no connect after it');
     await p.js(() => window.__fast());
     await p.press('Bunker URI');

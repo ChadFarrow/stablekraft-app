@@ -41,6 +41,8 @@ export class StandInSigner {
   answerSk?: Uint8Array;
   /** Wait this long before each answer, as a signer app on a phone that has to wake up. */
   answerAfterMs = 0;
+  /** How it waits. A test that moves the page's clock gives `clock.hold`, so the answer still comes in its place. */
+  wait: (ms: number) => Promise<unknown> = (ms) => new Promise((go) => setTimeout(go, ms));
   private sockets = new Map<string, WebSocket>();
   private seenRequests = new Set<string>();
 
@@ -118,9 +120,11 @@ export class StandInSigner {
       { kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', client]], content: nip44.encrypt(JSON.stringify(body), key) },
       sk,
     );
-    setTimeout(() => {
+    const go = () => {
       for (const ws of this.sockets.values()) if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(['EVENT', event]));
-    }, this.answerAfterMs);
+    };
+    if (this.answerAfterMs) void this.wait(this.answerAfterMs).then(go);
+    else setTimeout(go, 0);
   }
 
   close() {
