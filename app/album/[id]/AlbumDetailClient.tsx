@@ -731,7 +731,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
   const desktopShare = (
     <ShareButton
       feedId={albumId}
-      className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal !text-gray-900 !px-4 !py-3 !text-sm flex-shrink-0"
+      className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal !text-gray-900 !px-4 !py-3 !text-sm flex-shrink-0 self-stretch"
       size="sm"
       showLabel
     />
