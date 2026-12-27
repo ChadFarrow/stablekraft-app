@@ -15,6 +15,8 @@
  *   chapters the same from chapter to chapter, and for an episode with an intro
  *   end      a real end of an episode still pays its last part, once, also with "repeat one"
  *   again    Play on the same episode, after a visit to another page: the same
+ *   lock     a jump and a Next on the lock screen: the same
+ *   saved    Next when the episode was saved for offline while it played: the same
  *   part     a song that is a part of a longer file: one auto boost at the end of the part
  *   off      auto boost is not turned on: the end of a song pays nobody
  *   skip     a song that is left before its end pays nobody
@@ -23,7 +25,7 @@
  * The wallet is a stub that writes down what it is asked for, and pays nothing. Everything is on
  * loopback: a throwaway database, the standalone server of a PRODUCTION build, the songs over TLS:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
- * About 80 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
+ * About 90 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
  *
  * Needs: a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none
  * answers), Chrome (CHROME_PATH), openssl, and the ports E2E_PORT (4060) and E2E_PORT + 1.
@@ -129,6 +131,10 @@ function seed({ auto }) {
   localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: auto, autoBoostAmount: 1000 }));
   localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Extension', connectorType: 'extension.generic' }));
   window.__asked = [];
+  // What the lock screen and a headset would call.
+  window.__media = {};
+  const set = MediaSession.prototype.setActionHandler;
+  MediaSession.prototype.setActionHandler = function (action, handler) { window.__media[action] = handler; return set.call(this, action, handler); };
   const pay = async (call) => {
     const records = { ...call?.customRecords };
     const says = JSON.parse(records['7629169'] || '{}');
@@ -273,6 +279,28 @@ const lanes = {
     await t.nobody('Play on the same episode, after another page,');
     t.check(await t.heard('guest 540, host 100, own label 360'), 'and part 1 is paid when it was heard again', sum(await t.asked()));
   },
+  async lock(t) {
+    await t.start('/library', 'Show Three');
+    await sleep(1_000);
+    await t.media('seekto', { seekTime: 20 });
+    await t.nobody('a jump on the lock screen from part 1 to part 2');
+    t.check((await t.audio()).t > 20 && (await t.audio()).playing, 'and the episode plays on from there', await t.audio());
+    await t.media('seekto', { seekTime: 1 });
+    await t.nobody('and one back');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 is paid when it was heard', sum(await t.asked()));
+    await t.media('nexttrack');
+    await t.nobody('Next on the lock screen in part 2');
+  },
+  /** With a saved copy, the way back to the start waits for the file, and the old clock ticks once more. */
+  async saved(t) {
+    await t.start('/library', 'Show Three');
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'part 1 of Show Three is paid when it was heard', sum(await t.asked()));
+    await t.route('/album/show', 'Show Three');
+    await t.save('Show Three');
+    await t.press('Next track');
+    await t.nobody('Next in part 2, after the episode was saved while it played,');
+    t.check((await t.audio()).src.startsWith('blob:') && !(await t.audio()).playing, 'the saved copy waits at its start', await t.audio());
+  },
   async part(t) {
     await t.start('/library', 'Part Song');
     const at = (await t.audio()).t;
@@ -305,7 +333,7 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. The long ones first, so that the last page does not wait for them. */
-const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
+const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
@@ -391,6 +419,15 @@ async function openLane(browser, name, size) {
       await sleep(2_500);
       check((await t.asked()).length === 0, `${what} pays nobody`, sum(await t.asked()));
       await t.clear();
+    },
+    async media(action, details) {
+      await page.evaluate((a, d) => window.__media[a]({ action: a, ...d }), action, details);
+    },
+    async save(title) {
+      const row = (s) => { let e = [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '').endsWith(`Play ${s}`)); while (e && !e.querySelector('button[title*="ownload"]')) e = e.parentElement; return e?.querySelector('button[title*="ownload"]'); };
+      await page.evaluate(`(${row})(${JSON.stringify(title)})?.click()`);
+      const label = () => page.evaluate(`(${row})(${JSON.stringify(title)})?.title`);
+      check(await until(async () => (await label())?.startsWith('Downloaded'), 15_000), `${title} is saved`, await label());
     },
     async repeatOne() {
       for (let i = 0; i < 3; i++) {

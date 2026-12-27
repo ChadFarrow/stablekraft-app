@@ -137,9 +137,12 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   - **Next out of an episode pays nothing** (`listenCount` in `AudioContext`). An album of one song has no next song, so
     Next, a repeat and Play on the same row all put the clock of the same song back to 0. The time-split effect saw a
     change of the part, and paid the part that the listener left, or the talk around it. `listenCount` is in its
-    `trackKey` and goes up with every start or rewind that no real end caused. It is state, set beside `setCurrentTime`:
+    `trackKey` and goes up in `playAlbum`, `playShuffledTrack` and the rewind when no real end caused them. It is state, set beside `setCurrentTime`:
     a ref would reach the effect of an older render, with the old clock. A real end leaves it alone, because that same
-    jump to 0 is what pays the last part.
+    jump to 0 is what pays the last part (when a part starts at 0). Two more jumps paid a part, on every page: one on
+    the lock screen, which wrote the element's clock and not `seek()`, and Next in an episode that was saved for offline
+    while it played: `cueTrackPaused` waits for the saved file, and the last `timeupdate` of `pause()` brought the old
+    clock back. So it empties the element first. A new way to move the clock goes through `seek()`.
   `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the
   end; `one-song-album.test.ts` pins the shape and what `GET /api/tracks` must return for it.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost

@@ -1553,15 +1553,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         navigator.mediaSession.setActionHandler('seekbackward', null);
         navigator.mediaSession.setActionHandler('seekforward', null);
         navigator.mediaSession.setActionHandler('seekto', (details) => {
-          if (details.seekTime != null) {
-            // Use the active audio element (may be the ping-pong B element on Android)
-            const el = getActiveAudioEl();
-            if (signalWait.active || heldPlaceRef.current) {
-              seekRef.current?.(details.seekTime);
-            } else if (el) {
-              el.currentTime = details.seekTime;
-            }
-          }
+          // Through seek(): it marks the jump, or a jump over the end of a VTS segment pays that segment.
+          if (details.seekTime != null) seekRef.current?.(details.seekTime);
         });
 
         // Set initial playback state to 'none' - will be updated when playback starts
@@ -1588,13 +1581,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           case 'pause': pauseRef.current?.(); break;
           case 'next': playNextTrackRef.current?.(); break;
           case 'previous': playPreviousTrackRef.current?.(); break;
-          case 'seekto': {
-            const el = getActiveAudioEl();
-            if (ev.seekTo == null) break;
-            if (signalWait.active || heldPlaceRef.current) seekRef.current?.(ev.seekTo / 1000);
-            else if (el) el.currentTime = ev.seekTo / 1000; // ms → s
+          case 'seekto':
+            if (ev.seekTo != null) seekRef.current?.(ev.seekTo / 1000); // ms → s
             break;
-          }
         }
       })
     ).then((h) => { handle = h; }).catch(() => {});
@@ -4051,6 +4040,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (!el) return;
       try { el.removeAttribute('src'); el.load(); } catch { /* best effort */ }
     };
+    // pause() sends one more timeupdate. A saved copy is awaited below, so that tick would find the old
+    // song still loaded and put the old clock back after the rewind: a VTS segment change, a payment.
+    clearElement(active);
 
     // Video/HLS: don't try to cue. Tear the video element down so the next play
     // cold-starts through playAlbum, which knows how to set HLS up again.
