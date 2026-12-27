@@ -434,7 +434,8 @@ const lanes = {
       check(bar?.name === 'Seek' && / of 3:00$/.test(bar.value), `1: ${what} has a slider with a name and a spoken time`, bar);
       check(await t.tabTo((e) => e.matches('input[type="range"], [role="slider"]')), `1: Tab reaches it`);
       const ring = await t.ring();
-      check(ring.wide >= 2 && ring.ratio >= 3, '1: and a ring of 3:1 shows it', ring);
+      // A dark picture lies behind both pages, which no computed color shows: the ring must be light.
+      check(ring.wide >= 2 && ring.color.match(/\d+/g).slice(0, 3).every((v) => v > 200), '1: and a light ring shows it', ring);
       const { t: from } = await t.audio();
       await page.keyboard.press('ArrowRight');
       await page.keyboard.press('ArrowRight');
