@@ -120,7 +120,7 @@ function seed({ session, playlist, wallet }) {
     // Auto boost on, and a wallet that only counts.
     localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: true, autoBoostAmount: 100 }));
     localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Extension', connectorType: 'extension.generic' }));
-    const pay = async () => { window.__paid.push(Date.now()); return { preimage: 'aa'.repeat(32) }; };
+    const pay = async () => { window.__paid.push(Math.max(...[...document.querySelectorAll('audio')].map((e) => e.currentTime))); return { preimage: 'aa'.repeat(32) }; };
     window.webln = {
       enabled: true, enable: async () => {}, isEnabled: async () => true,
       getInfo: async () => ({ node: { alias: 'probe-wallet' }, methods: ['getInfo', 'keysend', 'sendPayment'] }),
@@ -210,6 +210,9 @@ const lanes = {
     check(await t.tabTo((e) => e.matches('input[type="range"], [role="slider"]')), '1: Tab reaches it', await t.focused());
     const ring = await t.ring();
     check(ring.wide >= 2 && ring.ratio >= 3, '1: and a ring of 3:1 shows it', ring);
+    // Each key moves by 5 s. A key that lands just before 20 s lets the song play over the end of the first
+    // part, and that part is then paid, as it must be. So start where no key lands near it.
+    check(await until(async () => { const { t: at } = await t.audio(); return at % 5 > 0.5 && at % 5 < 2; }, 10_000), 'the clock is clear of the end of the first part');
     const from = (await t.audio()).t;
     for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
     await sleep(700);
@@ -234,7 +237,7 @@ const lanes = {
     check(!(await t.audio()).playing, 'and after a mouse seek Space still pauses');
     await page.keyboard.press('Space');
     await sleep(400);
-    check((await t.audio()).playing && (await t.paid()) === 0, 'no seek paid anything', await t.paid());
+    check((await t.audio()).playing && (await t.paid()) === 0, 'no seek paid anything', await page.evaluate(() => ({ paidAt: window.__paid })));
 
     // Line 4
     const repeat = await t.tabTo((e) => e.matches('button') && /repeat/i.test(e.getAttribute('aria-label') || e.title || ''));
