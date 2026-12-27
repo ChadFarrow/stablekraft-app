@@ -140,7 +140,13 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
   }, [isOpen, isConnecting, onClose]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
-  const dialogKeys = useDialogFocus(isOpen && mounted, dialogRef, { onClose, canClose: !isConnecting });
+  const nwcRef = useRef<HTMLTextAreaElement>(null);
+  const dialogKeys = useDialogFocus(isOpen && mounted, dialogRef, { onClose, initialFocusRef: nwcRef, canClose: !isConnecting });
+  // After the hook and not by autoFocus: that runs first, and the view of the last time is still here
+  // for one render, so the hook would give the focus back to a field that is gone.
+  useEffect(() => {
+    if (isOpen && mounted && view === 'nwc') nwcRef.current?.focus();
+  }, [isOpen, mounted, view]);
   // A new view takes the pressed button away, and a running task disables it: both drop the focus.
   useEffect(() => {
     if (!isOpen || !mounted) return;
@@ -519,6 +525,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
               Paste your <code className="text-stablekraft-teal">nostr+walletconnect://</code> string
             </label>
             <textarea
+              ref={nwcRef}
               id="nwc-uri"
               value={nwcUri}
               onChange={(e) => setNwcUri(e.target.value)}
@@ -529,7 +536,6 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
               autoCapitalize="off"
               autoCorrect="off"
               className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent disabled:opacity-50 font-mono text-xs mb-2 resize-none break-all"
-              autoFocus
               aria-describedby="nwc-uri-advice"
             />
             {/* Security review 2026-12-15 (M7): a connection string is a spending credential, and

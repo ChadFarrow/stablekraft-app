@@ -12,6 +12,9 @@ three of the four bars were a `<div onClick>`: no keyboard could seek.
   crosses a value time split, and that is a payment. Never set `audio.currentTime` from a control.
 - **The media elements in `AudioContext` are off screen but have native `controls`,** so they have `aria-hidden` and
   `tabIndex={-1}`. Without them Tab found a second, hidden scrubber, and a seek there is not marked as manual.
+- **One key press ends one song at most.** A seek to the end ends the song, and that can auto boost. The slider keeps the
+  focus when the next song starts, so a key held down paid for song after song until the hook looked at `repeat`.
+- The focus ring has the text color of what lies around the slider: give that a light one on a dark bar.
 - The pointer is ours, not the range's, and a mouse click does not focus the slider. With the focus on it, Space and the
   arrows would no longer pause and skip for a person who only clicked the bar.
 - The spoken time holds still while the slider has the focus. A screen reader would read out every second.
@@ -19,6 +22,7 @@ three of the four bars were a `<div onClick>`: no keyboard could seek.
 ## Keys on a focused control: `hooks/useKeyboardShortcuts.ts`
 
 Space pauses and the arrows skip only when no control has the focus. The page once took Space from every focused button.
+A button that a mouse click left in focus does not count: a person with a mouse keeps the shortcuts.
 
 ## One live region: `components/PlayerAnnouncer.tsx`
 

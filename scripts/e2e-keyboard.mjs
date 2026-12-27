@@ -7,11 +7,13 @@
  *
  *   task     (desktop) one whole task, keys only: choose an album, play its second track, seek, open
  *                      and close the full player
+ *   held     (desktop) a key held down on the seek bar ends one song at most, so it pays at most once; and
+ *                      after a mouse click on a button Space and the arrows are still the page's
  *   phone    (phone)   the album page as a phone draws it; pinch zoom; the text size in fields
  *   players  (desktop) the seek bars of /radio and /library, by key and by mouse
  *   wallet   (desktop) the wallet picker takes the focus, keeps it and gives it back
  *   dialogs  (desktop) three more pop-ups do the same: Fund Wallet, Delete Local Favorites, the battery hint
- *   names    (both)    every control on eight pages has a name; landmarks, headings, the current track
+ *   names    (both)    every control on nine pages has a name; landmarks, headings, the current track
  *   colors   (both)    text on teal, also under the pointer; the borders of the search fields
  *
  * Auto boost is on with a stub wallet that counts: a seek by key pays nothing, as by mouse.
@@ -169,7 +171,7 @@ function readColors(selector) {
 
 const PAGES = {
   '/': 'Keys Album', '/album/keys-album': 'Song 2', '/favorites': 'Keys Album', '/playlist/mmm': 'List song 2', '/radio': '' /* only a button */,
-  '/library': 'Song 2', '/search?q=Keys': 'Keys Album', '/settings': 'Settings',
+  '/library': 'Song 2', '/search?q=Keys': 'Keys Album', '/settings': 'Settings', '/about': 'About Project StableKraft',
 };
 
 const lanes = {
@@ -200,6 +202,8 @@ const lanes = {
     const bar = await t.slider();
     check(bar?.name === 'Seek' && /^0:\d\d of 3:00$/.test(bar.value), '1: the bar has a slider with a name and a spoken time', bar);
     check(await t.tabTo((e) => e.matches('input[type="range"], [role="slider"]')), '1: Tab reaches it', await t.focused());
+    const ring = await t.ring();
+    check(ring.wide >= 2 && ring.ratio >= 3, '1: and a ring of 3:1 shows it', ring);
     const from = (await t.audio()).t;
     for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
     await sleep(700);
@@ -257,6 +261,51 @@ const lanes = {
     check((await t.paid()) === 0, 'and nothing was paid');
   },
 
+  /** Songs 3 and 1 have no time splits, so their end is an auto boost. */
+  async held(t) {
+    const { page, check } = t;
+    await t.open('/album/keys-album', 'Song 2');
+    await t.tabTo((e) => e.matches('button') && /^Play Song 2$/.test(e.getAttribute('aria-label') || ''));
+    await page.keyboard.press('Enter');
+    check(await until(async () => (await t.audio()).playing, 15_000), 'song 2 plays', await t.audio());
+
+    // Repeat, by mouse: the focus stays on it.
+    const repeat = await page.evaluateHandle(() => [...document.querySelectorAll('button')].find((e) => e.offsetParent && /repeat/i.test(e.getAttribute('aria-label') || e.title || '')));
+    const label = () => repeat.evaluate((e) => e.getAttribute('aria-label') || e.title);
+    await repeat.click();
+    await sleep(300);
+    const was = await label();
+    check(await repeat.evaluate((e) => document.activeElement === e), 'a mouse click leaves the focus on the button', await t.focused());
+    await page.keyboard.press('Space');
+    await sleep(400);
+    check(!(await t.audio()).playing && (await label()) === was, 'Space after a mouse click pauses, and does not press the button again', { was, now: await label(), ...(await t.audio()) });
+    await page.keyboard.press('Space');
+    await sleep(400);
+    await page.keyboard.press('ArrowRight');
+    check(await until(async () => { const a = await t.audio(); return a.song === 'Song 3' && a.playing; }, 8_000), 'and the Right key goes to the next song', await t.audio());
+
+    // As a keyboard does it: one keydown, then repeats, then one keyup.
+    const hold = async (key, ms) => { for (const end = Date.now() + ms; Date.now() < end; ) { await page.keyboard.down(key); await sleep(40); } };
+    check(await t.tabTo((e) => e.matches('input[type="range"]')), 'Tab reaches the slider');
+    await sleep(1_000);
+    await hold('ArrowRight', 3_500);
+    const near = await t.audio();
+    check(near.song === 'Song 3' && near.t > 165 && (await t.paid()) === 0, 'a held Right key goes forward and stops short of the end', near);
+    await hold('ArrowRight', 12_000);
+    const next = await t.audio();
+    check(next.song !== 'Song 3' && next.t < 12, 'the song ends by itself, and the key that is still down does not move the next one', next);
+    check((await t.paid()) === 1, 'one end, one auto boost', await t.paid());
+    await page.keyboard.up('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await sleep(500);
+    check((await t.audio()).t > next.t + 4, 'a fresh press moves again', await t.audio());
+    await hold('End', 5_000);
+    await page.keyboard.up('End');
+    const last = await t.audio();
+    check(last.song !== next.song && last.t < 8, 'a held End key ends one song, not the next', { next, last });
+    check((await t.paid()) === 2, 'and that is one auto boost more', await t.paid());
+  },
+
   /** Line 2, with no wallet: from the menu, and from a Boost button. */
   async wallet(t) {
     const { page, check } = t;
@@ -290,6 +339,25 @@ const lanes = {
       check(JSON.stringify(await t.focused()) === JSON.stringify(opener), '2: and the focus is back on what opened it', { opener, now: await t.focused() });
       await page.keyboard.press('Escape');
       await sleep(300);
+    }
+    // Closed from its second view, it opens at the first one again.
+    const opener = await t.focused();
+    await page.keyboard.press('Enter');
+    await until(isOpen, 8_000);
+    await sleep(400);
+    check(await t.tabTo((e) => e.matches('button') && /^Nostr Wallet Connect/.test(e.textContent.trim()), 20), 'Tab reaches "Nostr Wallet Connect"');
+    await page.keyboard.press('Enter');
+    check(await until(() => page.evaluate(() => document.activeElement.id === 'nwc-uri'), 2_000), 'its field takes the focus', await t.focused());
+    for (const time of ['first', 'second']) {
+      await page.keyboard.press('Escape');
+      await until(async () => !(await isOpen()), 2_000);
+      await sleep(400);
+      check(JSON.stringify(await t.focused()) === JSON.stringify(opener), `2: the focus is back after the ${time} close`, { opener, now: await t.focused() });
+      if (time === 'second') break;
+      await page.keyboard.press('Enter');
+      await until(isOpen, 8_000);
+      await sleep(400);
+      check(await inside(), '2: opened again, it has the focus', await t.focused());
     }
   },
 
@@ -364,6 +432,8 @@ const lanes = {
       const bar = await t.slider();
       check(bar?.name === 'Seek' && / of 3:00$/.test(bar.value), `1: ${what} has a slider with a name and a spoken time`, bar);
       check(await t.tabTo((e) => e.matches('input[type="range"], [role="slider"]')), `1: Tab reaches it`);
+      const ring = await t.ring();
+      check(ring.wide >= 2 && ring.ratio >= 3, '1: and a ring of 3:1 shows it', ring);
       const { t: from } = await t.audio();
       await page.keyboard.press('ArrowRight');
       await page.keyboard.press('ArrowRight');
@@ -437,7 +507,7 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. */
-const SIZES = { task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'] };
+const SIZES = { held: ['desktop'], task: ['desktop'], wallet: ['desktop'], dialogs: ['desktop'], phone: ['phone'], players: ['desktop'], names: ['phone', 'desktop'], colors: ['phone', 'desktop'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
@@ -445,7 +515,7 @@ async function openLane(browser, name, size) {
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
   // `eval` in the page is for the test's own probe; the policy itself has its own test.
   await page.setBypassCSP(true);
-  await page.evaluateOnNewDocument(seed, { session: SESSION, playlist: PLAYLIST, wallet: ['task', 'dialogs'].includes(name) });
+  await page.evaluateOnNewDocument(seed, { session: SESSION, playlist: PLAYLIST, wallet: ['task', 'held', 'dialogs'].includes(name) });
   const outside = [];
   page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1') outside.push(r.url()); });
   const cdp = await page.createCDPSession();
@@ -490,6 +560,17 @@ async function openLane(browser, name, size) {
       const { attributes } = (await cdp.send('DOM.describeNode', { backendNodeId: all[0].backendDOMNodeId })).node;
       return { name: 'Seek', value: attributes[attributes.indexOf('aria-valuetext') + 1] };
     },
+    /** The focus ring: its width, and its color against the page's own (a picture behind it does not count). */
+    ring: () => page.evaluate((fn) => {
+      const e = document.activeElement;
+      const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(e);
+      e.style.color = outlineColor;
+      e.setAttribute('data-probe', '');
+      const [read] = new Function(`return ${fn}`)()('[data-probe]');
+      e.style.color = '';
+      e.removeAttribute('data-probe');
+      return { wide: outlineStyle === 'none' ? 0 : parseFloat(outlineWidth), color: outlineColor, ratio: read.text };
+    }, readColors.toString()),
     async mouseSeek(part) {
       const box = await page.evaluate(() => { const r = [...document.querySelectorAll('.sk-seek')].filter((e) => e.offsetParent).at(-1)?.getBoundingClientRect(); return r && [r.left, r.top + r.height / 2, r.width]; });
       if (!box) return check(false, 'the seek bar is there for the mouse');

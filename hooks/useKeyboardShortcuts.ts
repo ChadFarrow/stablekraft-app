@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useAudio } from '@/contexts/AudioContext';
 import { useRouter } from 'next/navigation';
 
@@ -14,15 +14,35 @@ import { useRouter } from 'next/navigation';
  *
  * Space and the arrows are for a person who has no control in focus. On a focused control the key
  * is the control's own: Space presses a button, the arrows move a slider or a select (WCAG 2.1.1).
+ *
+ * A mouse click leaves the focus on the button too (Chrome, Firefox), but that person did not go
+ * there with a key: for them the shortcuts go on, or Space after a click on Next would skip again.
+ * Not on a control that uses these keys itself, and not in a pop-up.
  */
 export const CONTROL =
   'button, a[href], input, select, textarea, summary, [contenteditable="true"], ' +
   '[role="button"], [role="slider"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], ' +
   '[role="menuitem"], [role="option"]';
+const KEEPS_ITS_KEYS =
+  'input, select, textarea, [contenteditable="true"], [role="slider"], [role="tab"], [role="radio"], ' +
+  '[role="menuitem"], [role="option"], [role="dialog"] *';
 
 export function useKeyboardShortcuts() {
   const { isPlaying, pause, resume, playNextTrack, playPreviousTrack, isFullscreenMode, setFullscreenMode } = useAudio();
   const router = useRouter();
+  /** The pointer moved the focus last, not Tab. */
+  const byPointer = useRef(false);
+
+  useEffect(() => {
+    const onPointer = () => { byPointer.current = true; };
+    const onTab = (e: KeyboardEvent) => { if (e.key === 'Tab') byPointer.current = false; };
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('keydown', onTab, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('keydown', onTab, true);
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -39,8 +59,9 @@ export function useKeyboardShortcuts() {
         }
       }
 
-      if ((event.key === ' ' || event.key.startsWith('Arrow')) && target.closest?.(CONTROL)) {
-        return;
+      if (event.key === ' ' || event.key.startsWith('Arrow')) {
+        const control = target.closest?.(CONTROL);
+        if (control && (!byPointer.current || control.matches(KEEPS_ITS_KEYS))) return;
       }
 
       switch (event.key) {

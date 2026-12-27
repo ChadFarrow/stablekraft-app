@@ -346,7 +346,7 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
             )}
 
             {/* The bar stays 8px high, its tap area is 24px. */}
-            <div className="absolute inset-x-0 -inset-y-2">
+            <div className="absolute inset-x-0 -inset-y-2 text-white">
               <input {...seekBar.inputProps} />
             </div>
           </div>

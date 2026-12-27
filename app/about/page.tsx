@@ -23,7 +23,7 @@ export default function AboutPage() {
                   priority
                 />
               </div>
-              <h1 className="text-4xl font-bold">Project StableKraft</h1>
+              <p className="text-4xl font-bold">Project StableKraft</p>
             </Link>
           </div>
         </div>

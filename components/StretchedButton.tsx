@@ -6,8 +6,7 @@ import type { ButtonHTMLAttributes } from 'react';
  * `onClick`; the button's click bubbles to it. A second control in the block needs `relative` too,
  * after this one in the DOM, so that it lies on top.
  *
- * A mouse click does not focus it: the block was never focusable, and with the focus on it Space
- * would press it again in place of play and pause (hooks/useKeyboardShortcuts.ts).
+ * A mouse click does not focus it: the block was never focusable.
  */
 export default function StretchedButton({ className = 'rounded-lg', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
   return (

@@ -178,7 +178,7 @@ export default function DatabaseMusicPlayer() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search for tracks, artists, or albums..."
-            className="w-full pl-12 pr-4 py-3 bg-white/5 border border-white/60 rounded-lg focus:outline-none focus:border-green-400"
+            className="w-full pl-12 pr-12 py-3 bg-white/5 border border-white/60 rounded-lg focus:outline-none focus:border-green-400"
           />
           <button
             type="button"
@@ -326,7 +326,7 @@ export default function DatabaseMusicPlayer() {
                   style={{ width: `${seekBar.progress}%` }}
                 />
               </div>
-              <div className="absolute inset-x-0 -inset-y-2">
+              <div className="absolute inset-x-0 -inset-y-2 text-white">
                 <input {...seekBar.inputProps} />
               </div>
             </div>
@@ -351,7 +351,6 @@ export default function DatabaseMusicPlayer() {
             {tracks.map((track) => (
               <div
                 key={track.id}
-                aria-current={currentTrack?.id === track.id ? 'true' : undefined}
                 className={`p-4 bg-white/5 border border-white/10 rounded-lg hover:bg-white/10 transition-colors cursor-pointer ${
                   currentTrack?.id === track.id ? 'ring-2 ring-green-400' : ''
                 }`}
@@ -396,6 +395,7 @@ export default function DatabaseMusicPlayer() {
                         e.stopPropagation();
                         handlePlayTrack(track);
                       }}
+                      aria-current={currentTrack?.id === track.id ? 'true' : undefined}
                       aria-label={`${currentTrack?.id === track.id && isPlaying ? 'Pause' : 'Play'} ${track.title}`}
                       className="p-2 bg-white/10 rounded-full hover:bg-white/20 transition-colors"
                     >

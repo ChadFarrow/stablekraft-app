@@ -332,7 +332,7 @@ export default function DownloadsClient() {
                     <StretchedButton
                       aria-expanded={isExpanded}
                       aria-label={`${group.title}, ${group.records.length} track${group.records.length === 1 ? '' : 's'}`}
-                      className="-outline-offset-2"
+                      className="rounded-lg -outline-offset-2"
                     />
                     <ChevronDown
                       className={`h-5 w-5 text-gray-400 flex-shrink-0 transition-transform duration-200 ${

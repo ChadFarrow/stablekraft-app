@@ -14,6 +14,8 @@ test('the arrows move 5 s and stop at the ends', () => {
   assert.equal(placeForKey('ArrowRight', 178, 180), 180);
   assert.equal(placeForKey('Home', 60, 180), 0);
   assert.equal(placeForKey('End', 60, 180), 180);
+  assert.equal(placeForKey('PageUp', 60, 180), 78);
+  assert.equal(placeForKey('PageDown', 10, 180), 0);
 });
 
 test('every other key stays free', () => {
