@@ -16,6 +16,8 @@
  * SHARED_FAVORITES_APPLY_DELETES for that reason; take a snapshot before you
  * turn it on, and you have an actual restore path rather than a promise.
  *
+ * `restore` into the real database needs `--real-db` (scripts/real-db-lock.mjs); `dump` only reads.
+ *
  * `restore` is additive and idempotent: it re-creates missing rows and never
  * removes anything, so running it twice is harmless and running it against a
  * partially-recovered database does the right thing.
@@ -23,6 +25,7 @@
 
 import { readFileSync } from 'node:fs';
 import { prisma } from '../lib/prisma';
+import { assertMayWrite } from './real-db-lock.mjs';
 
 interface Snapshot {
   takenAt: string;
@@ -73,6 +76,7 @@ async function dump(who?: string) {
 }
 
 async function restore(path: string) {
+  assertMayWrite('writes favorites');
   const snapshot: Snapshot = JSON.parse(readFileSync(path, 'utf8'));
   console.error(`Restoring snapshot taken ${snapshot.takenAt}`);
 

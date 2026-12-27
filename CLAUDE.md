@@ -25,7 +25,9 @@ do not rewrite existing prose into STE.
 
 ## Commands
 ```
-npm run dev          # Start dev server
+npm run dev          # Start dev server ON THE LOCAL COPY of the database (see "The real database" below)
+npm run db:copy      # make or refresh that copy (22 s; -- reset | status). npm run db:on-copy -- <command> runs a program on it
+npm run start:local  # a production build on the copy: -- -p 3030; NEXT_DIST_DIR names another build folder
 npm run build        # Build for production
 npm run db:studio    # Open Prisma Studio
 npm run deploy       # Build deployment package (local)
@@ -46,7 +48,7 @@ npm run test:one -- lib/nostr/nwc-backup.test.ts    # some files. Use this and t
 # place a publish can be exercised without writing the real event under the real key.
 npm run relay                    # ws://127.0.0.1:7777, in-memory, replaceable-event semantics
 npm run seed:relay -- <npub>     # copies the real kind:10333 in — read-only against production
-npm run dev:isolated -- -p 3001  # dev, publishing ONLY to the local relay
+npm run dev:isolated -- -p 3001  # dev on the local copy, publishing ONLY to the local relay
 npm run e2e:favorites            # the whole loop on a throwaway key, with real NIP-44
 npm run e2e:signers              # the same loop in a real browser through REAL signers (nos2x, nak bunker),
                                  # public and private, on a LOCAL database — starts and stops everything itself
@@ -208,7 +210,7 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
     "lib/artwork-image-*.ts", "lib/forwarded-framing.ts", "lib/compressed-json.ts", "lib/gif-*.ts",
     "lib/server-color-utils.ts", "lib/user-agent.js", "lib/decode-entities.ts", "lib/podcast-funding.ts",
     "lib/admin-route-policy.ts", "lib/admin/**", "lib/rate-limit*.ts", "lib/native-app-identity.ts",
-    "lib/client-log.ts", "lib/monitoring.ts", "lib/prisma.ts",
+    "lib/client-log.ts", "lib/monitoring.ts", "lib/prisma.ts", "lib/database-target.js", "lib/database-guard.ts",
     "lib/wavlake-gate.ts", "instrumentation.ts", "lib/signal-wait.ts",
     "lib/favorite*.ts", "lib/favorites/**", "lib/catalog/album-shape.ts", "lib/player/**", "components/DatabaseMusicPlayer.tsx",
     "lib/music-track-parser.ts", "lib/music-track-parser/**", "lib/playlist/**", "lib/playlist-*.ts",
@@ -269,11 +271,13 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
   loopback URLs before that worked — `getDefaultRelays`, the publish union, and
   `RelayManager.connect` — and the third one failed *only* the publish while reads kept working, so
   the symptom was "couldn't reach the relays" from a relay that was answering on the same URL.
-- **`dev:isolated` does NOT isolate the database.** `.env.local` still points it at Railway
-  production, deliberately, because testing a mode switch needs real favorites to move. The reconcile
-  can only ADD, but a heart you tap is a real favorite — snapshot with `scripts/backup-favorites.ts`
-  first, or override `DATABASE_URL` from `.env` on the command line. Never edit `.env.local`.
-  `npm run e2e:signers` does the override itself and refuses a database that is not on loopback.
+- **The real database: ask Chad first** (his rule since 2026-12-27: he curated it by hand over a long
+  time). `npm run dev`, `dev:isolated` and `start:local` run on a LOCAL COPY since then. `.env.local` still names the
+  real one, but a server that would use it stops (`lib/database-guard.ts`), also a bare `npx next dev`. The one switch is
+  `npm run dev -- --real-db`. Never edit `.env.local`. **Before a migration, or a script or SQL that changes rows on the
+  real database: (1) a dry run, and show Chad what changes and how many rows; (2) his yes; (3) a fresh backup.** The app's
+  own work (the nightly updates, a listener's favorite) is not meant. A script that writes calls `assertMayWrite`
+  (`scripts/real-db-lock.mjs`), which wants `--real-db`. The rest: `docs/deploy-and-database.md`.
 - Run `npm run build` before committing — but **stop `npm run dev` first**, *or* build into a
   different directory with `NEXT_DIST_DIR=.next-build npm run build`, which is what to do when a dev
   server is running. Changing the dev PORT does not help; the collision is the directory. Next
@@ -287,20 +291,15 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
   server-only breakages passed a green build and only appeared when the built artifact was started —
   `ws` inlined by webpack throwing `b.mask is not a function` on every frame, and `ws` rethrowing a `close()`
   that landed on a still-connecting socket, both as `uncaughtException`. For anything touching a server route's
-  runtime, run the real thing: `npm run build`, copy `.env.local` into `.next/standalone/`, then
-  `cd .next/standalone && PORT=3009 NODE_ENV=production node server.js` — on a local Node 24 that is the shape
-  production has (`node:24-alpine`). Add `NODE_OPTIONS=--no-experimental-websocket` to also prove a relay path does
+  runtime, run the real thing: `npm run build`, then `npm run start:local -- -p 3009` — on a local Node 24 that is the
+  shape production has (`node:24-alpine`), on the local copy of the database. Add `NODE_OPTIONS=--no-experimental-websocket` to also prove a relay path does
   not lean on the `WebSocket` global, which is how the missing install in six routes was confirmed. Read the
   server log, not just the response body: the first version of that fix returned correct JSON while throwing
-  uncaught exceptions behind it. Delete the copied `.env.local` afterwards.
-  **That server is attached to the PRODUCTION database.** The copied `.env.local` points at production, and
-  `checkAdminAuth` fails OPEN when `ADMIN_SECRET` is unset — so every admin-gated route runs for real. On 2026-09-19,
-  when `.env.local` had no `ADMIN_SECRET`, a test meant to prove `?refresh=true` returns 401 got 200 and rebuilt the
-  `iam` playlist's `SystemPlaylistTrack` rows on production. `.env.local` now carries a local throwaway secret, so
-  the gate is on — but still start the server with one of its own: a value on the command line beats the copied
-  file (`@next/env` never overwrites a variable already set), and it covers a copy that lacks one:
-  `ADMIN_SECRET=$(openssl rand -hex 24) PORT=3009 …`. With `NEXT_DIST_DIR=.next-build` the server is in
-  `.next-build/standalone/`.
+  uncaught exceptions behind it.
+  **Do not start `server.js` by hand with a copied `.env.local`: that server is attached to the PRODUCTION database**
+  (it now stops by itself). On 2026-09-19 a test on such a server rebuilt the `iam` playlist's `SystemPlaylistTrack` rows
+  on production, because `checkAdminAuth` fails OPEN when `ADMIN_SECRET` is unset. `next dev` empties `.next`, so a build
+  in it is gone: keep a build in `NEXT_DIST_DIR=.next-build`.
   **Stop it by port, never by name: `fuser -k 3009/tcp`.** Next renames its process to `next-server (v…)`, so
   `pkill -f "node server.js"` matches nothing but the shell running the `pkill`, and kills that. On 2026-10-24
   this left the production-attached server listening after the clean-up had "run". Confirm with
@@ -326,7 +325,7 @@ line holds the full story.
 Since 2026-12-05 most of them live word for word in the area docs that *Read before you edit* names. The five below apply across the whole app, so they stay here.
 
 - **Railway does not run migrations on deploy.** The Dockerfile has no `prisma migrate deploy`, so after merging a
-  migration run `railway run --service StableKraft --environment production npm run db:migrate` **before** the code
+  migration run `railway run --service StableKraft --environment production npm run db:migrate:real` (Chad's yes and a backup first) **before** the code
   that reads the new column goes live — otherwise every query selecting it 500s (issue #122).
 - **`isSafePublicUrl()` returns `{ ok, ... }`, not a boolean.** `if (!isSafePublicUrl(u))` negates an object, is
   always `false`, and silently turns the SSRF guard into dead code — and `tsc --noEmit` stays clean. Always
@@ -345,7 +344,7 @@ The docs in `docs/` hold the reasons behind the code: what broke once, and what 
 
 | Doc | Read before touching |
 | --- | --- |
-| [`docs/deploy-and-database.md`](docs/deploy-and-database.md) | A push or merge to `main` (it is the production deploy; there is no preview), a `NEXT_PUBLIC_*` value (it bakes in at build time), Railway usage, egress or a bill (the database is a separate project, a decision: do not re-propose a move), `lib/caches/fingerprinted-cache.ts`, `lib/caches/albums-fast-cache.ts`, and any reader of the whole catalog (`/api/albums`, `/api/albums/[slug]`). Attribute egress per route before you fix a reader |
+| [`docs/deploy-and-database.md`](docs/deploy-and-database.md) | Any change of the REAL database by hand (a migration, a script, SQL), `scripts/db-copy.mjs`, `scripts/local-server.mjs`, `scripts/local-db/`, `scripts/real-db-lock.mjs`, `scripts/prisma-db.mjs`, `lib/database-target.js`, `lib/database-guard.ts`, and a backup or a restore. A push or merge to `main` (it is the production deploy; there is no preview), a `NEXT_PUBLIC_*` value (it bakes in at build time), Railway usage, egress or a bill (the database is a separate project, a decision: do not re-propose a move), `lib/caches/fingerprinted-cache.ts`, `lib/caches/albums-fast-cache.ts`, and any reader of the whole catalog (`/api/albums`, `/api/albums/[slug]`). Attribute egress per route before you fix a reader |
 | [`docs/server-relay-sockets.md`](docs/server-relay-sockets.md) | `noteRelays()` in `lib/nostr/relay.ts` (where a boost or share note goes, and why that is not `getDefaultRelays()`), `lib/nostr/server-client.ts` (`connectServerNostrClient()`), `lib/nostr/node-websocket.ts` (`installNodeWebSocket()`), `lib/nostr/community-favorites.ts`, `/api/nostr/global-favorites`, any `app/api` route that opens a relay, the `ws` dependency, `serverExternalPackages` in `next.config.js`, the Node version in the `Dockerfile`, and a `nostr-tools` upgrade. Every server socket runs on `ws`: do not drop it from the dependencies or from `serverExternalPackages`. Zero relays reached is an error, never an empty result |
 | [`docs/backend-guards.md`](docs/backend-guards.md) | The four guard switches (`NEXT_PUBLIC_FOREIGN_SHELL_GATE`, `PROXY_HOST_MODE`, `CORS_MODE`, `RATE_LIMIT_MODE`: flip them one at a time), `lib/proxy-host-allowlist.ts` (`checkProxyTarget`), `lib/cors.ts`, `lib/rate-limit.ts`, `lib/rate-limit-guard.ts` (`enforceRateLimit`), `lib/native-app-identity.ts`, `components/ForeignShellGate.tsx`, `capacitor.config.ts`, `lib/admin-route-policy.ts` (`isForceRefresh()`), `middleware.ts`, a new route (which guard applies?) and a new query-param gate (the gate and the handler read it through one shared predicate). A log-mode guard must not change latency |
 | [`docs/outbound-fetch.md`](docs/outbound-fetch.md) | `lib/wavlake-gate.ts` and `instrumentation.ts` (the one Wavlake gate: one request at a time, 1.5 s apart, a cool-off after 429/503, a local 429 past a 10 s wait; one replica only), `lib/feeds/refusal-response.ts`, `lib/url-security.ts` (`isSafePublicUrl`, `isPrivateIp`), `lib/safe-fetch.ts`, `lib/feed-fetch.ts` (`fetchFeed`), `lib/music-track-parser/chapters-fetch.ts` (`fetchChaptersJson`), `lib/lightning/lnurl.ts` (its server path, `fetchServerJson`) and `lib/lightning/lnurl-description-hash.ts` (the LUD-06 check, report only), `lib/proxy-host-allowlist.ts`, the three external-host lists (`CORS_PROBLEMATIC_DOMAINS` and `DIRECT_FIRST_DOMAINS` in `lib/audio-url-utils.ts`, `ALLOWED_IMAGE_DOMAINS` in `lib/cdn-utils.ts`) and `images.remotePatterns`, `PLAYLIST_MEDIA_HOSTS` and the playlist files in `data/`, `/api/proxy-image` (a refusal is a 200 placeholder), `/api/proxy-audio`, `lib/user-agent.js` (`USER_AGENT`), `POST /api/feeds`, a Podcast Index batch call (`batch/byguid` answers at most 25: `PI_BATCH_BYGUID_MAX`) and the nightly PI lookup in `/api/admin/reparse-feeds`, and any new server-side HTTP request. A feed URL is fetched with `fetchFeed`, never a bare `fetch`; host matching is dot-boundary, never `includes`; no User-Agent string literal |

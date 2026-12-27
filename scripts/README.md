@@ -3,6 +3,13 @@
 255 files accumulated over the life of the project. Most are one-off fixes that have already been
 applied. Read this before running anything here.
 
+## Before one writes to a database
+
+A script that writes calls `assertMayWrite()` from `real-db-lock.mjs`: it stops on the REAL database without `--real-db`. The rule
+(dry run, Chad's yes, fresh backup) is in [`../docs/deploy-and-database.md`](../docs/deploy-and-database.md). The old one-time scripts
+have no lock: [`OLD_WRITE_SCRIPTS.md`](OLD_WRITE_SCRIPTS.md) lists them, do not run them. Try any script on the local copy with
+`npm run db:on-copy -- npx tsx scripts/<name>`.
+
 ## Two warnings
 
 > Sixteen `npm run` entries used to point at files that were never committed (`dev-setup`,
@@ -53,6 +60,16 @@ npm run perf:memory      # scripts/perf-memory.ts
 npm run perf:lighthouse  # scripts/perf-lighthouse.ts
 npm run perf:all         # db + api + memory
 ```
+
+### The database
+
+| Script | Purpose |
+|---|---|
+| `db-copy.mjs` | `npm run db:copy` / `db:on-copy`: the local copy of the database |
+| `local-server.mjs` | `npm run dev`, `dev:isolated`, `start:local`: a server on that copy |
+| `prisma-db.mjs` | the `db:migrate`, `db:status`, `db:studio` … commands, on the copy unless told otherwise |
+| `real-db-lock.mjs` | the lock that every writing script calls |
+| `local-db/` | the parts of the copy: its folder, and the process that starts and stops Postgres 17 |
 
 ### Favorites backup
 
@@ -116,7 +133,7 @@ See the `android-native` skill for keystore, versionCode and zapstore publishing
 
 Check whether an admin route already does it. The nightly workflow calls fourteen of them, and a
 route gets the connection pooling, the SSRF guard and the admin gate for free — a script gets none
-of that and needs a `DATABASE_URL` in the environment you run it from.
+of that and needs a `DATABASE_URL` in the environment you run it from (`npm run db:on-copy -- …` gives it the local copy).
 
 If you do add one, put it in the right subdirectory and add a row above. A script whose purpose
 isn't written down becomes one of the 256.

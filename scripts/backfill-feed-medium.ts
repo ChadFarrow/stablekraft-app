@@ -7,7 +7,7 @@
  *
  * Against production:
  *   railway run --service StableKraft --environment production \
- *     npx tsx scripts/backfill-feed-medium.ts --apply
+ *     npx tsx scripts/backfill-feed-medium.ts --apply --real-db    # after the rule in docs/deploy-and-database.md
  *
  * ---------------------------------------------------------------------------
  * Why this exists
@@ -36,6 +36,7 @@ import { PrismaClient } from '@prisma/client';
 import { generatePodcastIndexHeaders } from '../lib/podcast-index-api';
 import { parsePodcastMediumFromXML } from '../lib/rss-parser-db';
 import { USER_AGENT } from '../lib/user-agent';
+import { assertMayWrite } from './real-db-lock.mjs';
 
 const prisma = new PrismaClient();
 
@@ -202,6 +203,7 @@ async function lookupFromFeed(row: Row, attempt = 0): Promise<Outcome> {
 }
 
 async function main() {
+  if (APPLY) assertMayWrite('writes Feed.medium');
   const rows: Row[] = await prisma.feed.findMany({
     where: { medium: null },
     select: { id: true, guid: true, originalUrl: true },
