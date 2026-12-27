@@ -157,7 +157,8 @@ Per-subsystem test commands live in the skill that owns the subsystem — each s
 **`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`; the gate runs the copy on `main`): Node 24,
 node_modules against the lockfile, the generated Prisma client against `prisma/schema.prisma`, `prisma validate`
 (against a dead loopback `DATABASE_URL`), `tsc --noEmit` (tsbuildinfo in a temp folder), `test:all`,
-`test:blob-cache` and `next lint --max-warnings 38 --no-cache`. About 20 s. On macOS it blocks outbound traffic
+`test:blob-cache` and `next lint --max-warnings 38 --no-cache`. All but the `deps` step run side by side (29 s in place of
+47 s on the laptop). On macOS it blocks outbound traffic
 **and DNS** with `sandbox-exec`, and it unsets every secret and mode switch, because `.env.local` points at
 production. The test step fails on a test file outside `test:all`'s two globs, on no test, and on any skip but the
 nip.io one in `feed-fetch.test.ts`, and that test must not PASS while DNS is blocked: if it did, a lookup got out.
