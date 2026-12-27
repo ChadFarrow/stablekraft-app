@@ -62,7 +62,8 @@ gives the focus back to a field that is gone. Pass `initialFocusRef`.
   it, and at 1024 by 768 nothing of it was left. It is in the footer now, in one line with Boost and Support from 1024 up (a
   second line takes the artist's name out of the text above). `RadioPlayer` does not scroll at all: its label was a layer on
   the cover, and a fixed cover pushed the buttons under the player bar. The label is a row, only the cover gives way, and
-  the page adds `--sk-player-reserve` itself, because it is `fixed`. `npm run e2e:keyboard`, lanes `share` and `radio`,
+  the page adds `--sk-player-reserve` itself, because it is `fixed`. In a window up to 500px high (a phone on its side) the
+  cover goes. `npm run e2e:keyboard`, lanes `share` and `radio`,
   presses and measures both in several windows.
 
 ## What a script cannot judge

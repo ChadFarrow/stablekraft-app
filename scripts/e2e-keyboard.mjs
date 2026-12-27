@@ -577,7 +577,7 @@ const lanes = {
     });
     check(bar.share && bar.under.length === 0, 'Share in the player bar lies on nothing', bar);
     // The album card, while the bar is up. A press must land on Share at its middle and near each corner.
-    for (const [at, text] of [['/album/plain-album', 'Plain Song 1'], ['/album/keys-album', 'Song 2']] /* no payment; Boost and Support */) {
+    for (const [at, text] of [['/album/plain-album', 'Plain Song 1'], ['/album/keys-album', 'Song 2']] /* no payment, one way to support; Boost, two ways to support */) {
       await t.open(at, text);
       await until(() => page.$('[role="region"][aria-label="Player"]'), 10_000);
       for (const [width, height] of [[1280, 800], [1024, 768], [1366, 657], [1440, 900]]) {
@@ -646,7 +646,7 @@ const lanes = {
     await sleep(1_500); // it fetches its songs
     await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /radio/i.test(b.getAttribute('aria-label') || ''))?.click());
     check(await until(async () => (await t.audio()).playing, 15_000), 'the radio plays', await t.audio());
-    const sizes = t.size === 'phone' ? [[390, 844], [320, 568]] : [[1280, 800], [1366, 657], [1920, 1080]];
+    const sizes = t.size === 'phone' ? [[390, 844], [320, 568], [844, 390]] : [[1280, 800], [1366, 657], [1920, 1080]];
     for (const [width, height] of sizes) {
       await page.setViewport({ ...(t.size === 'phone' ? PHONE : DESKTOP), width, height });
       await sleep(300);
@@ -654,13 +654,15 @@ const lanes = {
         const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
         const label = [...document.querySelectorAll('div')].filter((e) => e.textContent.trim() === 'StableKraft Radio' && e.getClientRects().length).at(-1);
         const cover = [...document.images].find((i) => i.className.includes('rounded-2xl') && i.getClientRects().length);
-        return { label: box(label), cover: box(cover), buttons: [...document.querySelectorAll('button[aria-label$=" track"], button[aria-label="Pause"]')].filter((e) => e.getClientRects().length && !e.closest('[aria-label="Player"]')).map(box) };
+        return { label: box(label), cover: cover ? box(cover) : null, buttons: [...document.querySelectorAll('button[aria-label$=" track"], button[aria-label="Pause"]')].filter((e) => e.getClientRects().length && !e.closest('[aria-label="Player"]')).map(box) };
       });
-      const [left, top, right, bottom] = at.cover;
-      check(at.label[3] <= top, `the label of the radio lies above the cover, not on it (${width} by ${height})`, at);
-      check(Math.abs(right - left - (bottom - top)) <= 1 && right - left >= (withBar ? 60 : 100), 'the cover is a square', at.cover);
+      if (height > 500) { // a phone on its side has no room for a cover
+        const [left, top, right, bottom] = at.cover;
+        check(at.label[3] <= top, `the label of the radio lies above the cover, not on it (${width} by ${height})`, at);
+        check(Math.abs(right - left - (bottom - top)) <= 1 && right - left >= (withBar ? 60 : 100), 'the cover is a square', at.cover);
+      } else check(at.cover === null, `no cover in a window of ${width} by ${height}`, at.cover);
       const floor = withBar ? await page.evaluate(() => document.querySelector('[role="region"][aria-label="Player"]').getBoundingClientRect().top) : height;
-      check(at.buttons.length === 3 && at.buttons.every((b) => b[0] >= 0 && b[2] <= width && b[3] <= floor), `and the three buttons are in the window${withBar ? ', above the player bar' : ''}`, { buttons: at.buttons, floor });
+      check(at.buttons.length === 3 && at.buttons.every((b) => b[0] >= 0 && b[1] >= at.label[3] && b[2] <= width && b[3] <= floor), `and the three buttons are in the window${withBar ? ', above the player bar' : ''}`, { buttons: at.buttons, floor });
     }
     if (withBar) return;
     // Again, with a song of the last visit in the player bar.
@@ -770,7 +772,7 @@ async function main() {
   const db = new PrismaClient({ datasourceUrl: DB_URL });
   for (const [id, title, from] of [['keys-album', 'Keys Album', 1], ['other-album', 'Other Album', 5]]) {
     await db.feed.create({
-      data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: id, originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', v4vValue: value, funding: [{ url: 'https://example.com/support', message: 'Support' }], lastFetched: new Date(), updatedAt: new Date() },
+      data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: id, originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', v4vValue: value, funding: [{ url: 'https://example.com/support', message: 'Support' }, { url: 'https://example.com/shop', message: 'Shop' }], lastFetched: new Date(), updatedAt: new Date() },
     });
     await db.track.createMany({
       data: [0, 1, 2].map((n) => ({
@@ -781,7 +783,7 @@ async function main() {
     });
   }
   // An album that nobody can pay, with an artist on the feed only.
-  await db.feed.create({ data: { id: 'plain-album', title: 'Plain Album', artist: 'Plain Band', type: 'album', medium: 'music', guid: 'plain-album', originalUrl: 'https://feeds.example.com/plain-album.xml', status: 'active', lastFetched: new Date(), updatedAt: new Date() } });
+  await db.feed.create({ data: { id: 'plain-album', title: 'Plain Album', artist: 'Plain Band', type: 'album', medium: 'music', guid: 'plain-album', originalUrl: 'https://feeds.example.com/plain-album.xml', status: 'active', funding: [{ url: 'https://example.com/plain', message: 'Support' }], lastFetched: new Date(), updatedAt: new Date() } });
   await db.track.createMany({ data: [1, 2, 3].map((n) => ({ id: `plain-album-${n}`, guid: `plain-album-${n}`, title: `Plain Song ${n}`, feedId: 'plain-album', audioUrl: songUrl(n + 6), duration: SECONDS, trackOrder: n, updatedAt: new Date(), ...(n === 3 && { startTime: 60, endTime: 120 } /* a part of a longer file */) })) });
   await db.favoriteAlbum.create({ data: { sessionId: SESSION, feedId: 'keys-album' } });
   await db.favoriteTrack.create({ data: { sessionId: SESSION, trackId: 'keys-album-2' } });

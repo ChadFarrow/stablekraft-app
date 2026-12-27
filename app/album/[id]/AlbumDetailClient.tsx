@@ -731,7 +731,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
   const desktopShare = (
     <ShareButton
       feedId={albumId}
-      className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal !text-gray-900 !px-4 !py-3 !text-sm flex-shrink-0 self-stretch"
+      className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal !text-gray-900 !px-4 max-xl:!px-3 !py-3 !text-sm flex-shrink-0 self-stretch"
       size="sm"
       showLabel
     />
@@ -1035,20 +1035,21 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
             <div className="pt-3 lg:pt-4 lg:flex-shrink-0">
               {/* Lightning Boost Button - only show if v4v data exists.
                   Desktop only: mobile carries Boost in the action row above. */}
-              {/* Boost, Support and Share fit one line at 1024 with the smaller sides. */}
+              {/* One line at 1024 too, or the artist's name goes out of the card: smaller sides below xl,
+                  and the text without a payment breaks inside its box. */}
               {checkHasV4V(album) ? (
-                <div className="hidden lg:flex flex-wrap items-center gap-2 max-xl:[&>*]:!px-3">
+                <div className="hidden lg:flex flex-wrap items-center gap-2">
                   <BoostButton
                     {...albumBoostProps}
-                    className="flex items-center gap-2 px-6 py-3 text-base"
+                    className="flex items-center gap-2 px-6 max-xl:!px-3 py-3 text-base"
                   />
                   <FundingButton funding={album.funding} variant="button" />
                   {desktopShare}
                   {extraAlbumActions}
                 </div>
               ) : (
-                <div className="hidden lg:flex flex-wrap items-center gap-2 [&>*]:!px-3">
-                  <div className="py-3 bg-gray-800/50 rounded-lg text-gray-400 text-sm">
+                <div className="hidden lg:flex flex-wrap items-center gap-2">
+                  <div className="flex-1 max-w-max self-stretch min-h-[48px] flex items-center px-2 xl:px-3 bg-gray-800/50 rounded-lg text-gray-400 text-sm leading-tight">
                     No Lightning payment info
                   </div>
                   <FundingButton funding={album.funding} variant="button" />

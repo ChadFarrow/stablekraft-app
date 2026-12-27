@@ -20,7 +20,7 @@ export default function PersonAvatar({ src, size = 40 }: { src?: string | null; 
   const onError = useCallback(() => setFailed(src || undefined), [src]); // one identity between renders: lib/image-fallback.ts
   const { box, icon } = SIZES[size];
 
-  if (!src || src === failed) {
+  if (!src || typeof src !== 'string' || src === failed) { // a profile can hold anything
     return (
       <div data-avatar="none" className={`${box} rounded-full flex-shrink-0 bg-gray-700 flex items-center justify-center`}>
         <User className={`${icon} text-gray-300`} aria-hidden />

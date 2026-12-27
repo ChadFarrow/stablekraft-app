@@ -163,11 +163,12 @@ export default function RadioPlayer() {
         </div>
 
         {/* The rest stands in the middle of the room that is left. Of its rows only the cover gives way:
-            this screen does not scroll, so in a low window a fixed cover pushes the buttons out of it. */}
-        <div className="flex-1 min-h-0 w-full max-w-sm flex flex-col justify-center pt-4">
+            this screen does not scroll, so in a low window a fixed cover pushes the buttons out of it.
+            A phone on its side (up to 500px) has no room for a cover: it goes, and the gaps get small. */}
+        <div className="flex-1 min-h-0 w-full max-w-sm flex flex-col justify-center pt-4 [@media(max-height:500px)]:pt-1">
         {/* Album Art */}
         <div
-          className="w-full min-h-0 mb-8 flex items-center justify-center"
+          className="w-full min-h-0 mb-8 flex items-center justify-center [@media(max-height:500px)]:hidden"
           style={{ flex: '0 1 min(24rem, 100vw - 4rem)', containerType: 'size' }}
         >
           <img
@@ -184,12 +185,12 @@ export default function RadioPlayer() {
         </div>
 
         {/* Track Info */}
-        <div className="flex-shrink-0 w-full text-center mb-8">
+        <div className="flex-shrink-0 w-full text-center mb-8 [@media(max-height:500px)]:mb-2">
           <div className="overflow-hidden">
             <Link href={generateAlbumHref(currentPlayingAlbum)} className="underline decoration-1 underline-offset-4 hover:decoration-2">
               <h1
                 ref={titleRef}
-                className={`text-2xl font-bold mb-2 whitespace-nowrap ${titleOverflows ? 'animate-marquee' : ''}`}
+                className={`text-2xl font-bold mb-2 [@media(max-height:500px)]:mb-0 whitespace-nowrap ${titleOverflows ? 'animate-marquee' : ''}`}
               >
                 {currentTrack.title || 'Unknown Track'}
                 {titleOverflows && (
@@ -207,7 +208,7 @@ export default function RadioPlayer() {
         </div>
 
         {/* Progress Bar */}
-        <div className="flex-shrink-0 w-full mb-8">
+        <div className="flex-shrink-0 w-full mb-8 [@media(max-height:500px)]:mb-2">
           <div
             className="relative h-1 rounded-full"
             style={{ backgroundColor: `${contrastColors.textColor}30` }}
@@ -261,7 +262,7 @@ export default function RadioPlayer() {
           <button
             aria-label={isPlaying ? 'Pause' : 'Play'}
             onClick={isPlaying ? pause : resume}
-            className="p-6 rounded-full transition-all duration-200 hover:scale-105 active:scale-95 shadow-lg"
+            className="p-6 [@media(max-height:500px)]:p-3 rounded-full transition-all duration-200 hover:scale-105 active:scale-95 shadow-lg"
             style={{
               backgroundColor: contrastColors.textColor,
               boxShadow: `0 8px 25px rgba(0,0,0,0.3)`
