@@ -123,6 +123,7 @@ async function refresh() {
   const fresh = `${PATHS.dump}.new`;
   // Not in a `finally`: fail() ends the process, which skips one, and a dump of real data stayed behind.
   process.once('exit', () => fs.rmSync(fresh, { force: true }));
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(s, () => process.exit(130)); // or Ctrl-C skips 'exit'
   console.log('Reading the real database once (read-only) …');
   const madeAt = new Date().toISOString();
   try {

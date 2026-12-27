@@ -38,10 +38,11 @@ live site over HTTP), so the lock stops no job.
   the copy is taken over only when every table is equal. `-- reset` undoes what tests changed, with no read of the real one.
 - **The relays are not a copy.** With a real account signed in, an old copy publishes its old favorites over the real kind:10333
   list, and the live site then takes them over: a removed favorite comes back, and after a `reset` new ones go away. So `npm run dev`
-  uses the local relay only, as `dev:isolated` does (with no `npm run relay` it publishes nothing). `-- --real-relays` is the switch;
-  use it with a throwaway key. A build has its relays in it: for `start:local`, build with
-  `NEXT_PUBLIC_NOSTR_RELAYS=ws://127.0.0.1:7777`, else it warns. A phone signer (NIP-46) needs a real relay to pair. **Follow and
-  Edit profile are not covered:** the server sends those two to the account's own relays, in `dev:isolated` too.
+  uses the local relay only, as `dev:isolated` does. `RelayManager.publish` (`lib/nostr/relay.ts`) holds back every event of such a
+  build from any other relay, in the browser and on the server; with no `npm run relay` nothing is published. It still READS real
+  relays, and a phone signer (NIP-46) is still asked over them. **A throwaway key is the safe way in all of them,** and the only
+  way with `-- --real-relays`, the switch to the real ones. A build has its relays in it: for `start:local`, build with
+  `NEXT_PUBLIC_NOSTR_RELAYS=ws://127.0.0.1:7777`, else it warns. A phone signer needs a real relay to pair (`--real-relays`).
 - **It holds data of real people.** It stays in `~/.local/share/stablekraft-db` (mode 700, out of Time Machine). Never in git, a PR, a
   log, a chat or on another machine; Chad decided on 2026-12-27 that it lives on the Mac mini.
 - **Postgres 17 runs only while a command uses it** (127.0.0.1:5447, a password of its own), also when that command was killed

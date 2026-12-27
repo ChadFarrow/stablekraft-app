@@ -148,7 +148,7 @@ export function keeperPid() {
     const pid = Number(fs.readFileSync(PATHS.keeper, 'utf8'));
     if (!pid || !alive(pid)) return null;
     // After a crash another program can have this number.
-    return spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.includes('keeper.mjs') ? pid : null;
+    return spawnSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.includes('keeper.mjs') ? pid : null;
   } catch {
     return null;
   }
@@ -214,7 +214,7 @@ export const LOCAL_RELAY = 'ws://127.0.0.1:7777'; // npm run relay
  */
 export function relaysFor(given, realRelaysAsked) {
   const list = (given || '').split(',').map((r) => r.trim()).filter(Boolean);
-  const local = list.length > 0 && list.every((r) => /^wss?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\/?$/i.test(r));
+  const local = list.length > 0 && list.every((r) => /^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(r));
   return local || realRelaysAsked ? given : LOCAL_RELAY;
 }
 

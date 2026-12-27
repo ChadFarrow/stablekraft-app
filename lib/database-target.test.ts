@@ -64,13 +64,14 @@ test('a server never starts on the real database without the switch', () => {
   const none = run(['scripts/local-server.mjs', 'dev']);
   assert.equal(none.code, 1);
   assert.match(none.text, /no local copy[\s\S]*npm run db:copy/);
+  assert.match(none.text, /Nostr relays: ws:\/\/127\.0\.0\.1:7777 /);
   // The address itself is never in the text.
   assert.doesNotMatch(remote.text + none.text, /db\.example\.invalid|u:p@/);
 });
 
 test('a dev server on a copy publishes to the local relay only, unless the real ones are asked for', () => {
   assert.equal(relaysFor(undefined, false), LOCAL_RELAY);
-  for (const real of ['wss://relay.example.com', `${LOCAL_RELAY},wss://relay.example.com`, 'wss://127.0.0.1.nip.io', ' , ']) assert.equal(relaysFor(real, false), LOCAL_RELAY, real);
+  for (const real of ['wss://relay.example.com', `${LOCAL_RELAY},wss://relay.example.com`, 'wss://127.0.0.1.nip.io', 'ws://[::1]:7777', ' , ']) assert.equal(relaysFor(real, false), LOCAL_RELAY, real);
   assert.equal(relaysFor('ws://localhost:8888', false), 'ws://localhost:8888', 'another local relay stays');
   assert.equal(relaysFor(undefined, true), undefined, 'asked: the app takes its own list');
   assert.equal(relaysFor('wss://relay.example.com', true), 'wss://relay.example.com');

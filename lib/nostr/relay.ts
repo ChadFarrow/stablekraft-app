@@ -162,10 +162,17 @@ export class RelayManager {
    * Publish an event to all connected write relays
    * @param event - Nostr event
    * @returns Array of promises that resolve when published to each relay
+   *
+   * A build that is pointed at a local relay sends to that one only, whatever is
+   * connected. `resolvePublishRelays` was asked by the favorites list alone: the
+   * per-item favorites, the playlist, the status, the wallet backup and the server
+   * routes for Follow and Edit profile still added the account's real relays
+   * (found 2026-12-27). Every event of the app goes out here, so this holds for all.
    */
   async publish(event: any): Promise<PromiseSettledResult<any>[]> {
+    const isolated = configuredLocalRelays() !== null;
     const writeRelays = Array.from(this.configs.entries())
-      .filter(([_, config]) => config.write)
+      .filter(([url, config]) => config.write && (!isolated || isLoopbackRelay(url)))
       .map(([url]) => this.relays.get(url))
       .filter((relay): relay is Relay => relay !== undefined)
       // Skip relays whose WebSocket has closed between connect() and publish().
@@ -188,6 +195,8 @@ export class RelayManager {
    * `publish` sends to every connected relay and answers in its own order, which
    * is right for an event that should spread. It cannot say WHICH relay refused,
    * and for a NIP-46 request a relay the signer does not listen on is no success.
+   * Only signer requests come here, so a local build does not hold them back: a
+   * remote signer listens on real relays.
    */
   async publishTo(urls: string[], event: any): Promise<PromiseSettledResult<string>[]> {
     return Promise.allSettled(
@@ -279,6 +288,15 @@ export function relaysAreIsolated(): boolean {
   return relays.length > 0 && relays.every(isLoopbackRelay);
 }
 
+/**
+ * The relays of `NEXT_PUBLIC_NOSTR_RELAYS` when every one is on this machine, else null.
+ * Right on the SERVER too, where `getDefaultRelays` does not read the variable.
+ */
+function configuredLocalRelays(): string[] | null {
+  const configured = (process.env.NEXT_PUBLIC_NOSTR_RELAYS ?? '').split(',').map((url) => url.trim()).filter(Boolean);
+  return configured.length > 0 && configured.every(isLoopbackRelay) ? configured : null;
+}
+
 function isLoopbackRelay(url: string): boolean {
   const u = url.toLowerCase();
   return u.includes('127.0.0.1') || u.includes('localhost');
@@ -338,8 +356,8 @@ const NOTE_RELAYS = [
  * relay (`npm run dev:isolated`) must not post a real note.
  */
 export function noteRelays(userRelays?: string[]): string[] {
-  const configured = (process.env.NEXT_PUBLIC_NOSTR_RELAYS ?? '').split(',').map((url) => url.trim()).filter(Boolean);
-  if (configured.length > 0 && configured.every(isLoopbackRelay)) return configured;
+  const local = configuredLocalRelays();
+  if (local) return local;
   // `wss://nos.lol/` in a listener's list is the same relay as `wss://nos.lol`.
   const bare = (url: string) => url.replace(/^(wss?:\/\/[^/]+)\/$/, '$1');
   return [...new Set([...filterReachableRelays(userRelays ?? []).map(bare), ...NOTE_RELAYS])];

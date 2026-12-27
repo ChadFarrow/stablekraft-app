@@ -270,7 +270,8 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
   production is unchanged and pinned by `relay-isolation.test.ts`. Three separate places stripped
   loopback URLs before that worked — `getDefaultRelays`, the publish union, and
   `RelayManager.connect` — and the third one failed *only* the publish while reads kept working, so
-  the symptom was "couldn't reach the relays" from a relay that was answering on the same URL.
+  the symptom was "couldn't reach the relays" from a relay that was answering on the same URL. Since 2026-12-27
+  `RelayManager.publish` itself holds back every event of such a build from a real relay: five other publishers added them.
 - **The real database: ask Chad first** (his rule since 2026-12-27: he curated it by hand over a long
   time). `npm run dev`, `dev:isolated` and `start:local` run on a LOCAL COPY since then. `.env.local` still names the
   real one, but a server that would use it stops (`lib/database-guard.ts`), also a bare `npx next dev`. The one switch is
