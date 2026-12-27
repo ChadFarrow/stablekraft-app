@@ -18,7 +18,7 @@
  *   lock     a jump and a Next on the lock screen: the same
  *   back     a jump back out of a part into talk: the talk pays the show, not the part that was left
  *   hidden   a jump on the lock screen of a phone that draws the page again only on the return: the
- *            parts that it went over are not paid, and those that were heard after it are
+ *            parts that it went over are not paid, and those that were heard before or after it are
  *   saved    Next when the episode was saved for offline while it played: the same
  *   part     a song that is a part of a longer file: one auto boost at the end of the part
  *   off      auto boost is not turned on: the end of a song pays nobody
@@ -338,6 +338,22 @@ const lanes = {
     await t.clear();
     await locked(() => t.media('seekto', { seekTime: 5 }));
     await t.nobody('a jump from part 3 back to part 1');
+    await locked(async () => { await later(42); await sleep(300); await t.media('seekto', { seekTime: 5 }); });
+    t.check(await t.heard('album band 900, album label 100, guest 540, host 100, own label 360'), 'part 3 is reached, and then a jump back to part 1: parts 1 and 2 were heard before it, and each is paid once', sum(await t.asked()));
+    await t.nobody('the return itself, after that,');
+    await locked(async () => { await later(12); await sleep(300); await t.media('seekto', { seekTime: 20 }); });
+    t.check(await t.heard('guest 540, host 100, own label 360'), 'the talk after part 1 is reached, and then a jump into part 2: part 1 is paid once', sum(await t.asked()));
+    await t.nobody('the return itself, after that,');
+    await t.start('/album/show', 'Show Five');
+    await sleep(1_000);
+    await locked(async () => {
+      await t.media('nexttrack');
+      t.check(await until(async () => !(await t.audio()).src.includes('Show%20Five') && (await t.audio()).playing, 8_000), 'Next in part 1 of Show Five goes to another episode', await t.audio());
+      await later(5);
+      await sleep(300);
+      await t.media('seekto', { seekTime: 1 });
+    });
+    await t.nobody('Next in part 1 of an episode, and a jump in the one after it,');
   },
   /** With a saved copy, the way back to the start waits for the file, and the old clock ticks once more. */
   async saved(t) {

@@ -147,9 +147,13 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
     time-split tracking starts anew at the new place: the part that was left is not paid, then or later. Until then a
     jump back into talk kept the part that was left, and paid its artist when the next part began; the talk's end pays
     the show, as after a jump forward. One exception: a jump from a part back into the talk right before it pays nothing
-    when that same part begins again (`left` in `inVtsGapRef`), because that talk was paid. `seek()` does this at once,
-    not only with the next render: behind a lock screen the page is drawn again on the return, and the check for missed
-    parts runs before that, so it paid each part that a jump went over.
+    when that same part begins again (`left` in `inVtsGapRef`), because as a rule that talk was heard on the way there.
+  - **Behind a lock screen the page can be drawn as late as the return, so a jump may not wait for the effect.** The
+    check for missed parts runs before the effect then, and it paid each part that a jump went over. So `seek()` moves the
+    tracking itself (`markJump`), and in this order: first pay the parts that were heard to their end since the page was
+    last drawn (`payHeardSegments`, the same as on the return), then start anew. Without the first step a rewind on the
+    lock screen took the boost of every song that was heard with the phone locked. A new listen (`newListen`) drops the
+    old song's tracking at once, for the same reason.
   `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the
   end; `one-song-album.test.ts` pins the shape and what `GET /api/tracks` must return for it.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
