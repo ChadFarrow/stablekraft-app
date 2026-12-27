@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { compressedJson } from '@/lib/compressed-json';
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
 
@@ -82,7 +83,14 @@ export async function GET(request: NextRequest) {
               title: true,
               artist: true,
               image: true,
-              type: true
+              type: true,
+              // Who a boost pays and which feed it names, for a song that has no split of its own
+              // (`payableSongAlbum`, lib/player/one-song-album.ts).
+              guid: true,
+              originalUrl: true,
+              v4vValue: true,
+              v4vRecipient: true,
+              persons: true
             }
           }
         }
@@ -90,7 +98,7 @@ export async function GET(request: NextRequest) {
       prisma.track.count({ where })
     ]);
     
-    return NextResponse.json({
+    return compressedJson(request, {
       tracks,
       pagination: {
         page,

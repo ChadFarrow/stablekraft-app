@@ -121,10 +121,21 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   row names that one feed: "Individual tracks" mixes feeds, and an album-wide feed there would name the wrong feed on
   the other songs' boosts (#259 to #264). `download-group-album.test.ts` asserts that the props Now Playing hands
   `BoostButton` from `/downloads` equal the album page's; `npm run e2e:downloads-boost` drives it in a browser.
-- **/library and /music-tracks hand the player names, and no payee** (2026-12-27, `lib/player/one-song-album.ts`). They
-  gave it only the address of the file (`playTrack(url)`, gone since), so the bar, Now Playing, the lock screen and the
-  Boost sheet said "Track" by "Unknown Artist". The album of one song has no track id and no value block on purpose:
-  Send stays off and AutoBoost skips the song, as before. `one-song-album.test.ts` pins that.
+- **A song from /library pays as it does from its album page; one from /music-tracks pays nobody** (2026-12-27,
+  `lib/player/one-song-album.ts`). Both pages gave the player only the address of the file (`playTrack(url)`, gone
+  since), so the bar, Now Playing, the lock screen and the Boost sheet said "Track" by "Unknown Artist", the sheet said
+  that a song with a split had none, and AutoBoost skipped it in silence. `/library` hands over `payableSongAlbum`: the
+  song's own split on the track, the split of its feed on the album, and what a boost names. `/music-tracks` hands over
+  `oneSongAlbum`: names only. Three rules for `payableSongAlbum`:
+  - **`album.id` is the id of the song, never of the feed.** The player tells one song from the next by the album's id
+    and the index (`trackKey` in `AudioContext`, `albumSessionKey`), and here the index is always 0. With the feed's id,
+    a listener who went from one episode to another paid the song of the part that they left.
+  - **The feed's split goes along also when the song has its own.** The show's share of a time split comes from the
+    album (`triggerChapterAutoBoost`, Now Playing); without it that share is not paid.
+  - **The first song's split never stands in for the album's.** `/api/albums/[slug]` does that (`Track[0]`), so from its
+    album page a song with no split, in a feed with no split, pays the first song's payees; from /library it pays nobody.
+  `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the
+  end; `one-song-album.test.ts` pins the shape and what `GET /api/tracks` must return for it.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
   button for this is off the bottom of the screen"). The title, the messages (`data-boost-status`: the error, the
   result, the fee note, the Nostr status, the keysend warning) and the buttons (`data-boost-actions`) are siblings of

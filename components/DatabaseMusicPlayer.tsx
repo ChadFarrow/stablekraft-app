@@ -6,7 +6,7 @@ import CurrentTrackMark from './CurrentTrackMark';
 import { useSeekBar } from '@/hooks/useSeekBar';
 import type { V4VValue } from '@/lib/v4v-utils';
 import { showPlaceholder } from '@/lib/image-fallback';
-import { oneSongAlbum, songArtist } from '@/lib/player/one-song-album';
+import { payableSongAlbum, songArtist, type PayableSongRow } from '@/lib/player/one-song-album';
 import {
   Play,
   Pause,
@@ -20,24 +20,11 @@ import {
   X
 } from 'lucide-react';
 
-interface Track {
-  id: string;
-  title: string;
+interface Track extends PayableSongRow {
   subtitle?: string;
-  artist?: string;
-  album?: string;
-  audioUrl: string;
   duration?: number;
-  image?: string;
   explicit: boolean;
   v4vValue?: V4VValue | null;
-  Feed?: {
-    id: string;
-    title: string;
-    artist?: string;
-    image?: string;
-    type: string;
-  };
 }
 
 interface SearchFilters {
@@ -113,7 +100,7 @@ export default function DatabaseMusicPlayer() {
       resume();
     } else {
       setCurrentTrack(track);
-      const success = await playAlbum(oneSongAlbum(track));
+      const success = await playAlbum(payableSongAlbum(track));
       if (!success) {
         console.error('Failed to play track');
       }
