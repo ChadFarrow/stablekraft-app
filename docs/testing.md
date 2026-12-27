@@ -12,6 +12,10 @@ it hides races of the test. Three ways out, in this order:
 3. **Run independent cases side by side**, each in a browser context of its own (storage) and with an account of its own.
    Each collects its lines (`AsyncLocalStorage`) and prints them at its end; a throw in a case is a red check.
 
+**A part that signs in starts with its own account and with `reset`.** In `e2e:signers` the part `item-first` left two rows
+in `favoriteTrack`, and `old-copy` used the same account: the page rightly published those two songs, and 7 checks went red
+(2026-12-27). Each part alone was green, so run all parts together before a merge.
+
 ## Skip a wait: `clock.skip(ms)` in place of `sleep(ms)`
 
 `scripts/page-clock.mjs` gives a page a clock that the script can move. It is the same file as in Boost Me Bitch, and
