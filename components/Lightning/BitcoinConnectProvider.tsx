@@ -57,6 +57,8 @@ interface BitcoinConnectContextType {
       remote_feed_guid?: string;
       album?: string;
       uuid?: string;
+      /** Experimental: post this boost to Nostr? Absent: no choice was shown (docs/lightning-overview.md). */
+      nostr?: boolean;
     },
     options?: WalletCallOptions
   ) => Promise<{ preimage?: string; error?: string; outcome?: 'unknown' }>;
@@ -899,6 +901,8 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       remote_feed_guid?: string;
       album?: string;
       uuid?: string;
+      /** Experimental: post this boost to Nostr? Absent: no choice was shown (docs/lightning-overview.md). */
+      nostr?: boolean;
     },
     options?: WalletCallOptions,
   ): Promise<{ preimage?: string; error?: string; outcome?: 'unknown' }> => {

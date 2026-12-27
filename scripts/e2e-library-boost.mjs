@@ -24,6 +24,8 @@
  *   off      auto boost is not turned on: the end of a song pays nobody
  *   skip     a song that is left before its end pays nobody
  *   segments /music-tracks hands over names only: no Send button, and no auto boost
+ *   nostr    the payment record says what the box "Post this boost to Nostr" showed at the press, and an
+ *            empty box sends nothing to Nostr: no signature, no request, no event. An auto boost says nothing
  *
  * The wallet is a stub that writes down what it is asked for, and pays nothing. Everything is on
  * loopback: a throwaway database, the standalone server of a PRODUCTION build, the songs over TLS:
@@ -41,6 +43,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { findChrome } from '../lib/probe-chrome.mjs';
+import { SESSION_COOKIE_NAME, signSession } from '../lib/auth/session.ts';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-library-boost-'));
@@ -61,6 +64,7 @@ const PGDATA =
 const CHROME = process.env.CHROME_PATH || findChrome();
 const MEDIA_PORT = PORT + 1;
 const APP = `http://127.0.0.1:${PORT}`;
+const SESSION_SECRET = crypto.randomBytes(48).toString('base64');
 const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
 const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION_ID || 'e2e'}-library-boost-${PORT}`);
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
@@ -128,11 +132,37 @@ const FEEDS = {
     // Talk up to 3 s, from 11 s to 14 s, and from 50 s.
     ['Show Six', 60, undefined, { valueTimeSplits: [part(3, 8, 90, 'own', 'Own Song'), part(14, 26, 100, 'album', 'Album Song'), part(40, 10, 100, 'part', 'Part Song')] }],
   ]],
+  choice: ['Choice Album', 'Choice Band', pays(['band', 60], ['guest', 40, 'acct-guest']), [['Choice Song', 90]]],
   part: ['Part Album', 'Part Band', pays(['part', 100]), [['Part First', 30], ['Part Song', 24, undefined, { startTime: 3, endTime: 9 }]]],
 };
 
 // Runs in the page before its own scripts: a wallet that writes down each call.
 function seed({ auto }) {
+  // `probe_signer`: signed in with an extension, whose signatures are not real. Everything that could
+  // take an event off the page is written down in `__nostr`, and no socket is a real one.
+  window.__nostr = [];
+  if (localStorage.getItem('probe_signer')) {
+    auto = false;
+    const pubkey = 'ab'.repeat(32);
+    localStorage.setItem('nostr_login_type', 'extension');
+    localStorage.setItem('nostr_user', JSON.stringify({ id: 'probe-user', nostrPubkey: pubkey, nostrNpub: 'npub1probe', displayName: 'Probe', loginType: 'extension', relays: [] }));
+    window.nostr = {
+      getPublicKey: async () => pubkey,
+      signEvent: async (event) => { window.__nostr.push(`signature of kind ${event.kind}`); return { ...event, pubkey, id: 'cd'.repeat(32), sig: 'ef'.repeat(64) }; },
+    };
+  }
+  window.WebSocket = class extends EventTarget {
+    constructor(url) { super(); this.url = url; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.tell('open', {}); }, 5); }
+    tell(type, more) { const e = Object.assign(new Event(type), more); this[`on${type}`]?.(e); this.dispatchEvent(e); }
+    send(text) {
+      const [verb, body] = JSON.parse(text);
+      if (verb === 'EVENT') window.__nostr.push(`event of kind ${body.kind} to a relay`);
+      const answer = verb === 'EVENT' ? ['OK', body.id, true, ''] : verb === 'REQ' ? ['EOSE', body] : null;
+      if (answer) setTimeout(() => this.tell('message', { data: JSON.stringify(answer) }), 5);
+    }
+    close() { this.readyState = 3; this.tell('close', {}); }
+  };
+  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
   localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: auto, autoBoostAmount: 1000 }));
   localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Extension', connectorType: 'extension.generic' }));
   window.__asked = [];
@@ -156,6 +186,7 @@ function seed({ auto }) {
     const says = JSON.parse(records['7629169'] || '{}');
     delete records['7629169'];
     window.__asked.push({ to: call?.destination ?? 'an invoice', sats: Number(call?.amount), records, says });
+    if (window.__refuse) throw new Error('FAILURE_REASON_NO_ROUTE');
     return { preimage: 'aa'.repeat(32) };
   };
   window.webln = {
@@ -180,6 +211,7 @@ const lanes = {
       t.check(sum(byHand) === hand, `${title} from ${from}, by hand: ${hand}`, sum(byHand));
       const atEnd = await t.toTheEnd(title);
       t.check(sum(atEnd) === end, `${title} from ${from}, at its end: ${end}`, sum(atEnd));
+      t.check(atEnd.every((r) => r.says.action === 'auto' && !('nostr' in r.says)), 'its record says nothing about Nostr: there was no box', atEnd.map((r) => r.says));
       got[from] = [whole(byHand), whole(atEnd)];
     }
     const [page, library] = Object.values(got);
@@ -400,9 +432,67 @@ const lanes = {
     await sleep(2_000);
     t.check(!(await t.audio()).playing && (await t.asked()).length === 0, 'and its end pays nobody', { ...(await t.audio()), asked: sum(await t.asked()) });
   },
+  /** The box, the record of each payment and the note say the same. The 2 sat fee goes over LNURL, so it shows the BoostBox record. */
+  async nostr(t) {
+    const box = () => t.page.evaluate(() => { const b = document.querySelector('#postToNostr'); return b && `${b.checked ? 'ticked' : 'empty'}${b.disabled ? ', grey' : ''}`; });
+    const tick = () => t.page.evaluate(() => document.querySelector('#postToNostr').click());
+    /** Press Send: `want` in each record, and what went to Nostr after the press. */
+    const press = async (what, want, { fee = true, atPress } = {}) => {
+      await t.clear();
+      const [boxes, posts] = [t.boostbox.length, t.nostrPosts.length];
+      await t.page.evaluate(() => { window.__nostr = []; });
+      await t.send(atPress);
+      const rows = await t.settled();
+      t.check(sum(rows) === 'band 600, guest 400', `${what}: both payees are asked for`, sum(rows));
+      t.check(rows.every((r) => r.says.nostr === want), `${what}: each payment says "nostr": ${want}`, rows.map((r) => r.says.nostr ?? 'nothing'));
+      t.check(rows.every((r) => r.says.sender_name && r.says.episode === 'Choice Song' && r.says.remote_item_guid === 'item-Choice Song'), 'and still the name and the song', rows.map((r) => r.says));
+      if (fee) {
+        await until(() => t.boostbox.length > boxes, 8_000);
+        const stored = t.boostbox.slice(boxes);
+        t.check(stored.length === 1 && stored[0].nostr === want, `the BoostBox record of the fee says "nostr": ${want}`, stored);
+      }
+      await sleep(1_500);
+      return { page: await t.page.evaluate(() => window.__nostr), posts: t.nostrPosts.slice(posts) };
+    };
+    const silent = (went) => t.check(went.page.length === 0 && went.posts.length === 0, 'nothing went to Nostr: no signature, no event, no request', went);
+    const posted = (went) => t.check(went.page.join() === 'signature of kind 1' && went.posts.join() === 'POST /api/nostr/boost', 'one note is signed, and goes to the server once', went);
+
+    await t.start('/album/choice', 'Choice Song');
+    await t.sheet();
+    await t.amount();
+    t.check((await box()) === 'empty, grey', 'signed out: the box is empty and grey', await box());
+    silent(await press('signed out', false));
+
+    // The account has no row in the database, so the server refuses the note and opens no relay.
+    await t.page.setCookie({ name: SESSION_COOKIE_NAME, value: signSession('probe-user', true, SESSION_SECRET, Date.now() - 1_000), url: APP });
+    await t.page.evaluate(() => localStorage.setItem('probe_signer', '1'));
+    await t.start('/album/choice', 'Choice Song');
+    await t.sheet();
+    await t.amount();
+    await until(async () => (await box()) === 'ticked', 10_000);
+    t.check((await box()) === 'ticked', 'signed in: the box is ticked', await box());
+    await tick();
+    t.check((await box()) === 'empty', 'a click makes it empty', await box());
+    await t.page.evaluate(() => { window.__refuse = true; });
+    silent(await press('empty box, the wallet refuses', false, { fee: false }));
+    silent(await press('the same again (a retry)', false, { fee: false }));
+    await tick();
+    silent(await press('then ticked, the wallet still refuses', true, { fee: false }));
+    await tick();
+    await t.page.evaluate(() => { window.__refuse = false; });
+    // The value at the press counts: a click on the box right after it changes nothing for this boost.
+    silent(await press('empty again, and the box is ticked right after the press', false, { atPress: '#postToNostr' }));
+
+    await t.start('/album/choice', 'Choice Song');
+    await t.sheet();
+    await t.amount();
+    await until(async () => (await box()) === 'ticked', 10_000);
+    t.check((await box()) === 'ticked', 'the page keeps the choice: the box is ticked', await box());
+    posted(await press('ticked, and made empty right after the press', true, { atPress: '#postToNostr' }));
+  },
 };
 /** lane → the sizes it runs at. The long ones first, so that the last page does not wait for them. */
-const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
+const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], nostr: ['phone'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
@@ -411,6 +501,12 @@ async function openLane(browser, name, size) {
   await page.evaluateOnNewDocument(seed, { auto: name !== 'off' });
   const outside = [];
   page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1' && r.resourceType() !== 'image') outside.push(r.url()); });
+  const [boostbox, nostrPosts] = [[], []];
+  page.on('request', (r) => {
+    const { pathname } = new URL(r.url());
+    if (pathname === '/api/lightning/boostbox') boostbox.push(JSON.parse(r.postData() || '{}'));
+    if (pathname.startsWith('/api/nostr/') && r.method() !== 'GET') nostrPosts.push(`${r.method()} ${pathname}`);
+  });
   const cdp = await page.createCDPSession();
   await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   const out = [];
@@ -421,7 +517,7 @@ async function openLane(browser, name, size) {
   };
   const SHEET = '[role="dialog"][aria-labelledby="sk-boost-title"]';
   const t = {
-    page, check,
+    page, check, boostbox, nostrPosts,
     audio: () => page.evaluate(() => {
       const all = [...document.querySelectorAll('audio')];
       const el = all.find((a) => !a.paused) || all.find((a) => a.src);
@@ -460,18 +556,27 @@ async function openLane(browser, name, size) {
       await sleep(700); // it can still look up the split
       if (process.env.E2E_SHOTS) await page.screenshot({ path: path.join(process.env.E2E_SHOTS, `${name}-from-${t.from}-${size}.png`) });
     },
-    /** 1,000 sats by hand from Now Playing. Returns what the wallet was asked for. */
-    async boost() {
-      await t.clear();
-      await t.sheet();
+    /** 1,000 sats in the open sheet. */
+    async amount() {
       await page.evaluate((s) => {
         const el = document.querySelector(`${s} input[placeholder="Enter amount in sats"]`);
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '1000');
         el.dispatchEvent(new Event('input', { bubbles: true }));
       }, SHEET);
       await sleep(200);
-      const sent = await page.evaluate((s) => { const b = [...document.querySelectorAll(`${s} button`)].find((e) => e.textContent.trim() === 'Send 1000 sats' && !e.disabled); b?.click(); return !!b; }, SHEET);
+    },
+    /** Press Send, and `also` (a selector) in the same moment. */
+    async send(also) {
+      const sent = await page.evaluate((s, more) => { const b = [...document.querySelectorAll(`${s} button`)].find((e) => e.textContent.trim() === 'Send 1000 sats' && !e.disabled); b?.click(); if (b && more) document.querySelector(more).click(); return !!b; }, SHEET, also);
       if (!sent) check(false, 'the sheet offers "Send 1000 sats"', await page.evaluate((s) => document.querySelector(s)?.innerText, SHEET));
+      return sent;
+    },
+    /** 1,000 sats by hand from Now Playing. Returns what the wallet was asked for. */
+    async boost() {
+      await t.clear();
+      await t.sheet();
+      await t.amount();
+      const sent = await t.send();
       const rows = sent ? await t.settled() : [];
       await t.clear();
       return rows;
@@ -582,7 +687,7 @@ async function main() {
     stdio: ['ignore', log, log],
     env: {
       ...process.env, NODE_ENV: 'production', PORT: String(PORT), HOSTNAME: '127.0.0.1', DATABASE_URL: DB_URL,
-      ADMIN_SECRET: crypto.randomBytes(24).toString('hex'), SESSION_SECRET: crypto.randomBytes(48).toString('base64'),
+      ADMIN_SECRET: crypto.randomBytes(24).toString('hex'), SESSION_SECRET,
       // No socket beyond this machine: the server of a test posts nothing to a public host.
       NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
     },

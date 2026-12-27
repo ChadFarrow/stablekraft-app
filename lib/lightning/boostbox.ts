@@ -38,6 +38,8 @@ export interface BoostBoxPayload {
   sender_id?: string;
   sender_npub?: string;
   boost_link?: string;
+  /** Experimental: the person's choice about Nostr, as in the keysend record. BoostBox stores a field that it does not know. */
+  nostr?: boolean;
 }
 
 export interface BoostBoxResponse {
@@ -85,6 +87,7 @@ function mapHelipadToBoostBox(
     sender_id: helipadMetadata.sender_npub,
     sender_npub: helipadMetadata.sender_npub,
     boost_link: helipadMetadata.boost_link,
+    nostr: helipadMetadata.nostr,
   };
 }
 
