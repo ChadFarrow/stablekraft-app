@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
+import { hiddenCopyIds } from '@/lib/fuzzy-search';
+import { listedSongWhere, songsPerPage } from '@/lib/catalog/listed-songs';
 
 // GET /api/tracks - List tracks with search and filters
 export async function GET(request: NextRequest) {
@@ -18,7 +20,7 @@ export async function GET(request: NextRequest) {
 
     // Pagination
     const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '50');
+    const limit = songsPerPage(searchParams.get('limit'));
     const skip = (page - 1) * limit;
     
     // Sorting
@@ -38,9 +40,12 @@ export async function GET(request: NextRequest) {
       ];
     }
     
-    // Filter by feed
+    // One feed by its id is not a list: the heart page and a download get the songs of any album.
+    // Everything else shows what the lists of albums show.
     if (feedId) {
       where.feedId = feedId;
+    } else {
+      Object.assign(where, listedSongWhere(await hiddenCopyIds()));
     }
     
     // Filter by artist

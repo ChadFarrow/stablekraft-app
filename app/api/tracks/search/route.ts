@@ -4,6 +4,7 @@ import { ApiCache } from '@/lib/api-utils';
 import { parseSearchQuery, normalizeQuery, buildFieldFilters } from '@/lib/search-utils';
 import { Prisma } from '@prisma/client';
 import { hiddenCopyIds } from '@/lib/fuzzy-search';
+import { listedSongWhere } from '@/lib/catalog/listed-songs';
 
 // Initialize cache instance
 const searchCache = new ApiCache();
@@ -81,11 +82,7 @@ export async function GET(request: NextRequest) {
     }
     
     // Combine conditions
-    // A feed whose <podcast:block> keeps it off StableKraft: its tracks are not shown.
-    // Nor are the songs of the hidden copy of an album that is on two hosts.
-    const whereConditions: any[] = [
-      searchConditions, typeFilter, { Feed: { blocked: false } }, { feedId: { notIn: await hiddenCopyIds() } },
-    ];
+    const whereConditions: any[] = [searchConditions, typeFilter, listedSongWhere(await hiddenCopyIds())];
     if (Object.keys(fieldFilters).length > 0) {
       whereConditions.push(fieldFilters);
     }
@@ -179,9 +176,7 @@ export async function POST(request: NextRequest) {
     } = body;
     
     // Build complex search query
-    // A feed whose <podcast:block> keeps it off StableKraft: its tracks are not shown.
-    // Nor are the songs of the hidden copy of an album that is on two hosts, unless the caller names the feed.
-    const where: any = { Feed: { blocked: false }, feedId: { notIn: await hiddenCopyIds() } };
+    const where: any = listedSongWhere(await hiddenCopyIds());
     
     // Text search
     if (query) {
@@ -195,7 +190,9 @@ export async function POST(request: NextRequest) {
     
     // Apply filters
     if (filters.feedIds && filters.feedIds.length > 0) {
+      // The caller names the feeds: any but one whose <podcast:block> keeps it off StableKraft.
       where.feedId = { in: filters.feedIds };
+      where.Feed = { blocked: false };
     }
     
     if (filters.artists && filters.artists.length > 0) {
