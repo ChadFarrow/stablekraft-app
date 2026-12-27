@@ -243,6 +243,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   of one `Feed.type` misses the copy to show when the two rows have different types: "New" lists `album` rows, and
   the new copy of "Live at the 606 club" is `music`. Tests: `self-hosted-first.test.ts`, `one-tile-per-feed.test.ts`,
   `npm run e2e:two-copies`.
+- **A list of songs leaves out the albums that every list leaves out** (`listedSongWhere` in
+  `lib/catalog/listed-songs.ts`, 2026-12-27): an active feed, not `markedDead`, not `blocked`, not on the blacklist, not
+  the hidden copy of a pair, and a song that plays. `GET /api/tracks` (`/library`: its rows, search and page count) had
+  no such condition and `/api/tracks/search` (the artists and albums that `/library` can filter by) had two of them, so
+  the page listed feeds that Chad hid and songs of our own test feed. **`?feedId=` does not ask it:** the heart page and a
+  download ask for one album, and an album that is in no list still opens, plays and pays (but a blocked one, whose page
+  refuses it). `limit` is 500 at most, which is what those two ask for. Not in the condition: the rules that some lists of
+  albums have by name (`isHenrikFlymanWavlakeMirror`, `isBowlAfterBowlPodcastEntry`, `musicShowOnly`). `/api/search`
+  still finds songs of a `markedDead` feed. Tests: `listed-songs.test.ts`, part 5 of `npm run e2e:two-copies`.
 - **Two publisher feeds with one GUID: the row with the GUID follows the new host only by a hand-kept list**
   (`PUBLISHER_HANDOVERS` in `lib/feeds/publisher-handover.ts`, 2026-12-21). `Feed.guid` is unique, so the second row's
   whole nightly update failed ("Unique constraint failed on the fields: (`guid`)") and it stayed in error for eight

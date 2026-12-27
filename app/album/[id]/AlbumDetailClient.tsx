@@ -107,6 +107,14 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
     }
     return album.tracks;
   }, [album?.tracks, filterParam]);
+  // The row of the song that plays. /library and /favorites play one song as an album of its own, so its
+  // place there says nothing about its place here.
+  const playingIndex = useMemo(() => {
+    const playing = currentPlayingAlbum?.title === album?.title ? currentPlayingAlbum?.tracks?.[globalTrackIndex] : undefined;
+    if (!playing || !album?.tracks) return -1;
+    const same = (t?: RSSAlbum['tracks'][number]) => !!t && t.url === playing.url && t.title === playing.title;
+    return same(album.tracks[globalTrackIndex]) ? globalTrackIndex : album.tracks.findIndex(same);
+  }, [album?.title, album?.tracks, currentPlayingAlbum, globalTrackIndex]);
   const { shouldPreventClick } = useScrollDetectionContext();
   const lightning = useLightning(); // Initialize Lightning context
 
@@ -718,6 +726,17 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
     funding: album.funding,
   };
 
+  // In the card's footer, which never scrolls away. In the text above it, a short window cut it off
+  // at the edge of the footer. A phone has Share in its action row.
+  const desktopShare = (
+    <ShareButton
+      feedId={albumId}
+      className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal !text-gray-900 !px-4 max-xl:!px-3 !py-3 !text-sm flex-shrink-0 self-stretch"
+      size="sm"
+      showLabel
+    />
+  );
+
   return (
     <div className="lg:fixed lg:inset-0 lg:z-[15]">
       {/* Background layer - fixed positioned to override global layout background */}
@@ -873,17 +892,6 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
               {album.explicit && <span className="bg-red-600 text-white px-2 py-1 rounded text-xs">EXPLICIT</span>}
             </div>
 
-            {/* Share Button - desktop keeps the labelled pill; mobile folds it into
-                the consolidated action row below. */}
-            <div className="hidden lg:flex items-center justify-start">
-              <ShareButton
-                feedId={albumId}
-                className="bg-stablekraft-teal/90 hover:bg-stablekraft-teal !text-gray-900"
-                size="sm"
-                showLabel
-              />
-            </div>
-
             {(album.summary || album.description) && (() => {
               const fullText = (album.summary || album.description || '').replace(/<[^>]*>/g, '');
               const charLimit = 200;
@@ -1027,21 +1035,25 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
             <div className="pt-3 lg:pt-4 lg:flex-shrink-0">
               {/* Lightning Boost Button - only show if v4v data exists.
                   Desktop only: mobile carries Boost in the action row above. */}
+              {/* One line at 1024 too, or the artist's name goes out of the card: smaller sides below xl,
+                  and the text without a payment breaks inside its box. */}
               {checkHasV4V(album) ? (
-                <div className="hidden lg:flex justify-start gap-2">
+                <div className="hidden lg:flex flex-wrap items-center gap-2">
                   <BoostButton
                     {...albumBoostProps}
-                    className="flex items-center gap-2 px-6 py-3 text-base"
+                    className="flex items-center gap-2 px-6 max-xl:!px-3 py-3 text-base"
                   />
                   <FundingButton funding={album.funding} variant="button" />
+                  {desktopShare}
                   {extraAlbumActions}
                 </div>
               ) : (
-                <div className="hidden lg:flex justify-start gap-2">
-                  <div className="px-6 py-3 bg-gray-800/50 rounded-lg text-gray-400 text-sm">
-                    No Lightning payment info available for this album
+                <div className="hidden lg:flex flex-wrap items-center gap-2">
+                  <div className="flex-1 max-w-max self-stretch min-h-[48px] flex items-center px-2 xl:px-3 bg-gray-800/50 rounded-lg text-gray-400 text-sm leading-tight">
+                    No Lightning payment info
                   </div>
                   <FundingButton funding={album.funding} variant="button" />
+                  {desktopShare}
                   {extraAlbumActions}
                 </div>
               )}
@@ -1143,7 +1155,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                   const originalIndex = album.tracks.findIndex(t => t === track);
                   const isUnavailable = track.status && track.status !== 'active';
                   const trackKey = track.guid || track.url || `${track.title}-${displayIndex}`;
-                  const isCurrent = globalTrackIndex === originalIndex && currentPlayingAlbum?.title === album?.title;
+                  const isCurrent = originalIndex === playingIndex;
                   // `aria-current` is on the button, where a screen reader lands, and not on the row as
                   // well. Always "Play": a press on the current track starts it again, it is no pause.
                   const playProps = {

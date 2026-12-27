@@ -5,6 +5,7 @@ import V4VMusicTrackList from '@/components/V4VMusicTrackList';
 import ITDVPlaylistAlbum from '@/components/ITDVPlaylistAlbum';
 import { ExtendedTrack } from '@/lib/track-adapter';
 import { useAudio } from '@/contexts/AudioContext';
+import { oneSongAlbum, type SongRow } from '@/lib/player/one-song-album';
 import { 
   Zap, 
   Database, 
@@ -19,7 +20,7 @@ import {
 export default function MusicSegmentsPage() {
   const [currentSegment, setCurrentSegment] = useState<ExtendedTrack | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
-  const { playTrack, isPlaying, pause, resume } = useAudio();
+  const { playAlbum, isPlaying, pause, resume } = useAudio();
 
   // Unified feed URLs - all segments are V4V-enabled
   const feedUrls = [
@@ -32,7 +33,8 @@ export default function MusicSegmentsPage() {
     
     if (segment.audioUrl) {
       try {
-        const success = await playTrack(segment.audioUrl, segment.startTime, segment.endTime);
+        // The API sends the rows of the database as they are, so the segment holds its `Feed` too.
+        const success = await playAlbum(oneSongAlbum(segment as unknown as SongRow));
         if (success) {
           console.log('✅ Segment started playing successfully');
         } else {

@@ -69,3 +69,4 @@ Note: "The N-places bug this file keeps describing" names `docs/catalog-data.md`
   playlist did it to the feed's own host, with its cover as the fallback of itself. A plain `<img>` with no `onError`
   shows a broken picture: Now Playing, `/library`, `/radio` and `/downloads` had none. A new place that shows a cover
   gets a lane in `npm run e2e:covers`, which counts the requests; `lib/image-fallback.test.ts` reads every file.
+  A person's picture is `components/PersonAvatar.tsx`: a dead one gives way to the outline of a person.

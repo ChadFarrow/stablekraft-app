@@ -22,6 +22,7 @@
     "e2e:wavlake-gate": "node scripts/e2e-wavlake-gate.mjs",
     "e2e:autoboost": "node scripts/e2e-autoboost-unpaid.mjs",
     "e2e:downloads-boost": "node scripts/e2e-downloads-boost.mjs",
+    "e2e:library-boost": "node scripts/e2e-library-boost.mjs",
     "e2e:two-copies": "node scripts/e2e-two-copies.mjs",
     "e2e:signal-wait": "node scripts/e2e-signal-wait.mjs",
     "e2e:keyboard": "node scripts/e2e-keyboard.mjs",

@@ -52,7 +52,7 @@ export function FundingButton({
   const look =
     variant === 'icon'
       ? 'flex items-center justify-center rounded-full bg-emerald-500 hover:bg-emerald-400 text-black shadow-lg active:scale-95 transition-transform flex-shrink-0'
-      : 'flex items-center gap-2 px-6 py-3 text-base rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold transition-colors flex-shrink-0';
+      : 'flex items-center gap-2 px-6 max-xl:px-3 py-3 text-base rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold transition-colors flex-shrink-0';
   const size = variant === 'icon' ? { width: 44, height: 44 } : undefined;
   const face = (
     <>

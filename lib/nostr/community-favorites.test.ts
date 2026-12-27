@@ -235,3 +235,9 @@ test('pickLatestProfiles keeps the newest kind-0 and survives bad JSON', () => {
   assert.equal(profiles.get(PK_A)?.avatar, 'p');
   assert.equal(profiles.get(PK_B), undefined);
 });
+
+test('pickLatestProfiles takes only text for a name, a picture and an address', () => {
+  const profile = (content: unknown) => pickLatestProfiles([ev({ kind: 0, content: JSON.stringify(content) })]).get(PK_A);
+  assert.deepEqual(profile({ display_name: { a: 1 }, name: 'Ann', picture: { src: null }, nip05: ['x'] }), { displayName: 'Ann', avatar: undefined, nip05: undefined });
+  assert.deepEqual(profile({ display_name: '', name: 7, picture: 'p' }), { displayName: undefined, avatar: 'p', nip05: undefined });
+});

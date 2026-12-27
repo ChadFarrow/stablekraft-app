@@ -214,7 +214,6 @@ interface AudioContextType {
 
   // Audio controls
   playAlbum: (album: RSSAlbum, trackIndex?: number) => Promise<boolean>;
-  playTrack: (audioUrl: string, startTime?: number, endTime?: number) => Promise<boolean>;
   playShuffledTrack: (index: number) => Promise<boolean>;
   shuffleAllTracks: () => Promise<boolean>;
   shuffleAlbums: (albums: RSSAlbum[]) => Promise<boolean>;
@@ -282,6 +281,24 @@ export const useAudioTime = (): AudioTimeContextType => {
   }
   return context;
 };
+
+type VtsSplit = NonNullable<RSSAlbum['tracks'][number]['valueTimeSplits']>[number];
+
+/** The VTS segment that plays at `time` (all of them, not just those with a remoteItem); null in the talk between them. */
+function segmentAt(splits: VtsSplit[], time: number) {
+  for (let i = splits.length - 1; i >= 0; i--) {
+    const s = splits[i];
+    if (time >= s.startTime && time < s.startTime + s.duration) {
+      return {
+        index: i,
+        feedGuid: s.remoteItem?.feedGuid,
+        itemGuid: s.remoteItem?.itemGuid,
+        remotePercentage: s.remotePercentage ?? 100
+      };
+    }
+  }
+  return null;
+}
 
 /**
  * A function identity that never changes, but always calls the LATEST closure.
@@ -559,10 +576,24 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   const prevVtsSegmentRef = useRef<{ index: number; feedGuid?: string; itemGuid?: string; remotePercentage: number } | null>(null);
   // Track which track the VTS detection is monitoring so we can reset on track change
   const prevVtsTrackKeyRef = useRef<string>('');
-  // Track when playback is in a gap between VTS segments (for boosting talk chapters)
-  const inVtsGapRef = useRef<{ enteredAt: number } | null>(null);
+  // Track when playback is in a gap between VTS segments (for boosting talk chapters). `left`: the
+  // segment that a jump left for this gap.
+  const inVtsGapRef = useRef<{ enteredAt: number; left?: number } | null>(null);
+  // Goes up when the listener starts the song anew or leaves it before its end. State, not a ref: it
+  // must reach the VTS effect in the same render as the clock at 0, or that jump pays the part that was left.
+  const [listenCount, setListenCount] = useState(0);
   // Suppress autoboost on manual seeks/chapter skips (only natural playback triggers boosts)
   const isManualSeekRef = useRef(false);
+  // Goes up with each jump, in the same render as the new clock. An effect of an older render still
+  // holds the old clock: it may run after the jump, and it would take the jump for listening.
+  const [jumpCount, setJumpCount] = useState(0);
+  const jumpCountRef = useRef(0);
+  /** Call it in the same step as `setCurrentTime` with the new place. */
+  const noteJump = () => {
+    isManualSeekRef.current = true;
+    jumpCountRef.current += 1;
+    setJumpCount(jumpCountRef.current);
+  };
 
   // Helper function to publish NIP-38 status (debounced)
   const publishNip38StatusDebounced = useCallback((action: 'play') => {
@@ -1087,6 +1118,19 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     triggerChapterAutoBoostRef.current = triggerChapterAutoBoost;
   }, [triggerChapterAutoBoost]);
 
+  /**
+   * The listener's clock jumped to `time`. A jump is no listening: the segment that was left is not
+   * paid, now or later, and what counts from here on is what plays from here.
+   */
+  const jumpInSegments = useCallback((splits: VtsSplit[], time: number) => {
+    const prev = prevVtsSegmentRef.current;
+    const gap = inVtsGapRef.current;
+    const here = segmentAt(splits, time);
+    prevVtsSegmentRef.current = here;
+    if (here) inVtsGapRef.current = null;
+    else if (prev || gap) inVtsGapRef.current = { enteredAt: time, left: prev ? prev.index : gap?.left };
+  }, []);
+
   // Detect VTS segment transitions and trigger chapter auto-boost for the outgoing segment
   useEffect(() => {
     if (!currentPlayingAlbum || currentTrackIndex < 0) {
@@ -1105,9 +1149,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       return;
     }
 
+    if (jumpCount !== jumpCountRef.current) return; // the draw of the jump is still to come
+
     // Reset VTS tracking when the track changes to prevent spurious boosts
     // from stale segment data left over from the previous track/episode
-    const trackKey = `${currentPlayingAlbum.id || ''}-${currentTrackIndex}`;
+    const trackKey = `${currentPlayingAlbum.id || ''}-${currentTrackIndex}-${listenCount}`;
     if (trackKey !== prevVtsTrackKeyRef.current) {
       prevVtsSegmentRef.current = null;
       prevVtsTrackKeyRef.current = trackKey;
@@ -1121,34 +1167,24 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       }
     }
 
-    // Find active VTS segment based on current playback position (track ALL segments, not just those with remoteItem)
-    let activeSegment: { index: number; feedGuid?: string; itemGuid?: string; remotePercentage: number } | null = null;
-    for (let i = splits.length - 1; i >= 0; i--) {
-      const s = splits[i];
-      if (currentTime >= s.startTime && currentTime < s.startTime + s.duration) {
-        activeSegment = {
-          index: i,
-          feedGuid: s.remoteItem?.feedGuid,
-          itemGuid: s.remoteItem?.itemGuid,
-          remotePercentage: s.remotePercentage ?? 100
-        };
-        break;
-      }
+    // A part that plays a second time after a signal wait was paid. The tick that
+    // passes the held place counts too: it may be the one that leaves a split that was paid.
+    const playedBefore = replayUntilRef.current > 0;
+    if (currentTime >= replayUntilRef.current) replayUntilRef.current = 0;
+
+    // A manual seek (chapter skip, progress bar, etc.) pays nothing: only natural playback does.
+    if (isManualSeekRef.current) {
+      isManualSeekRef.current = false;
+      jumpInSegments(splits, currentTime);
+      return;
     }
 
+    const activeSegment = segmentAt(splits, currentTime);
     const prev = prevVtsSegmentRef.current;
-
-    // Suppress autoboost on manual seeks (chapter skip, progress bar, etc.)
-    // but still update tracking refs so the next natural transition works correctly.
-    // The same for a part that plays a second time after a signal wait: it was paid. The tick that
-    // passes the held place counts too: it may be the one that leaves a split that was paid.
-    const isManualSeek = isManualSeekRef.current || replayUntilRef.current > 0;
-    isManualSeekRef.current = false;
-    if (currentTime >= replayUntilRef.current) replayUntilRef.current = 0;
 
     // Detect segment change by index (covers both song and non-song chapters)
     if (prev && activeSegment && prev.index !== activeSegment.index) {
-      if (!isManualSeek) {
+      if (!playedBefore) {
         const { enabled, amount } = autoBoostSettingsRef.current;
         if (enabled) {
           const prevSplit = splits[prev.index];
@@ -1172,7 +1208,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       const prevSplit = splits[prev.index];
       const prevSplitEnd = prevSplit.startTime + prevSplit.duration;
       if (currentTime >= prevSplitEnd) {
-        if (!isManualSeek) {
+        if (!playedBefore) {
           const { enabled, amount } = autoBoostSettingsRef.current;
           if (enabled) {
             const outgoingChapterTitle = chapters.find(ch => {
@@ -1186,15 +1222,16 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
             );
           }
         }
-        // Always update tracking refs regardless of manual seek
+        // Always update tracking refs, also when nothing is paid
         prevVtsSegmentRef.current = null;
         inVtsGapRef.current = { enteredAt: currentTime };
       }
     }
 
-    // Detect when playback re-enters a VTS segment from a gap — boost the outgoing talk chapter
+    // Detect when playback re-enters a VTS segment from a gap — boost the outgoing talk chapter.
+    // Not when a jump back led from this segment into the talk before it: as a rule that talk was heard.
     if (activeSegment && !prev && inVtsGapRef.current) {
-      if (!isManualSeek) {
+      if (!playedBefore && inVtsGapRef.current.left !== activeSegment.index) {
         const { enabled, amount } = autoBoostSettingsRef.current;
         if (enabled) {
           const gapTime = inVtsGapRef.current.enteredAt;
@@ -1222,7 +1259,28 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     if (activeSegment) {
       prevVtsSegmentRef.current = activeSegment;
     }
-  }, [currentTime, currentPlayingAlbum, currentTrackIndex, chapters, triggerChapterAutoBoost]);
+  }, [currentTime, currentPlayingAlbum, currentTrackIndex, listenCount, jumpCount, chapters, triggerChapterAutoBoost, jumpInSegments]);
+
+  /** Pay the segments `from` up to, but without, `to`, one after the other: they were heard while the page was not drawn. */
+  const payHeardSegments = useCallback(async (splits: VtsSplit[], from: number, to: number) => {
+    const { enabled, amount } = autoBoostSettingsRef.current;
+    if (!enabled || !currentPlayingAlbum) return;
+    for (const segment of splits.slice(from, to)) {
+      const chapterTitle = chapters.find(ch => {
+        const chEnd = ch.endTime ?? Infinity;
+        return segment.startTime >= ch.startTime && segment.startTime < chEnd;
+      })?.title;
+
+      await triggerChapterAutoBoost(
+        segment.remoteItem?.feedGuid || '',
+        segment.remoteItem?.itemGuid || '',
+        currentPlayingAlbum,
+        amount || 50,
+        segment.remotePercentage ?? 100,
+        chapterTitle
+      );
+    }
+  }, [currentPlayingAlbum, chapters, triggerChapterAutoBoost]);
 
   // Foreground resume: detect missed VTS chapter transitions while backgrounded.
   // iOS throttles JS when backgrounded, so currentTime updates stop and chapter
@@ -1237,8 +1295,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (signalWait.active || heldPlaceRef.current || clockHeldRef.current) return;
       if (replayUntilRef.current > 0) return; // that part plays a second time, and it was paid
 
-      const { enabled, amount } = autoBoostSettingsRef.current;
-      if (!enabled) return;
+      if (!autoBoostSettingsRef.current.enabled) return;
       if (!currentPlayingAlbum || currentTrackIndex < 0) return;
 
       const track = currentPlayingAlbum.tracks[currentTrackIndex];
@@ -1257,66 +1314,26 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
       // Use index-based tracking to find missed segments
       const prevIdx = prev.index;
-      // Find current active segment
-      let currentIdx = -1;
-      for (let i = splits.length - 1; i >= 0; i--) {
-        const s = splits[i];
-        if (now >= s.startTime && now < s.startTime + s.duration) {
-          currentIdx = i;
-          break;
-        }
-      }
+      const current = segmentAt(splits, now);
 
-      // If currentIdx < 0, playback may have moved past all VTS segments while backgrounded
+      // If there is no current segment, playback may have moved past all VTS segments while backgrounded
       // In that case, boost all segments from prev to the end (inclusive)
       const lastSplit = splits[splits.length - 1];
-      const lastSplitEnd = lastSplit.startTime + lastSplit.duration;
-      const pastAllSegments = currentIdx < 0 && now >= lastSplitEnd;
+      const pastAllSegments = !current && now >= lastSplit.startTime + lastSplit.duration;
 
-      if (!pastAllSegments && (currentIdx < 0 || currentIdx <= prevIdx)) return;
+      if (!pastAllSegments && (!current || current.index <= prevIdx)) return;
 
-      // Collect all segments between prev (inclusive) and current (exclusive),
+      // All segments between prev (inclusive) and current (exclusive),
       // or all remaining segments if we're past the end
-      const endIdx = pastAllSegments ? splits.length : currentIdx;
-      const missedSegments = splits.slice(prevIdx, endIdx);
+      const endIdx = current ? current.index : splits.length;
+      if (endIdx <= prevIdx) return;
 
-      if (missedSegments.length === 0) return;
+      console.log(`📱 Foreground resume: ${endIdx - prevIdx} missed chapter auto-boost(s)${pastAllSegments ? ' (past all segments)' : ''}`);
+      void payHeardSegments(splits, prevIdx, endIdx);
 
-      console.log(`📱 Foreground resume: ${missedSegments.length} missed chapter auto-boost(s)${pastAllSegments ? ' (past all segments)' : ''}`);
-
-      // Boost each missed segment sequentially (fire and forget)
-      const boostMissed = async () => {
-        for (const segment of missedSegments) {
-          const chapterTitle = chapters.find(ch => {
-            const chEnd = ch.endTime ?? Infinity;
-            return segment.startTime >= ch.startTime && segment.startTime < chEnd;
-          })?.title;
-
-          await triggerChapterAutoBoost(
-            segment.remoteItem?.feedGuid || '',
-            segment.remoteItem?.itemGuid || '',
-            currentPlayingAlbum,
-            amount || 50,
-            segment.remotePercentage ?? 100,
-            chapterTitle
-          );
-        }
-      };
-      boostMissed();
-
-      if (pastAllSegments) {
-        // Clear prev so the normal VTS effect doesn't re-trigger
-        prevVtsSegmentRef.current = null;
-      } else {
-        // Update the prev ref to the current segment so the normal effect doesn't double-boost
-        const currentSplit = splits[currentIdx];
-        prevVtsSegmentRef.current = {
-          index: currentIdx,
-          feedGuid: currentSplit?.remoteItem?.feedGuid,
-          itemGuid: currentSplit?.remoteItem?.itemGuid,
-          remotePercentage: currentSplit?.remotePercentage ?? 100
-        };
-      }
+      // Past the end: clear prev so the normal VTS effect doesn't re-trigger. Else the current
+      // segment, so that it doesn't double-boost.
+      prevVtsSegmentRef.current = current;
     };
 
     document.addEventListener('visibilitychange', handleVisibilityForChapterBoost);
@@ -1325,7 +1342,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       document.removeEventListener('visibilitychange', handleVisibilityForChapterBoost);
       window.removeEventListener('pageshow', handleVisibilityForChapterBoost);
     };
-  }, [currentPlayingAlbum, currentTrackIndex, chapters, triggerChapterAutoBoost]);
+  }, [currentPlayingAlbum, currentTrackIndex, payHeardSegments]);
 
   // Detect iOS devices - Web Audio interferes with background playback on iOS
   const isIOSDevice = useCallback(() => {
@@ -1551,15 +1568,8 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         navigator.mediaSession.setActionHandler('seekbackward', null);
         navigator.mediaSession.setActionHandler('seekforward', null);
         navigator.mediaSession.setActionHandler('seekto', (details) => {
-          if (details.seekTime != null) {
-            // Use the active audio element (may be the ping-pong B element on Android)
-            const el = getActiveAudioEl();
-            if (signalWait.active || heldPlaceRef.current) {
-              seekRef.current?.(details.seekTime);
-            } else if (el) {
-              el.currentTime = details.seekTime;
-            }
-          }
+          // Through seek(): it marks the jump, or a jump over the end of a VTS segment pays that segment.
+          if (details.seekTime != null) seekRef.current?.(details.seekTime);
         });
 
         // Set initial playback state to 'none' - will be updated when playback starts
@@ -1586,13 +1596,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
           case 'pause': pauseRef.current?.(); break;
           case 'next': playNextTrackRef.current?.(); break;
           case 'previous': playPreviousTrackRef.current?.(); break;
-          case 'seekto': {
-            const el = getActiveAudioEl();
-            if (ev.seekTo == null) break;
-            if (signalWait.active || heldPlaceRef.current) seekRef.current?.(ev.seekTo / 1000);
-            else if (el) el.currentTime = ev.seekTo / 1000; // ms → s
+          case 'seekto':
+            if (ev.seekTo != null) seekRef.current?.(ev.seekTo / 1000); // ms → s
             break;
-          }
         }
       })
     ).then((h) => { handle = h; }).catch(() => {});
@@ -2358,7 +2364,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
   const showPlace = (position: number) => {
     // A jump is not a segment that was played to its end (the VTS effect reads this flag).
-    if (Math.abs(currentTimeRef.current - position) > 1) isManualSeekRef.current = true;
+    if (Math.abs(currentTimeRef.current - position) > 1) noteJump();
     currentTimeRef.current = position;
     lastNonZeroPositionRef.current = position;
     setCurrentTime(position);
@@ -4049,6 +4055,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       if (!el) return;
       try { el.removeAttribute('src'); el.load(); } catch { /* best effort */ }
     };
+    // pause() sends one more timeupdate. A saved copy is awaited below, so that tick would find the old
+    // song still loaded and put the old clock back after the rewind: a VTS segment change, a payment.
+    clearElement(active);
 
     // Video/HLS: don't try to cue. Tear the video element down so the next play
     // cold-starts through playAlbum, which knows how to set HLS up again.
@@ -4099,8 +4108,13 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
   };
 
+  /** The song came to its end by itself. Everything else that starts or stops a song left the one before. */
+  const songEnded = () =>
+    trackEndProcessedRef.current || !!(isVideoMode ? videoRef.current : getActiveAudioEl())?.ended;
+
   // Play album function
   const playAlbum = async (album: RSSAlbum, trackIndex: number = 0): Promise<boolean> => {
+    const afterEnd = songEnded(); // read before the first await
     if (!album.tracks || album.tracks.length === 0) {
       console.error('❌ No tracks found in album');
       return false;
@@ -4171,6 +4185,9 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         : null;
     const uiStartTime = resumeSeed ?? startTime;
     setCurrentTime(uiStartTime);
+    // After a real end the jump to the start still pays the last VTS segment (repeat), and a resume
+    // goes on with the same listen.
+    if (!afterEnd && resumeSeed === null) setListenCount((n) => n + 1);
     // New track: reset the recovery position so a prior track's position can't
     // leak into this one's resume-after-background restore.
     lastNonZeroPositionRef.current = uiStartTime;
@@ -4287,6 +4304,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
   // Play shuffled track function
   const playShuffledTrack = async (index: number): Promise<boolean> => {
+    const afterEnd = songEnded();
     if (!shuffledPlaylist[index]) {
       console.error('❌ Invalid shuffle track index:', index, 'playlist length:', shuffledPlaylist.length);
       return false;
@@ -4330,6 +4348,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Reset currentTime immediately when switching tracks to avoid stale time showing in UI
     const startTime = track.startTime && typeof track.startTime === 'number' ? track.startTime : 0;
     setCurrentTime(startTime);
+    if (!afterEnd) setListenCount((n) => n + 1); // as in playAlbum
     // New track: reset the recovery position so a prior track's position can't
     // leak into this one's resume-after-background restore.
     lastNonZeroPositionRef.current = startTime;
@@ -4928,13 +4947,28 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
 
   // Seek function
   const seek = (time: number) => {
+    // The VTS effect reads the flag with the next render. Behind a lock screen that can be as late as
+    // the return to the app, and the check for missed segments runs first: so tell it here already.
+    const markJump = (from: number, to: number) => {
+      noteJump();
+      const splits = currentPlayingAlbum?.tracks?.[currentTrackIndex]?.valueTimeSplits;
+      if (!Array.isArray(splits) || splits.length === 0) return;
+      // First pay what was heard to its end since the page was last drawn: after the jump nothing
+      // knows of it. Not what plays a second time after a signal wait (it was paid).
+      const prev = prevVtsSegmentRef.current;
+      if (prev && !(replayUntilRef.current > 0)) {
+        const heardTo = segmentAt(splits, from)?.index ?? splits.filter((s) => s.startTime <= from).length;
+        if (heardTo > prev.index) void payHeardSegments(splits, prev.index, heardTo);
+      }
+      jumpInSegments(splits, to);
+    };
     const currentElement = isVideoMode ? videoRef.current : getActiveAudioEl();
     if (signalWait.active || heldPlaceRef.current) {
       // Move the place, not the element: that is where the song goes on.
       const place = Math.max(0, duration > 0 ? Math.min(time, duration) : time);
       signalWait.moveTo(place);
       if (heldPlaceRef.current) heldPlaceRef.current = { position: place };
-      isManualSeekRef.current = true;
+      markJump(currentTimeRef.current, place);
       showPlace(place);
       savePositionRef.current?.({ force: true });
       // Perhaps the element already has the data there.
@@ -4944,10 +4978,11 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
       return;
     }
     if (currentElement && duration) {
-      // Mark as manual seek so VTS detection doesn't trigger autoboost
-      isManualSeekRef.current = true;
       // Validate time value
       const validTime = Math.max(0, Math.min(time, duration));
+      // Mark as manual seek so VTS detection doesn't trigger autoboost
+      // The element's own clock: right after a jump to 0:00 listenerPlace() still names the place before it.
+      markJump(pingPongStartingRef.current ? 0 : currentElement.currentTime, validTime);
 
       // Cold start: the session was restored but nothing is loaded yet, so this
       // element has no src. Writing currentTime on it does nothing and reads
@@ -5198,6 +5233,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         }
 
         const rewindIndex = resolveAlbumRewindIndex(currentPlayingAlbum.tracks);
+        const afterEnd = songEnded(); // not after Next: then the part that plays was left
 
         // Refs first — all of these must land before the await below.
         albumCompleteRef.current = true;
@@ -5223,6 +5259,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         currentTimeRef.current = 0;
         lastNonZeroPositionRef.current = 0;
         setCurrentTime(0);
+        if (!afterEnd) setListenCount((n) => n + 1);
         setDuration(0);
 
         // An album that ran to the end has no resume point. The position save effect
@@ -5398,70 +5435,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
   }, [currentTime, chapters, currentChapterIndex]);
 
-  // Play individual track function
-  const playTrack = async (audioUrl: string, startTime: number = 0, endTime?: number): Promise<boolean> => {
-    // Offline mode (QoS): don't attempt to stream a non-downloaded track.
-    if (await blockNonDownloadedInOfflineMode({ url: audioUrl })) return false;
-    console.log('🎵 Playing individual track:', { audioUrl, startTime, endTime });
-
-    // Stop any current playback
-    stop();
-    albumCompleteRef.current = false; // after stop(), which sets it — playback is restarting
-    consecutiveUnplayableRef.current = 0;
-    
-    // Set user interaction flag
-    setHasUserInteracted(true);
-    
-    // Create a single-track "album" to enable repeat functionality
-    const singleTrackAlbum: RSSAlbum = {
-      title: 'Single Track',
-      artist: 'Unknown Artist',
-      description: '',
-      coverArt: null,
-      releaseDate: new Date().toISOString(),
-      tracks: [{
-        title: 'Track',
-        url: audioUrl,
-        startTime,
-        endTime,
-        duration: '0' // Will be updated when metadata loads
-      }]
-    };
-    
-    // Set the album context so repeat works
-    setCurrentPlayingAlbum(singleTrackAlbum);
-    setCurrentTrackIndex(0);
-
-    // Prefer a downloaded copy if this track was saved for offline.
-    await prepareLocalSource({ url: audioUrl });
-
-    // Attempt to play the track
-    const sessionId = ++playbackSessionRef.current;
-    beginAttempts(sessionId);
-    userInitiatedPauseRef.current = false;
-    signalSkippedRef.current = false;
-    lastNonZeroPositionRef.current = startTime;
-    const success = await attemptAudioPlayback(audioUrl, 'individual track', sessionId);
-    if (playbackSessionRef.current !== sessionId) return tookOver(sessionId);
-    if (!success) {
-      const outcome = await afterFailedAttempts(sessionId, { album: singleTrackAlbum, trackIndex: 0, userTapped: true }, startTime);
-      return outcome === 'waiting' || outcome === 'ended';
-    }
-    endAttempts(sessionId);
-    
-    if (startTime > 0) {
-      // Seek to start time after a short delay to ensure media is loaded
-      setTimeout(() => {
-        if (playbackSessionRef.current !== sessionId) return;
-        console.log('🎵 Seeking to start time:', startTime);
-        seek(startTime);
-      }, 500);
-    }
-    
-    console.log('🎵 Track playback result:', success);
-    return success;
-  };
-
   // Stop function
   const stop = () => {
     albumCompleteRef.current = false; // player state is being wiped
@@ -5579,7 +5552,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // Each of these is redefined on every render of this provider, so each one
   // used to invalidate the memo below on every render. See useStableFn.
   const stablePlayAlbum = useStableFn(playAlbum);
-  const stablePlayTrack = useStableFn(playTrack);
   const stablePlayShuffledTrack = useStableFn(playShuffledTrack);
   const stableShuffleAllTracks = useStableFn(shuffleAllTracks);
   const stableShuffleAlbums = useStableFn(shuffleAlbums);
@@ -5620,7 +5592,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     chapters,
     currentChapterIndex,
     playAlbum: stablePlayAlbum,
-    playTrack: stablePlayTrack,
     playShuffledTrack: stablePlayShuffledTrack,
     shuffleAllTracks: stableShuffleAllTracks,
     shuffleAlbums: stableShuffleAlbums,
@@ -5650,7 +5621,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     currentChapterIndex,
     // Permanently stable; listed so the exhaustive-deps rule stays satisfied.
     stablePlayAlbum,
-    stablePlayTrack,
     stablePlayShuffledTrack,
     stableShuffleAllTracks,
     stableShuffleAlbums,

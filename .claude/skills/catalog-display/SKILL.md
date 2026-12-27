@@ -201,7 +201,7 @@ blurry covers, in the same commit as the real cause: the card asked for the `'th
 now `cardArtworkBaseline()` (`lib/data-saver.ts`): quality 85, resized wherever `isNextOptimizable` and not a GIF. A
 175 px phone card at 3x asks for 525 px and gets the 640 px candidate; measured against the full-size cover it
 differs by 2/255 per pixel with the same edge energy. The first phone screen of the home page went from 46,794 KB to
-693 KB of images. The hardcoded flag is still at `app/favorites/page.tsx` (a 40px avatar) and
+693 KB of images. The hardcoded flag is still at `components/PersonAvatar.tsx` (the picture of a person) and
 `app/publisher/[id]/PublisherDetailClient.tsx`.
 
 **Phones get no optimization at all.** `CDNImage` branches on `isMobile` and renders a plain `<img>` instead of

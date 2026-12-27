@@ -305,14 +305,16 @@ export function pickLatestProfiles(events: Event[]): Map<string, CommunityProfil
     if (!current || event.created_at > current.created_at) newest.set(event.pubkey, event);
   }
 
+  // A profile holds what its owner wrote: only text is a name or an address.
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   const profiles = new Map<string, CommunityProfile>();
   for (const [pubkey, event] of newest) {
     try {
       const content = JSON.parse(event.content);
       profiles.set(pubkey, {
-        displayName: content.display_name || content.name || undefined,
-        avatar: content.picture || undefined,
-        nip05: content.nip05 || undefined,
+        displayName: text(content.display_name) || text(content.name),
+        avatar: text(content.picture),
+        nip05: text(content.nip05),
       });
     } catch {
       // unparseable kind-0 — the caller falls back to a truncated npub

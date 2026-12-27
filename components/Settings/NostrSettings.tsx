@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { useNostr } from '@/contexts/NostrContext';
 import { useUserSettings } from '@/hooks/useUserSettings';
 import { SettingsSection, SettingsRow } from './SettingsLayout';
+import PersonAvatar from '@/components/PersonAvatar';
 import FavoritesPrivacyControl from '@/components/favorites/FavoritesPrivacyControl';
 import { useRouter } from 'next/navigation';
 import { toast } from '@/components/Toast';
@@ -100,13 +101,7 @@ export default function NostrSettings() {
         <div className="space-y-6 relative">
           {/* Profile Info */}
           <div className="flex items-center gap-4">
-            {user.avatar && (
-              <img
-                src={user.avatar}
-                alt={user.displayName || 'Profile'}
-                className="w-16 h-16 rounded-full object-cover"
-              />
-            )}
+            <PersonAvatar src={user.avatar} size={64} />
             <div className="flex-1">
               <div className="text-white font-medium">
                 {user.displayName || 'Unnamed User'}
