@@ -1433,7 +1433,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
             toast.error('Failed to copy link');
           }
         }}
-        className="fixed left-4 bottom-20 md:bottom-6 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-white p-3 rounded-full transition-all duration-200 active:scale-95 shadow-lg z-40"
+        className="fixed left-4 bottom-20 md:bottom-6 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900 p-3 rounded-full transition-all duration-200 active:scale-95 shadow-lg z-40"
         title="Share this page"
         aria-label="Copy page link to clipboard"
       >

@@ -64,6 +64,7 @@ export default function UserSettings() {
         <div className="flex items-center gap-2">
           <input
             type="number"
+            aria-label="Default boost amount in sats"
             value={boostAmount}
             onChange={(e) => handleBoostAmountChange(e.target.value)}
             min="1"
@@ -79,6 +80,7 @@ export default function UserSettings() {
       >
         <input
           type="text"
+          aria-label="Default boost name"
           value={boostName}
           onChange={(e) => handleBoostNameChange(e.target.value)}
           placeholder="StableKraft.app user"
@@ -101,6 +103,9 @@ export default function UserSettings() {
           >
             <div className="flex items-center gap-3">
               <button
+                role="switch"
+                aria-checked={settings.autoBoostEnabled}
+                aria-label="Enable auto-boost"
                 onClick={handleAutoBoostToggle}
                 className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                   settings.autoBoostEnabled ? 'bg-purple-600' : 'bg-gray-600'
@@ -133,6 +138,7 @@ export default function UserSettings() {
             <div className="flex items-center gap-2">
               <input
                 type="number"
+                aria-label="Auto-boost amount in sats"
                 value={autoBoostAmount}
                 onChange={(e) => handleAutoBoostAmountChange(e.target.value)}
                 min="1"

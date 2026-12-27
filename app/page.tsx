@@ -1622,10 +1622,11 @@ function HomePageContent() {
             <div className="flex items-center justify-between gap-2">
               {/* Mobile: Dropdown filter (hidden while the mobile search is open) */}
               <select
+                aria-label="Show"
                 value={activeFilter}
                 onChange={(e) => handleFilterChange(e.target.value as FilterType)}
                 disabled={isFilterLoading}
-                className={`md:hidden bg-gray-800 text-white px-3 py-2 rounded text-sm border border-gray-600 focus:outline-none focus:border-stablekraft-teal ${searchExpanded ? 'hidden' : ''}`}
+                className={`md:hidden w-[116px] bg-gray-800 text-white pl-2 pr-1 py-2 rounded text-sm border border-gray-600 focus:outline-none focus:border-stablekraft-teal ${searchExpanded ? 'hidden' : ''}`}
               >
                 <option value="all">All</option>
                 <option value="new">New</option>
@@ -1655,9 +1656,10 @@ function HomePageContent() {
                     key={filter.value}
                     onClick={() => handleFilterChange(filter.value as FilterType)}
                     disabled={isFilterLoading}
+                    aria-pressed={activeFilter === filter.value}
                     className={`px-3 py-2 rounded text-sm font-medium whitespace-nowrap transition-all ${
                       activeFilter === filter.value
-                        ? 'bg-stablekraft-teal text-white shadow-sm'
+                        ? 'bg-stablekraft-teal text-gray-900 shadow-sm'
                         : 'text-gray-300 hover:text-white hover:bg-gray-700'
                     }`}
                   >
@@ -1689,7 +1691,7 @@ function HomePageContent() {
                 {/* Shuffle Button */}
                 <button
                   onClick={handleShuffle}
-                  className="sk-hit relative bg-stablekraft-teal hover:bg-stablekraft-orange text-white p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center"
+                  className="sk-hit relative bg-stablekraft-teal hover:bg-stablekraft-orange text-gray-900 p-2 rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95 flex items-center justify-center"
                   title="Random Shuffle"
                   aria-label="Random Shuffle"
                   style={{ minWidth: '36px', minHeight: '36px' }}
@@ -1719,7 +1721,7 @@ function HomePageContent() {
                     aria-pressed={viewType === 'grid'}
                     className={`sk-hit-y relative p-1.5 rounded transition-all ${
                       viewType === 'grid' 
-                        ? 'bg-stablekraft-teal text-white shadow-sm' 
+                        ? 'bg-stablekraft-teal text-gray-900 shadow-sm' 
                         : 'text-gray-300 hover:text-white active:bg-gray-700'
                     }`}
                     title="Grid view"
@@ -1734,7 +1736,7 @@ function HomePageContent() {
                     aria-pressed={viewType === 'list'}
                     className={`sk-hit-y relative p-1.5 rounded transition-all ${
                       viewType === 'list' 
-                        ? 'bg-stablekraft-teal text-white shadow-sm' 
+                        ? 'bg-stablekraft-teal text-gray-900 shadow-sm' 
                         : 'text-gray-300 hover:text-white active:bg-gray-700'
                     }`}
                     title="List view"
@@ -1758,7 +1760,7 @@ function HomePageContent() {
           {isLoading && !isCriticalLoaded ? (
             <div className="space-y-8">
               <div className="text-center">
-                <h1 className="text-3xl font-bold text-white mb-4">Loading Music Feeds...</h1>
+                <h2 className="text-3xl font-bold text-white mb-4">Loading Music Feeds...</h2>
                 <p className="text-gray-400 mb-6">Fetching the latest releases from your favorite podcasts</p>
                 <LoadingSpinner 
                   size="large"
@@ -1777,7 +1779,7 @@ function HomePageContent() {
               <p className="text-gray-400">{error}</p>
               <button 
                 onClick={() => loadCriticalAlbums()}
-                className="mt-4 px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-orange transition-colors"
+                className="mt-4 px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
               >
                 Retry
               </button>
@@ -1900,7 +1902,7 @@ function HomePageContent() {
                                     }}
                                   />
                                   {/* Play button overlay */}
-                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center">
+                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
                                     <button
                                       onClick={(e) => {
                                         e.preventDefault();
@@ -1908,7 +1910,7 @@ function HomePageContent() {
                                         playAlbum(album, e);
                                       }}
                                       className="w-10 h-10 bg-cyan-400/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-cyan-400/30 active:bg-cyan-400/40 transition-colors duration-200 border border-cyan-400/30 hover:border-cyan-400/50 shadow-lg shadow-cyan-400/20"
-                                      aria-label="Play album"
+                                      aria-label={`Play ${album.title}`}
                                     >
                                       <Play className="w-4 h-4 text-white ml-0.5" />
                                     </button>
@@ -1980,7 +1982,7 @@ function HomePageContent() {
                                     }}
                                   />
                                   {/* Play button overlay */}
-                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center">
+                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
                                     <button
                                       onClick={(e) => {
                                         e.preventDefault();
@@ -1988,7 +1990,7 @@ function HomePageContent() {
                                         playAlbum(album, e);
                                       }}
                                       className="w-10 h-10 bg-cyan-400/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-cyan-400/30 active:bg-cyan-400/40 transition-colors duration-200 border border-cyan-400/30 hover:border-cyan-400/50 shadow-lg shadow-cyan-400/20"
-                                      aria-label="Play album"
+                                      aria-label={`Play ${album.title}`}
                                     >
                                       <Play className="w-4 h-4 text-white ml-0.5" />
                                     </button>
@@ -2060,7 +2062,7 @@ function HomePageContent() {
                                     }}
                                   />
                                   {/* Play button overlay */}
-                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center">
+                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
                                     <button
                                       onClick={(e) => {
                                         e.preventDefault();
@@ -2068,7 +2070,7 @@ function HomePageContent() {
                                         playAlbum(album, e);
                                       }}
                                       className="w-10 h-10 bg-cyan-400/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-cyan-400/30 active:bg-cyan-400/40 transition-colors duration-200 border border-cyan-400/30 hover:border-cyan-400/50 shadow-lg shadow-cyan-400/20"
-                                      aria-label="Play album"
+                                      aria-label={`Play ${album.title}`}
                                     >
                                       <Play className="w-4 h-4 text-white ml-0.5" />
                                     </button>
@@ -2147,7 +2149,7 @@ function HomePageContent() {
                             }}
                           />
                           {/* Play button overlay */}
-                          <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center">
+                          <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 flex items-center justify-center">
                             <button
                               onClick={(e) => {
                                 e.preventDefault();
@@ -2155,7 +2157,7 @@ function HomePageContent() {
                                 playAlbum(album, e);
                               }}
                               className="w-10 h-10 bg-cyan-400/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-cyan-400/30 active:bg-cyan-400/40 transition-colors duration-200 border border-cyan-400/30 hover:border-cyan-400/50 shadow-lg shadow-cyan-400/20"
-                              aria-label="Play album"
+                              aria-label={`Play ${album.title}`}
                             >
                               <Play className="w-4 h-4 text-white ml-0.5" />
                             </button>

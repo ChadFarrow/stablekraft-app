@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useSession } from '@/contexts/SessionContext';
 import { useNostr } from '@/contexts/NostrContext';
 import { getSessionId } from '@/lib/session-utils';
@@ -36,6 +37,12 @@ export default function DangerSettings() {
     setMounted(true);
     return () => setMounted(false);
   }, []);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogKeys = useDialogFocus(!!showConfirmModal && mounted, dialogRef, {
+    onClose: () => setShowConfirmModal(null),
+    canClose: !deleting,
+  });
 
   // Function to fetch favorite counts
   const fetchCounts = async () => {
@@ -207,6 +214,7 @@ export default function DangerSettings() {
       {/* Delete Result Message */}
       {deleteResult && (
         <div
+          role="status"
           className={`mb-4 p-3 rounded-lg border ${
             deleteResult.success
               ? 'bg-green-900/30 border-green-700 text-green-400'
@@ -290,26 +298,36 @@ export default function DangerSettings() {
       {/* Confirmation Modal */}
       {showConfirmModal && mounted && typeof window !== 'undefined' && createPortal(
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-gray-900 rounded-xl max-w-md w-full p-6 border border-red-900/50">
+          <div
+            ref={dialogRef}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="sk-delete-title"
+            aria-describedby="sk-delete-text"
+            tabIndex={-1}
+            onKeyDown={dialogKeys.onKeyDown}
+            className="bg-gray-900 rounded-xl max-w-md w-full p-6 border border-red-900/50 focus:outline-none"
+          >
             <div className="flex justify-between items-start mb-4">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-red-900/30 rounded-lg">
                   <AlertTriangle className="w-6 h-6 text-red-500" />
                 </div>
-                <h2 className="text-xl font-bold text-white">
+                <h2 id="sk-delete-title" className="text-xl font-bold text-white">
                   {getConfirmModalContent()?.title}
                 </h2>
               </div>
               <button
                 onClick={() => setShowConfirmModal(null)}
-                className="text-gray-400 hover:text-white transition-colors"
+                className="relative sk-hit text-gray-400 hover:text-white transition-colors"
                 disabled={deleting}
+                aria-label="Close"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <p className="text-gray-300 mb-6">
+            <p id="sk-delete-text" className="text-gray-300 mb-6">
               {getConfirmModalContent()?.description}
             </p>
 

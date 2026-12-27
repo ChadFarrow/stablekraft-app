@@ -207,6 +207,7 @@ export default function NostrSettings() {
           <label className="relative inline-flex items-center cursor-pointer">
             <input
               type="checkbox"
+              aria-label="Auto-publish status to Nostr"
               checked={settings.nip38AutoStatus}
               onChange={handleNip38Toggle}
               className="sr-only peer"

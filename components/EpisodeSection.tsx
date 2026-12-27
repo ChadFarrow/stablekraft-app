@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { ChevronDown, ChevronUp, Play, Pause } from 'lucide-react';
+import StretchedButton from '@/components/StretchedButton';
 import type { Episode, Track } from '@/types/playlist';
 
 interface EpisodeSectionProps {
@@ -39,19 +40,20 @@ export default function EpisodeSection({
       {/* Episode Header - Collapsible */}
       <div
         onClick={onToggle}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => e.key === 'Enter' && onToggle()}
-        className={`w-full flex items-center justify-between px-3 py-3 md:py-2 rounded-lg transition-colors cursor-pointer ${
+        className={`relative w-full flex items-center justify-between px-3 py-3 md:py-2 rounded-lg transition-colors cursor-pointer ${
           hasPlayingTrack
             ? 'bg-[#00ffd5]/10 border border-[#00ffd5]/30'
             : 'bg-white/5 hover:bg-white/10 border border-transparent'
         }`}
       >
+        <StretchedButton
+          aria-expanded={isExpanded}
+          aria-label={`${episode.title}, ${episode.trackCount} ${episode.trackCount === 1 ? 'track' : 'tracks'}`}
+        />
         <div className="flex items-center gap-3 min-w-0">
           {/* Play Episode Button */}
           <button
-            aria-label={hasPlayingTrack && isPlaying ? 'Pause episode' : 'Play episode'}
+            aria-label={`${hasPlayingTrack && isPlaying ? 'Pause' : 'Play'} ${episode.title}`}
             onClick={handlePlayEpisode}
             disabled={tracks.length === 0}
             className={`sk-hit relative flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center transition-colors ${

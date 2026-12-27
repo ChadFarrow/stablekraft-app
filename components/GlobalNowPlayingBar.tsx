@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import NowPlaying from './NowPlaying';
 import { useAudio, useAudioTime } from '@/contexts/AudioContext';
 import { getPlaceholderImageUrl } from '@/lib/cdn-utils';
@@ -110,6 +110,20 @@ const GlobalNowPlayingBar: React.FC = () => {
     return () => root.removeAttribute('data-player');
   }, [currentPlayingAlbum]);
 
+  // The bar is not on the page while the full player is open, so useDialogFocus finds no opener to
+  // give the focus back to. Only after a key opened it: after a tap a focused button would show a
+  // ring and take the Space key from play and pause.
+  const openedByKey = useRef(false);
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (isFullscreenMode || !openedByKey.current) return;
+    openedByKey.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    [...(barRef.current?.querySelectorAll<HTMLElement>('[data-open-player]') ?? [])]
+      .find((button) => button.getClientRects().length > 0)
+      ?.focus({ preventScroll: true });
+  }, [isFullscreenMode]);
+
   // Don't render if nothing is playing or if fullscreen mode is active
   if (!currentPlayingAlbum || isFullscreenMode) {
     return null;
@@ -131,7 +145,8 @@ const GlobalNowPlayingBar: React.FC = () => {
     stop();
   };
 
-  const handleOpenFullscreen = () => {
+  const handleOpenFullscreen = (byKey: boolean) => {
+    openedByKey.current = byKey;
     setFullscreenMode(true);
   };
 
@@ -162,7 +177,7 @@ const GlobalNowPlayingBar: React.FC = () => {
   };
 
   return (
-    <div style={{
+    <div ref={barRef} role="region" aria-label="Player" style={{
       position: 'fixed',
       bottom: 0,
       left: 0,
@@ -189,7 +204,7 @@ const GlobalNowPlayingBar: React.FC = () => {
       {/* Share button on far left - hidden on mobile, shown on desktop */}
       <button
         onClick={handleShare}
-        className="hidden md:block absolute left-4 top-1/2 -translate-y-1/2 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-white p-2 rounded-full transition-all duration-200 active:scale-95"
+        className="hidden md:block absolute left-4 top-1/2 -translate-y-1/2 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900 p-2 rounded-full transition-all duration-200 active:scale-95"
         title="Share this page"
         aria-label="Copy page link to clipboard"
         style={{ zIndex: 51 }}

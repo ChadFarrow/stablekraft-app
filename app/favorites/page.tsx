@@ -1002,7 +1002,7 @@ function FavoritesPageContent() {
           <p className="text-gray-400 mb-4">Unable to load favorites. Please sign in or refresh the page.</p>
           <button
             onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-orange transition-colors"
+            className="px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
           >
             Refresh Page
           </button>
@@ -1192,7 +1192,7 @@ function FavoritesPageContent() {
                 )}
                 <Link
                   href="/"
-                  className="inline-block px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-orange transition-colors"
+                  className="inline-block px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
                 >
                   Browse Albums & EPs
                 </Link>
@@ -1268,7 +1268,7 @@ function FavoritesPageContent() {
                 <p className="text-gray-400 mb-4">Start favoriting publishers to see them here!</p>
                 <Link
                   href="/"
-                  className="inline-block px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-orange transition-colors"
+                  className="inline-block px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
                 >
                   Browse Publishers
                 </Link>
@@ -1337,7 +1337,7 @@ function FavoritesPageContent() {
                 <p className="text-gray-400 mb-4">Start favoriting tracks to see them here!</p>
                 <Link
                   href="/"
-                  className="inline-block px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-orange transition-colors"
+                  className="inline-block px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
                 >
                   Browse Tracks
                 </Link>
@@ -1462,6 +1462,7 @@ function FavoritesPageContent() {
                           className="px-2.5 sm:px-3 py-1.5 bg-green-600 hover:bg-green-500 rounded-lg text-white text-xs sm:text-sm font-medium transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
                           disabled={!track.audioUrl}
                           title={track.audioUrl ? 'Play track' : 'No audio available'}
+                          aria-label={`Play ${track.title}`}
                         >
                           <Play className="w-3 h-3 sm:w-4 sm:h-4" />
                           <span className="hidden sm:inline">Play</span>
@@ -1485,7 +1486,7 @@ function FavoritesPageContent() {
                 <p className="text-gray-400 mb-4">Start favoriting playlists to see them here!</p>
                 <Link
                   href="/?filter=playlist"
-                  className="inline-block px-4 py-2 bg-stablekraft-teal text-white rounded-lg hover:bg-stablekraft-orange transition-colors"
+                  className="inline-block px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
                 >
                   Browse Playlists
                 </Link>
@@ -1569,6 +1570,7 @@ function FavoritesPageContent() {
               <div className="flex items-center gap-2 sm:gap-4 flex-wrap">
                 <select
                   id="community-filter"
+                  aria-label="Show"
                   value={communityFilter}
                   onChange={(e) => setCommunityFilter(e.target.value as typeof communityFilter)}
                   className="px-3 sm:px-4 py-2 bg-white/10 border border-white/20 rounded-lg text-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-stablekraft-teal transition-all"
@@ -1582,6 +1584,7 @@ function FavoritesPageContent() {
                   disabled={communityLoading}
                   className="p-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors disabled:opacity-50"
                   title="Refresh"
+                  aria-label="Refresh"
                 >
                   <RefreshCw className={`w-4 h-4 sm:w-5 sm:h-5 ${communityLoading ? 'animate-spin' : ''}`} />
                 </button>
@@ -1718,9 +1721,11 @@ function FavoritesPageContent() {
                                   </span>
                                 </button>
                                 <div className="absolute bottom-1.5 left-1.5 sm:hidden">
+                                  {/* For the finger only: the button over the whole tile is the same one. */}
                                   <button
                                     onClick={() => playCommunityFavorite(fav)}
-                                    aria-label={`Play ${fav.item.title}`}
+                                    tabIndex={-1}
+                                    aria-hidden="true"
                                     className="w-11 h-11 rounded-full bg-black/60 ring-1 ring-white/25 backdrop-blur-md flex items-center justify-center"
                                   >
                                     <Play className="w-[18px] h-[18px] text-white" />

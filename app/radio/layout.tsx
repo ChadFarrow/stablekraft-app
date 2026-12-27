@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import '../globals.css';
 import { AudioProvider } from '@/contexts/AudioContext';
+import PlayerAnnouncer from '@/components/PlayerAnnouncer';
 import { ToastContainer } from '@/components/Toast';
 import RadioNostrProvider from '@/components/Radio/RadioNostrProvider';
 import RadioLightningWrapper from '@/components/Radio/RadioLightningWrapper';
@@ -28,7 +29,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
   themeColor: '#1f2937',
   viewportFit: 'cover',
 };
@@ -53,6 +53,7 @@ export default function RadioLayout({
               <AudioProvider radioMode={true}>
                 {children}
                 <ToastContainer />
+                <PlayerAnnouncer where="radio" />
               </AudioProvider>
             </RadioLightningWrapper>
           </UserSettingsProvider>

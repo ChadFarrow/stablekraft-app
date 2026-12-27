@@ -3,7 +3,9 @@
 import React, { useState } from 'react';
 import { getPlaceholderImageUrl } from '@/lib/cdn-utils';
 import { Share2 } from 'lucide-react';
+import StretchedButton from './StretchedButton';
 import SignalLine from './SignalLine';
+import { formatSeekTime, useSeekBar } from '@/hooks/useSeekBar';
 import type { SignalState } from '@/lib/signal-wait';
 
 interface Track {
@@ -31,7 +33,8 @@ interface NowPlayingProps {
   onClose: () => void;
   onToggleShuffle?: () => void;
   onToggleRepeat?: () => void;
-  onOpenFullscreen?: () => void;
+  /** `byKey`: a key or a screen reader opened it, not a pointer. */
+  onOpenFullscreen?: (byKey: boolean) => void;
   onShare?: () => void;
 }
 
@@ -55,28 +58,22 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
 }) => {
   const [hoverPosition, setHoverPosition] = useState<number | null>(null);
 
-  const formatTime = (seconds: number): string => {
-    if (isNaN(seconds) || seconds < 0) return '0:00';
+  const seekBar = useSeekBar(currentTime, track.duration, onSeek, track.id ?? track.title);
 
-    const hours = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-
-    if (hours > 0) {
-      return `${hours}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    } else {
-      return `${mins}:${secs.toString().padStart(2, '0')}`;
-    }
+  // The art and the title open the full player.
+  const openPlayer = onOpenFullscreen && {
+    onClick: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenFullscreen(e.detail === 0);
+    },
   };
-
-  const handleProgressClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const progressBar = event.currentTarget;
-    const rect = progressBar.getBoundingClientRect();
-    const clickX = event.clientX - rect.left;
-    const percentage = clickX / rect.width;
-    const newTime = percentage * track.duration;
-    onSeek(newTime);
-  };
+  const openButton = onOpenFullscreen && (
+    <StretchedButton
+      data-open-player
+      aria-label={`${track.title} - ${track.artist}${track.chapterTitle ? ` — ${track.chapterTitle}` : ''}. Open the full player`}
+    />
+  );
 
   const handleProgressHover = (event: React.MouseEvent<HTMLDivElement>) => {
     const progressBar = event.currentTarget;
@@ -94,22 +91,13 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
     <div className="container mx-auto">
       {/* Mobile Layout - Three columns: Art | Info | Controls */}
       <div className="md:hidden flex gap-3 items-center">
-        {/* LEFT: Album Art with Share button overlay */}
-        <div className="flex-shrink-0 relative">
-          <div
-            className="cursor-pointer"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (onOpenFullscreen) {
-                onOpenFullscreen();
-              }
-            }}
-          >
+        <div className="group relative flex-1 min-w-0 flex gap-3 items-center cursor-pointer" {...openPlayer}>
+          {/* LEFT: Album Art */}
+          <div className="flex-shrink-0">
             <img
               key={`${track.id || track.title}-${track.artist}-${track.albumArt || 'no-art'}-mobile`}
               src={track.albumArt || getPlaceholderImageUrl('thumbnail')}
-              alt={track.title}
+              alt=""
               className="rounded-lg object-cover"
               style={{ width: '56px', height: '56px' }}
               onError={(e) => {
@@ -120,35 +108,28 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
               }}
             />
           </div>
-        </div>
 
-        {/* MIDDLE: Title/Artist + Time */}
-        <div
-          className="flex-1 flex flex-col gap-0.5 min-w-0 cursor-pointer"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (onOpenFullscreen) {
-              onOpenFullscreen();
-            }
-          }}
-        >
-          <div className="overflow-hidden">
-            <p className="text-sm whitespace-nowrap animate-marquee hover:animate-none">
-              <span className="font-bold text-white">{track.title}</span>
-              <span className="text-gray-400"> - {track.artist}</span>
-              {track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}
-              <span className="px-8" />
-              <span className="font-bold text-white">{track.title}</span>
-              <span className="text-gray-400"> - {track.artist}</span>
-              {track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}
-            </p>
+          {/* MIDDLE: Title/Artist + Time */}
+          <div className="flex-1 flex flex-col gap-0.5 min-w-0">
+            {/* Written twice for the marquee; the button's name says it once. */}
+            <div className="overflow-hidden" aria-hidden="true">
+              <p className="text-sm whitespace-nowrap animate-marquee group-hover:animate-none">
+                <span className="font-bold text-white">{track.title}</span>
+                <span className="text-gray-400"> - {track.artist}</span>
+                {track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}
+                <span className="px-8" />
+                <span className="font-bold text-white">{track.title}</span>
+                <span className="text-gray-400"> - {track.artist}</span>
+                {track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}
+              </p>
+            </div>
+            {/* One line high either way, so the bar does not jump. */}
+            <span className="text-xs text-gray-400 truncate">
+              <SignalLine state={signalState} className="text-orange-300" />
+              {signalState === 'none' && <>{formatSeekTime(currentTime)} / {formatSeekTime(track.duration)}</>}
+            </span>
           </div>
-          {/* One line high either way, so the bar does not jump. */}
-          <span className="text-xs text-gray-400 truncate">
-            <SignalLine state={signalState} className="text-orange-300" />
-            {signalState === 'none' && <>{formatTime(currentTime)} / {formatTime(track.duration)}</>}
-          </span>
+          {openButton}
         </div>
 
         {/* RIGHT: Playback controls - Prev, Play, Next */}
@@ -205,19 +186,13 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
       <div className="hidden md:flex items-center gap-4">
         {/* Album Info - Left Side */}
         <div
-          className="flex items-center gap-3 min-w-0 flex-1 hover:bg-gray-700 rounded-lg p-2 -m-2 transition-colors cursor-pointer"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (onOpenFullscreen) {
-              onOpenFullscreen();
-            }
-          }}
+          className="relative flex items-center gap-3 min-w-0 flex-1 hover:bg-gray-700 rounded-lg p-2 -m-2 transition-colors cursor-pointer"
+          {...openPlayer}
         >
           <img
             key={`${track.id || track.title}-${track.artist}-${track.albumArt || 'no-art'}`}
             src={track.albumArt || getPlaceholderImageUrl('thumbnail')}
-            alt={track.title}
+            alt=""
             className="rounded-lg object-cover w-12 h-12 flex-shrink-0"
             onError={(e) => {
               const target = e.target as HTMLImageElement;
@@ -227,16 +202,17 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
             }}
           />
           <div className="min-w-0">
-            <p className="font-bold truncate text-white">
+            <p className="font-bold truncate text-white" aria-hidden="true">
               {track.title}
             </p>
             <p className="text-sm text-gray-400 truncate">
               <SignalLine state={signalState} className="text-orange-300" />
               {signalState === 'none' && (
-                <>{track.artist}{track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}</>
+                <span aria-hidden="true">{track.artist}{track.chapterTitle && <span className="text-gray-500"> — {track.chapterTitle}</span>}</span>
               )}
             </p>
           </div>
+          {openButton}
         </div>
 
         {/* Playback Controls - Perfectly Centered */}
@@ -317,6 +293,7 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
                 repeatMode === 'one' ? 'Repeat one' :
                 'Repeat all'
               }
+              aria-label={`Repeat: ${repeatMode === 'none' ? 'off' : repeatMode}`}
             >
               <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/>
@@ -333,18 +310,17 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
         {/* Progress Bar - Right Side (Desktop only) */}
         <div className="flex items-center gap-3 flex-1 max-w-md">
           <span className="text-xs text-white whitespace-nowrap">
-            {formatTime(currentTime)} / {formatTime(track.duration)}
+            {formatSeekTime(seekBar.shownTime)} / {formatSeekTime(track.duration)}
           </span>
           <div
-            className="flex-1 h-2 bg-gray-600 rounded-full cursor-pointer relative group"
-            onClick={handleProgressClick}
+            className="flex-1 h-2 bg-gray-600 rounded-full relative group"
             onMouseMove={handleProgressHover}
             onMouseLeave={handleProgressLeave}
           >
             {/* Current progress */}
             <div
               className="h-full bg-orange-500 rounded-full transition-all duration-100"
-              style={{ width: `${track.duration ? (currentTime / track.duration) * 100 : 0}%` }}
+              style={{ width: `${seekBar.progress}%` }}
             />
 
             {/* Hover preview */}
@@ -365,9 +341,14 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
                   minWidth: 'max-content'
                 }}
               >
-                {formatTime(hoverPosition * track.duration)}
+                {formatSeekTime(hoverPosition * track.duration)}
               </div>
             )}
+
+            {/* The bar stays 8px high, its tap area is 24px. */}
+            <div className="absolute inset-x-0 -inset-y-2 text-white">
+              <input {...seekBar.inputProps} />
+            </div>
           </div>
         </div>
 

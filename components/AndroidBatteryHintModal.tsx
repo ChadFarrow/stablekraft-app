@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { resolveBrowserName, ANDROID_BATTERY_HINT_DISMISSED_KEY } from '@/lib/android-battery-hint';
 
 /**
@@ -49,6 +50,9 @@ export default function AndroidBatteryHintModal() {
     setIsOpen(false);
   };
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogKeys = useDialogFocus(isOpen, dialogRef, { onClose: dismiss });
+
   if (!isOpen) return null;
 
   return (
@@ -65,14 +69,20 @@ export default function AndroidBatteryHintModal() {
       onClick={dismiss}
     >
       <div
-        className="bg-gray-900 rounded-xl max-w-md w-full p-6 max-h-[calc(100dvh-2rem-var(--sk-safe-top)-var(--sk-safe-bottom))] overflow-y-auto overscroll-contain"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sk-battery-hint-title"
+        tabIndex={-1}
+        onKeyDown={dialogKeys.onKeyDown}
+        className="focus:outline-none bg-gray-900 rounded-xl max-w-md w-full p-6 max-h-[calc(100dvh-2rem-var(--sk-safe-top)-var(--sk-safe-bottom))] overflow-y-auto overscroll-contain"
         onClick={(e) => e.stopPropagation()}
       >
         {/* The close button sits in flow beside the heading rather than
             absolutely over it: the heading has no reserved gutter, so at a
             2x OS font scale its first line runs underneath an overlaid X. */}
         <div className="flex items-start justify-between gap-3 mb-4">
-          <h2 className="text-2xl font-bold text-white">
+          <h2 id="sk-battery-hint-title" className="text-2xl font-bold text-white">
             Keep audio playing when your screen locks
           </h2>
           <button

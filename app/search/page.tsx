@@ -184,7 +184,7 @@ function SearchContent() {
                     onClick={() => setActiveTab(tab.value as any)}
                     className={`px-4 py-2 rounded-lg whitespace-nowrap transition-all ${
                       activeTab === tab.value
-                        ? 'bg-stablekraft-teal text-white shadow-sm'
+                        ? 'bg-stablekraft-teal text-gray-900 shadow-sm'
                         : 'bg-gray-800/50 text-gray-300 hover:text-white hover:bg-gray-700'
                     }`}
                   >

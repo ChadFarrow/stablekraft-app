@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Lock, CircleSlash } from 'lucide-react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useNostr } from '@/contexts/NostrContext';
 import {
   needsPrivacyAnswer,
@@ -76,6 +77,10 @@ export default function FavoritesPrivacyPrompt() {
     [pubkey, user?.id, user?.relays]
   );
 
+  // Escape puts the question off, it is no answer: nothing leaves the app, and the next favorite asks again.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogKeys = useDialogFocus(open && !!pubkey, dialogRef, { onClose: () => setOpen(false) });
+
   if (!open || !pubkey) return null;
 
   const choices: {
@@ -107,16 +112,17 @@ export default function FavoritesPrivacyPrompt() {
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 p-4 sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sk-privacy-ask-title"
-    >
+    <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 p-4 sm:items-center">
       {/* pb + safe-area: on a phone this sits at the bottom of the screen, and
           the home indicator would otherwise overlap the last button. */}
       <div
-        className="w-full max-w-md rounded-xl border border-white/10 bg-[#16213e] p-4 shadow-xl"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sk-privacy-ask-title"
+        tabIndex={-1}
+        onKeyDown={dialogKeys.onKeyDown}
+        className="w-full max-w-md rounded-xl border border-white/10 bg-[#16213e] p-4 shadow-xl focus:outline-none"
         style={{ paddingBottom: 'max(1rem, var(--sk-safe-bottom, 0px))' }}
       >
         <h2 id="sk-privacy-ask-title" className="text-sm font-semibold text-white">

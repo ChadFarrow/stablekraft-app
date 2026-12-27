@@ -19,6 +19,7 @@ import { SidebarProvider } from '@/contexts/SidebarContext'
 import { BatchedFavoritesProvider } from '@/contexts/BatchedFavoritesContext'
 import { DownloadsProvider } from '@/contexts/DownloadsContext'
 import LightningWrapper from '@/components/LightningWrapper'
+import PlayerAnnouncer from '@/components/PlayerAnnouncer'
 import GlobalNowPlayingBar from '@/components/GlobalNowPlayingBar'
 import NowPlayingScreen from '@/components/NowPlayingScreen'
 // import PerformanceMonitor from '@/components/PerformanceMonitor'
@@ -77,7 +78,6 @@ export const metadata: Metadata = {
 export const viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
   themeColor: '#ffffff',
   viewportFit: 'cover',
 }
@@ -302,14 +302,15 @@ export default async function RootLayout({
                                 inner-scroll pattern must subtract — otherwise the body
                                 scrolls and drags its "pinned" header away. See
                                 app/favorites/page.tsx. */}
-                            <div className="relative z-10 pb-[var(--sk-player-reserve)]">
+                            <main className="relative z-10 pb-[var(--sk-player-reserve)]">
                               {children}
-                            </div>
+                            </main>
                           </div>
                           <GlobalNowPlayingBar />
                           <NowPlayingScreen />
                           <BackToTop />
                           <ToastContainer />
+                          <PlayerAnnouncer />
                           <AndroidBatteryHintModal />
                           {/* Asked once, after the first favorite is saved.
                               Mounted here rather than in FavoriteButton because

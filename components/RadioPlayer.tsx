@@ -7,6 +7,7 @@ import { SkipBack, SkipForward, Play, Pause } from 'lucide-react';
 import { adjustColorBrightness, ensureGoodContrast } from '@/lib/color-utils';
 import { generateAlbumHref } from '@/lib/url-utils';
 import SignalLine from '@/components/SignalLine';
+import { useSeekBar } from '@/hooks/useSeekBar';
 import { isDataSaverOn, fallbackArtworkSrc } from '@/lib/data-saver';
 
 export default function RadioPlayer() {
@@ -33,7 +34,6 @@ export default function RadioPlayer() {
   });
   const [titleOverflows, setTitleOverflows] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const progressRef = useRef<HTMLDivElement>(null);
 
   // Get current track info
   const currentTrack = currentPlayingAlbum?.tracks?.[currentTrackIndex];
@@ -110,16 +110,7 @@ export default function RadioPlayer() {
     }
   }, [albumArt, originalImageUrl]);
 
-  // Handle progress bar click
-  const handleProgressClick = (e: React.MouseEvent) => {
-    if (progressRef.current && duration > 0) {
-      const rect = progressRef.current.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const percentage = x / rect.width;
-      const newTime = percentage * duration;
-      seek(newTime);
-    }
-  };
+  const seekBar = useSeekBar(currentTime, duration, seek, currentTrack?.id ?? currentTrack?.title);
 
   const formatTime = (seconds: number) => {
     const hours = Math.floor(seconds / 3600);
@@ -130,10 +121,6 @@ export default function RadioPlayer() {
     }
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
-
-  const progress = duration > 0
-    ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
-    : 0;
 
   if (!currentPlayingAlbum || !currentTrack) {
     return null;
@@ -213,32 +200,34 @@ export default function RadioPlayer() {
         {/* Progress Bar */}
         <div className="w-full max-w-sm mb-8">
           <div
-            ref={progressRef}
-            className="relative h-1 rounded-full cursor-pointer"
+            className="relative h-1 rounded-full"
             style={{ backgroundColor: `${contrastColors.textColor}30` }}
-            onClick={handleProgressClick}
           >
             <div
               className="absolute h-full rounded-full transition-all duration-100"
               style={{
-                width: `${progress}%`,
+                width: `${seekBar.progress}%`,
                 backgroundColor: contrastColors.textColor
               }}
             />
             <div
               className="absolute w-3 h-3 rounded-full shadow-lg"
               style={{
-                left: `${progress}%`,
+                left: `${seekBar.progress}%`,
                 transform: 'translateX(-50%) translateY(-50%)',
                 top: '50%',
                 backgroundColor: contrastColors.textColor,
               }}
             />
+            {/* The tap area is 44px high, the line stays 4px. */}
+            <div className="absolute inset-x-0 -inset-y-5">
+              <input {...seekBar.inputProps} />
+            </div>
           </div>
 
           {/* Time Labels */}
           <div className="flex justify-between gap-3 text-sm mt-2">
-            <span className="opacity-60">{formatTime(currentTime)}</span>
+            <span className="opacity-60">{formatTime(seekBar.shownTime)}</span>
             <SignalLine state={signalState} className="text-center" />
             <span className="opacity-60">{formatTime(duration)}</span>
           </div>

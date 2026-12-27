@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useBitcoinConnect } from './BitcoinConnectProvider';
 import { Wallet, RefreshCw, Copy, ExternalLink, Check, Plus, X, CheckCircle, Info } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -84,6 +85,37 @@ export function WalletInfoDisplay({
     }
   }, [balance, initialBalance, invoice]);
 
+  const handleCloseReceive = () => {
+    // Stop polling
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    setShowReceive(false);
+    setReceiveAmount('');
+    setInvoice(null);
+    setInvoiceError(null);
+    setIsPaid(false);
+    setInitialBalance(null);
+  };
+
+  // The amount field takes the focus by the hook and not by autoFocus: that runs first, and the hook
+  // would then take the field itself for the opener.
+  const receiveRef = useRef<HTMLDivElement>(null);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const receiveKeys = useDialogFocus(showReceive && isConnected && !!walletInfo, receiveRef, {
+    onClose: handleCloseReceive,
+    initialFocusRef: amountRef,
+  });
+  // The next step takes the pressed button away, and the focus with it.
+  useEffect(() => {
+    if (showReceive && !receiveRef.current?.contains(document.activeElement)) {
+      receiveRef.current?.focus({ preventScroll: true });
+    }
+    // Only a new step inside the open dialog.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoice, isPaid, isGenerating]);
+
   if (!isConnected || !walletInfo) return null;
 
   const colors = getProviderColors(walletProviderType);
@@ -162,20 +194,6 @@ export function WalletInfoDisplay({
         console.error('Failed to copy invoice:', error);
       }
     }
-  };
-
-  const handleCloseReceive = () => {
-    // Stop polling
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-    setShowReceive(false);
-    setReceiveAmount('');
-    setInvoice(null);
-    setInvoiceError(null);
-    setIsPaid(false);
-    setInitialBalance(null);
   };
 
   // Compact variant - for inline display in buttons/headers
@@ -269,7 +287,13 @@ export function WalletInfoDisplay({
             onClick={handleCloseReceive}
           >
             <div
-              className="bg-gray-900 rounded-xl p-4 sm:p-6 w-[calc(100vw-32px)] max-w-sm border border-gray-700 shadow-2xl"
+              ref={receiveRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Fund Wallet"
+              tabIndex={-1}
+              onKeyDown={receiveKeys.onKeyDown}
+              className="focus:outline-none bg-gray-900 rounded-xl p-4 sm:p-6 w-[calc(100vw-32px)] max-w-sm border border-gray-700 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               {isPaid ? (
@@ -302,15 +326,16 @@ export function WalletInfoDisplay({
                   {!invoice ? (
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-gray-400 text-sm mb-2">Amount (sats)</label>
+                        <label htmlFor="sk-fund-amount" className="block text-gray-400 text-sm mb-2">Amount (sats)</label>
                         <input
+                          id="sk-fund-amount"
+                          ref={amountRef}
                           type="number"
                           value={receiveAmount}
                           onChange={(e) => setReceiveAmount(e.target.value)}
                           placeholder="Enter amount"
                           className="w-full bg-gray-800 text-white rounded-lg px-4 py-3 text-lg focus:outline-none focus:ring-2 focus:ring-green-500 border border-gray-700"
                           onKeyDown={(e) => e.key === 'Enter' && handleGenerateInvoice()}
-                          autoFocus
                         />
                       </div>
                       {invoiceError && (
@@ -334,7 +359,6 @@ export function WalletInfoDisplay({
                       </p>
                       {/* Prominent Copy Button for mobile */}
                       <button
-                        aria-label="Confirm"
                         onClick={handleCopyInvoice}
                         className="w-full flex items-center justify-center gap-2 py-3 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition-colors"
                       >

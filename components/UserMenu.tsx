@@ -160,6 +160,9 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
     if (!showDropdown) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // A dialog on top of the menu (Fund Wallet, the wallet picker) closes itself first.
+      const top = (e.target as Element | null)?.closest?.('[role="dialog"]');
+      if (top && top.id !== 'sk-user-menu' && top.getAttribute('aria-label') !== 'Now playing') return;
       e.preventDefault();
       e.stopPropagation();
       setShowDropdown(false);

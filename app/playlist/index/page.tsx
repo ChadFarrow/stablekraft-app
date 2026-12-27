@@ -379,7 +379,7 @@ function PlaylistContent() {
             </Link>
             <Link
               href="/playlist/flowgnar"
-              className="bg-teal-600 hover:bg-teal-700 text-white px-6 py-3 rounded-lg font-medium transition-colors"
+              className="bg-teal-600 hover:bg-teal-500 text-gray-900 px-6 py-3 rounded-lg font-medium transition-colors"
             >
               🎵 Open Flowgnar Player
             </Link>

@@ -92,7 +92,7 @@ export function BackToTop() {
   return (
     <button
       onClick={scrollToTop}
-      className="fixed bottom-[calc(var(--sk-safe-bottom)+6.5rem)] right-6 z-40 p-3 bg-stablekraft-teal hover:bg-stablekraft-orange text-white rounded-full shadow-lg hover:shadow-xl transition-all duration-300 active:scale-95 group"
+      className="fixed bottom-[calc(var(--sk-safe-bottom)+6.5rem)] right-6 z-40 p-3 bg-stablekraft-teal hover:bg-stablekraft-orange text-gray-900 rounded-full shadow-lg hover:shadow-xl transition-all duration-300 active:scale-95 group"
       aria-label="Back to top"
       title="Back to top"
     >

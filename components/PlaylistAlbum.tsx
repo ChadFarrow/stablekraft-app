@@ -358,8 +358,10 @@ export default function PlaylistAlbum({ tracks: rawTracks, config, onTrackResolv
                   <div className="absolute top-0 left-0 w-2 h-2 bg-blue-400 rounded-full border border-gray-800"></div>
                 )}
                 {hasAudio && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-0 hover:opacity-100 transition-opacity duration-200">
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-0 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
                     <button 
+                      aria-label={`${isCurrentTrack && isPlaying ? 'Pause' : 'Play'} ${displayTitle}`}
+                      aria-current={isCurrentTrack ? 'true' : undefined}
                       className="bg-cyan-400/20 backdrop-blur-sm text-white rounded-full p-1 transform hover:scale-110 transition-all duration-200 shadow-lg border border-cyan-400/30"
                       onClick={(e) => {
                         e.stopPropagation();

@@ -174,7 +174,7 @@
   
   .btn-primary {
     background-color: var(--stablekraft-teal);
-    color: white;
+    color: #111827; /* white is 1.93:1 on the teal, this is 9.2:1 */
     font-weight: 500;
     padding: 0.5rem 1rem;
     border-radius: 0.5rem;
@@ -208,7 +208,7 @@
   
   .btn-secondary:hover {
     background-color: var(--stablekraft-teal);
-    color: white;
+    color: #111827;
     border-color: var(--stablekraft-teal);
     transform: translateY(-1px);
     box-shadow: 0 6px 20px rgba(78, 205, 196, 0.25);
@@ -351,6 +351,62 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-marquee {
     animation: none;
+  }
+  /* The loading placeholders: up to 38 of them on one page. A spinner stays, it says "at work". */
+  .animate-pulse,
+  .animate-shimmer {
+    animation: none !important;
+  }
+}
+
+/* The real range that lies over a player's own seek bar (hooks/useSeekBar.ts). It paints nothing
+   but its focus ring. The thumb is 1px so that the range's own scale matches the bar's. */
+.sk-seek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  cursor: pointer;
+  touch-action: none;
+}
+.sk-seek:focus {
+  outline: none;
+}
+.sk-seek:focus-visible {
+  outline: 2px solid currentColor;
+}
+.sk-seek::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+.sk-seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 1px;
+  height: 100%;
+  background: transparent;
+}
+.sk-seek::-moz-range-track {
+  background: transparent;
+}
+.sk-seek::-moz-range-thumb {
+  width: 1px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+/* A field with text under 16px makes an iPhone zoom in when it gets the focus. `maximum-scale=1`
+   stopped that until 2026-12-26, and stopped a person from zooming too. */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range']),
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
   }
 }
 

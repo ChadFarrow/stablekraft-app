@@ -51,7 +51,7 @@ export default function SettingsPage() {
         <div className="mt-8 flex justify-center">
           <button
             onClick={handleSave}
-            className="px-8 py-3 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-white font-semibold rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95"
+            className="px-8 py-3 bg-stablekraft-teal hover:bg-stablekraft-teal/90 text-gray-900 font-semibold rounded-lg transition-all shadow-lg hover:shadow-xl active:scale-95"
           >
             Save & Return to Home
           </button>

@@ -445,7 +445,7 @@ const lanes = {
   async radio(t) {
     await t.page.goto(t.page.url().replace(/\/album\/.*/, '/radio'), { waitUntil: 'load' });
     await sleep(1_500); // the page fetches its songs
-    await t.press('Start radio');
+    await t.press('Play StableKraft Radio');
     const on = await until(async () => { const n = await t.now(); return n.playing && n.t > 1 && n; }, 15_000);
     t.check(on, 'the radio plays', on || (await t.now()));
     await t.lose('cut');
@@ -552,11 +552,13 @@ async function openLane(browser, name, index) {
       const on = await until(async () => { const n = await t.now(); return n.playing && n.line === '' && n.t > place + 0.3 && n; }, 14_000);
       check(on && on.t < place + 12, `the signal is back: it goes on by itself from ${place} s (${((Date.now() - at) / 1000).toFixed(1)} s)`, on || (await t.now()));
     },
-    seekTo: (part) => page.evaluate((p) => {
-      const bar = document.querySelector('.h-2.bg-gray-600.rounded-full');
-      const r = bar.getBoundingClientRect();
-      bar.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + r.width * p, clientY: r.top + 2 }));
-    }, part),
+    seekTo: async (part) => {
+      const at = await page.evaluate((p) => {
+        const r = document.querySelector('.h-2.bg-gray-600.rounded-full').getBoundingClientRect();
+        return [r.left + r.width * p, r.top + 2];
+      }, part);
+      await page.mouse.click(...at);
+    },
     route: async (to, text) => {
       await page.evaluate((p) => window.next.router.push(p), to);
       const ok = await until(() => page.url().endsWith(to) && page.evaluate((s) => document.body.innerText.includes(s), text), 10_000);
