@@ -76,19 +76,14 @@ kind:10333 list and the kind:30001 per-item queue, because one heart toggle writ
 and NIP-46 transport. A remote signer has to be reachable to sign, so isolating that would make the
 signer path untestable. Nothing of yours is published there.
 
-**The DATABASE is not isolated by `dev:isolated`** — `.env.local` still points it at Railway
-production. That is deliberate: testing a mode switch needs real favorites to move. The reconcile
-can only ADD (`baseline` is `[]`, `SHARED_FAVORITES_APPLY_DELETES` off), so nothing is destroyed, but
-snapshot first with `scripts/backup-favorites.ts` and expect any favorite you toggle to be a real
-one. To isolate it too, override `DATABASE_URL` from `.env` on the command line — never by editing
-`.env.local`.
+**The DATABASE is isolated too, since 2026-12-27:** `dev:isolated` and `dev` run on the local copy
+(`npm run db:copy`), which holds the real favorites, so a mode switch has real rows to move.
+`npm run db:copy -- reset` undoes a test. `-- --real-db` is the switch to production; never edit `.env.local`.
 
 Point the app at it with `NEXT_PUBLIC_NOSTR_RELAYS=ws://127.0.0.1:7777`. That works because
 `getDefaultRelays()` returns an explicitly configured list **without** `filterReachableRelays` —
 which drops every loopback URL, and used to leave the app with an empty relay list rather than an
-error. Also override `DATABASE_URL` from `.env`: **`.env.local` points `npm run dev` at Railway
-production**, and the shared-favorites reconcile is the only destructive write in this subsystem.
-Do not edit `.env.local` — override it per-command.
+error.
 
 The e2e is where the bugs are. Every unit vector here is a pure function, and the ones that shipped
 — the blanked `content`, the republish from `groups`, the baseline defects — all passed the unit
