@@ -1277,7 +1277,7 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
                       toast.error('Failed to copy link');
                     }
                   }}
-                  className="flex items-center gap-1.5 text-stablekraft-teal hover:text-white transition-colors"
+                  className="sk-hit-y relative flex items-center gap-1.5 text-stablekraft-teal hover:text-white transition-colors"
                   title="Share this page"
                 >
                   <Share2 className="w-4 h-4" />
@@ -1421,24 +1421,6 @@ export default function PublisherDetailClient({ publisherId, initialData }: Publ
           </div>
         </div>
       </div>
-
-      {/* Fixed Share Button - Bottom Left */}
-      <button
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(window.location.href);
-            toast.success('Link copied!');
-          } catch (error) {
-            console.error('Failed to copy:', error);
-            toast.error('Failed to copy link');
-          }
-        }}
-        className="fixed left-4 bottom-20 md:bottom-6 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900 p-3 rounded-full transition-all duration-200 active:scale-95 shadow-lg z-40"
-        title="Share this page"
-        aria-label="Copy page link to clipboard"
-      >
-        <Share2 className="w-5 h-5" />
-      </button>
     </div>
   );
 }

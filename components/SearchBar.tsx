@@ -51,7 +51,7 @@ interface SearchBarProps {
 
 export default function SearchBar({
   onSearch,
-  placeholder = 'Search tracks, albums, artists...',
+  placeholder = 'Search tracks, artists, albums',
   autoFocus = false,
   className = '',
   onExpandedChange
@@ -262,7 +262,8 @@ export default function SearchBar({
           onFocus={() => hasResults && setIsOpen(true)}
           placeholder={placeholder}
           autoFocus={autoFocus}
-          className="w-full px-4 py-2 pl-10 pr-10 bg-gray-800/50 border border-gray-400 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent transition-all"
+          // The clear button stands on the right only when there is text: without it the hint gets that room.
+          className={`w-full py-2 pl-10 ${query || isLoading ? 'pr-10' : 'pr-3'} text-ellipsis bg-gray-800/50 border border-gray-400 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-stablekraft-teal focus:border-transparent transition-all`}
         />
 
         {/* Search Icon */}

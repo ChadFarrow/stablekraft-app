@@ -184,6 +184,18 @@ const NowPlaying: React.FC<NowPlayingProps> = ({
 
       {/* Desktop Layout - Horizontal */}
       <div className="hidden md:flex items-center gap-4">
+        {/* In the row, not over it: it lay on the cover while it was positioned by itself. */}
+        {onShare && (
+          <button
+            onClick={onShare}
+            className="flex-shrink-0 bg-stablekraft-teal/90 hover:bg-stablekraft-teal text-gray-900 p-2 rounded-full transition-all duration-200 active:scale-95"
+            title="Share this page"
+            aria-label="Copy page link to clipboard"
+          >
+            <Share2 className="w-4 h-4" />
+          </button>
+        )}
+
         {/* Album Info - Left Side */}
         <div
           className="relative flex items-center gap-3 min-w-0 flex-1 hover:bg-gray-700 rounded-lg p-2 -m-2 transition-colors cursor-pointer"

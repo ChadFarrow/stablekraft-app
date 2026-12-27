@@ -8,8 +8,9 @@ import { useNostr } from '@/contexts/NostrContext';
 import { useBitcoinConnect } from '@/components/Lightning/BitcoinConnectProvider';
 import { useAudio } from '@/contexts/AudioContext';
 import Link from 'next/link';
-import { Menu, Zap, Settings, LogOut, User, Wallet, Info, Download, ShieldCheck } from 'lucide-react';
+import { Menu, Zap, Settings, LogOut, User, Wallet, Info, Download, ShieldCheck, Share2 } from 'lucide-react';
 import { toast } from '@/components/Toast';
+import { copyPageLink } from '@/lib/copy-page-link';
 import { WalletInfoDisplay } from '@/components/Lightning/WalletInfoDisplay';
 
 // Lazy load LoginModal
@@ -39,7 +40,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
   const [backupStatus, setBackupStatus] = useState<
     'hidden' | 'checking' | 'saved' | 'none' | 'unknown' | 'saving' | 'removing' | 'sign-in-again'
   >('hidden');
-  const { setFullscreenMode } = useAudio();
+  const { isFullscreenMode, setFullscreenMode } = useAudio();
   const [showDropdown, setShowDropdown] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
   // A broken avatar URL must fall back to the placeholder, not vanish — see the
@@ -430,6 +431,18 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
 
                 {/* Settings & Authentication */}
                 <div className="space-y-2">
+                  {/* Share lives here because a button that floats over a page always covers a part of it.
+                      Not on Now Playing: the link would be the page behind it, not the song. */}
+                  {!isFullscreenMode && (
+                    <button
+                      onClick={() => { setShowDropdown(false); void copyPageLink(); }}
+                      className="w-full flex items-center gap-3 px-3 py-2 text-left text-gray-300 hover:bg-gray-800 rounded-lg transition-colors"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      Copy page link
+                    </button>
+                  )}
+
                   <Link
                     href="/downloads"
                     onClick={() => { setShowDropdown(false); setFullscreenMode(false); }}
