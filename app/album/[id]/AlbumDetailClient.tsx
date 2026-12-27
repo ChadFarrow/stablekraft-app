@@ -10,7 +10,7 @@ import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
 import { buildPageBackgroundStyle } from '@/lib/page-background-style';
 import { pickCanvasBackground } from '@/lib/podcast-images';
 import { artworkImageUrl } from '@/lib/artwork-image-url';
-import { showNextImage } from '@/lib/image-fallback';
+import { showNextImage, showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumHref, generateAlbumSlug, generatePublisherSlug, getPublisherInfo } from '@/lib/url-utils';
 import { useAudio } from '@/contexts/AudioContext';
 import { useScrollDetectionContext } from '@/components/ScrollDetectionProvider';
@@ -53,13 +53,6 @@ let lastShownBackground: string | null = null;
 // cache entry and cannot show two versions of one file — see lib/artwork-image-url.ts.
 const HERO_ART_SIZE = 280;
 const heroArtworkSrc = (coverArt: string) => getAlbumArtworkUrl(coverArt, 'medium', true);
-
-// The image handlers below keep one identity between renders, here and in the component. next/image
-// puts `onError` in the dependencies of its ref callback and runs `img.src = img.src` each time that
-// changes, and Safari then requests the image again (docs/pwa-and-data-saver.md).
-const showThumbnailPlaceholder = (e: SyntheticEvent<HTMLImageElement>) => {
-  showNextImage(e.currentTarget, [getPlaceholderImageUrl('thumbnail')]);
-};
 
 // A <podcast:image> canvas is its own image — nothing else on the page shows it — so it keeps the
 // full-size proxy route it always had.
@@ -129,7 +122,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
   // flag that its onLoad cleared put the dead cover back, again and again.
   const [failedCoverArt, setFailedCoverArt] = useState<string | null>(null);
 
-  // Stable on purpose: see showThumbnailPlaceholder above.
+  // Stable on purpose: see lib/image-fallback.ts.
   const coverArt = album?.coverArt;
   const handleHeroLoad = useCallback(() => setAlbumArtLoaded(true), []);
   const handleHeroError = useCallback(() => {
@@ -1069,7 +1062,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                       height={64}
                       className="w-full h-full object-cover"
                       loading="lazy"
-                      onError={showThumbnailPlaceholder}
+                      onError={showPlaceholder.thumbnail}
                       placeholder="empty"
                     />
                   </div>
@@ -1383,7 +1376,7 @@ export default function AlbumDetailClient({ albumTitle, albumId, initialAlbum, e
                             width={150}
                             height={150}
                             className="w-full h-full object-cover rounded-md"
-                            onError={showThumbnailPlaceholder}
+                            onError={showPlaceholder.thumbnail}
                           />
                           <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 rounded-md transition-all duration-200 flex items-center justify-center">
                             <Play className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200" />

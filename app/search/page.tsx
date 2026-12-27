@@ -5,7 +5,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import ArtworkImage from '@/components/ArtworkImage';
 import LoadingSpinner from '@/components/LoadingSpinner';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumHref, generatePublisherSlug } from '@/lib/url-utils';
 import { useAudio } from '@/contexts/AudioContext';
 import SearchBar from '@/components/SearchBar';
@@ -210,10 +211,7 @@ function SearchContent() {
                             width={64}
                             height={64}
                             className="w-full h-full object-cover"
-                            onError={(e) => {
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('thumbnail');
-                            }}
+                            onError={showPlaceholder.thumbnail}
                           />
                         </div>
 
@@ -254,10 +252,7 @@ function SearchContent() {
                             width={200}
                             height={200}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                            onError={(e) => {
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('medium');
-                            }}
+                            onError={showPlaceholder.medium}
                           />
                         </div>
                         <h3 className="font-semibold text-sm mb-1 text-white truncate group-hover:text-stablekraft-teal transition-colors">
@@ -315,10 +310,7 @@ function SearchContent() {
                             width={200}
                             height={200}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                            onError={(e) => {
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('medium');
-                            }}
+                            onError={showPlaceholder.medium}
                           />
                         </div>
                         <h3 className="font-semibold text-sm mb-1 text-white truncate group-hover:text-stablekraft-teal transition-colors">
@@ -350,10 +342,7 @@ function SearchContent() {
                             width={200}
                             height={200}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                            onError={(e) => {
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('medium');
-                            }}
+                            onError={showPlaceholder.medium}
                           />
                         </div>
                         <h3 className="font-semibold text-sm mb-1 text-white truncate group-hover:text-stablekraft-teal transition-colors text-center">

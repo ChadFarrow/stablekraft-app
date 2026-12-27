@@ -18,6 +18,7 @@ import {
   type ResolvedDownloadTrack,
 } from '@/lib/downloads/download-group-album';
 import { toast } from '@/components/Toast';
+import { showPlaceholder } from '@/lib/image-fallback';
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 MB';
@@ -345,6 +346,7 @@ export default function DownloadsClient() {
                         src={coverSrc[group.coverArt] ?? group.coverArt}
                         alt=""
                         className="w-12 h-12 rounded-lg object-cover flex-shrink-0 ring-1 ring-white/10"
+                        onError={showPlaceholder.thumbnail}
                       />
                     ) : (
                       <div className="w-12 h-12 rounded-lg flex-shrink-0 grid place-items-center bg-white/5 ring-1 ring-white/10">

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import ArtworkImage from '@/components/ArtworkImage';
 import { useState, useEffect } from 'react';
+import { showPlaceholder } from '@/lib/image-fallback';
 
 interface PlaylistItem {
   id: string;
@@ -300,6 +301,7 @@ function PlaylistContent() {
                     alt={`${playlist.title} artwork`}
                     fill
                     className="object-cover rounded-lg"
+                    onError={showPlaceholder.large}
                   />
                 </div>
               )}
