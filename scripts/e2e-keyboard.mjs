@@ -39,7 +39,8 @@ const require = createRequire(path.join(ROOT, 'package.json'));
 const puppeteer = require('puppeteer-core');
 const { PrismaClient } = require('@prisma/client');
 
-const DB = 'sk_keyboard_e2e';
+const PORT = Number(process.env.E2E_PORT || 4060);
+const DB = `sk_keyboard_e2e_${PORT}`; // so two builds can run side by side
 const ADMIN_DB = new URL(process.env.E2E_DATABASE_URL || `postgresql://${os.userInfo().username}@localhost:5432/postgres`);
 if (!['localhost', '127.0.0.1'].includes(ADMIN_DB.hostname)) throw new Error(`refusing ${ADMIN_DB.hostname}: loopback only`);
 const DB_URL = (() => { const u = new URL(ADMIN_DB); u.pathname = `/${DB}`; return u.toString(); })();
@@ -49,12 +50,11 @@ const PGDATA =
     fs.existsSync(path.join(d, 'PG_VERSION'))
   );
 const CHROME = process.env.CHROME_PATH || findChrome();
-const PORT = Number(process.env.E2E_PORT || 4060);
 const MEDIA_PORT = PORT + 1;
 const APP = `http://127.0.0.1:${PORT}`;
 const DEV = process.env.E2E_DEV === '1';
 const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
-const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION_ID || 'e2e'}-keyboard`);
+const PROFILE = path.join(os.tmpdir(), `chrome-${process.env.CLAUDE_CODE_SESSION_ID || 'e2e'}-keyboard-${PORT}`);
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: false, hasTouch: false };
 

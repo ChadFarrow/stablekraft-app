@@ -1721,9 +1721,11 @@ function FavoritesPageContent() {
                                   </span>
                                 </button>
                                 <div className="absolute bottom-1.5 left-1.5 sm:hidden">
+                                  {/* For the finger only: the button over the whole tile is the same one. */}
                                   <button
                                     onClick={() => playCommunityFavorite(fav)}
-                                    aria-label={`Play ${fav.item.title}`}
+                                    tabIndex={-1}
+                                    aria-hidden="true"
                                     className="w-11 h-11 rounded-full bg-black/60 ring-1 ring-white/25 backdrop-blur-md flex items-center justify-center"
                                   >
                                     <Play className="w-[18px] h-[18px] text-white" />
