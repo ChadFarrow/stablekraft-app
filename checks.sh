@@ -32,7 +32,8 @@
 #                 the Android blob prefetch. test:all does not reach scripts/.
 #   6. lint       next lint with --max-warnings 38 and --no-cache (the cache
 #                 does not notice a plugin upgrade; see CLAUDE.md).
-# Steps 2-6 all run even when one fails, so one gate round shows every failure.
+# Steps 2-6 run side by side and all run even when one fails, so one gate round shows every failure. Each prints
+# its output when it and the steps before it are done.
 #
 # The one allowed skip: lib/feed-fetch.test.ts asks the real resolver for
 # 127.0.0.1.nip.io and skips "no DNS for nip.io here" without DNS. Where DNS is
@@ -98,6 +99,7 @@ fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sk-checks.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+# Ctrl-C reaches the steps too: they are in this script's process group.
 
 # The mDNSResponder rule must come first: with it last, the localhost allow
 # stops matching and every test server on 127.0.0.1 gets EPERM (measured
@@ -118,17 +120,29 @@ else
   run() { "$@"; }
 fi
 
-names=() results=() secs=() logs=()
-step() { # step <name> <command...>
+names=() results=() secs=() logs=() pids=() started=()
+begin() { # begin <name> <command...>: run it in the background, its output in its own log
   local name=$1; shift
-  local log="$tmp/$name.log" t0=$SECONDS rc
-  echo "=== $name"
-  run "$@" >"$log" 2>&1 < /dev/null
-  rc=$?
-  cat "$log"
-  names+=("$name") secs+=($((SECONDS - t0))) logs+=("$log")
-  if [ $rc -eq 0 ]; then results+=(PASS); else results+=("FAIL (exit $rc)"); fi
-  echo
+  local log="$tmp/$name.log"
+  { local t0=$SECONDS rc
+    run "$@" >"$log" 2>&1 < /dev/null
+    rc=$?
+    echo $((SECONDS - t0)) >"$tmp/$name.secs"
+    exit $rc; } &
+  started+=("$name") pids+=($!)
+}
+finish() { # wait for every step that began, and show them in the order that they began
+  local i rc name
+  for i in "${!started[@]}"; do
+    name=${started[$i]}
+    wait "${pids[$i]}"; rc=$?
+    echo "=== $name"
+    cat "$tmp/$name.log"
+    names+=("$name") secs+=("$(cat "$tmp/$name.secs" 2>/dev/null || echo '?')") logs+=("$tmp/$name.log")
+    if [ $rc -eq 0 ]; then results+=(PASS); else results+=("FAIL (exit $rc)"); fi
+    echo
+  done
+  started=() pids=()
 }
 
 summary() {
@@ -260,18 +274,21 @@ SH
 
 # ---- the steps ----------------------------------------------------------------
 
-step deps node "$tmp/deps.js"
+begin deps node "$tmp/deps.js"
+finish
 if [ "${results[0]}" != PASS ]; then
   summary
   exit 1
 fi
 
-step prisma ./node_modules/.bin/prisma validate
-step typecheck npm run -s typecheck -- --tsBuildInfoFile "$tmp/tsbuildinfo"
-step test bash -c 'bash "$1" || exit 1; bash "$2" test:all test "$3" "$4" "$5"' _ \
+# They share nothing: each writes to a file of its own in $tmp, and none writes to the repo.
+begin prisma ./node_modules/.bin/prisma validate
+begin typecheck npm run -s typecheck -- --tsBuildInfoFile "$tmp/tsbuildinfo"
+begin test bash -c 'bash "$1" || exit 1; bash "$2" test:all test "$3" "$4" "$5"' _ \
   "$tmp/layout.sh" "$tmp/nodetest.sh" "$blocked" "$tmp/test-all.out" "$tmp/report.js"
-step blob-cache bash "$tmp/nodetest.sh" test:blob-cache blob-cache "$blocked" "$tmp/blob-cache.out" "$tmp/report.js"
-step lint npm run -s lint -- --max-warnings 38 --no-cache
+begin blob-cache bash "$tmp/nodetest.sh" test:blob-cache blob-cache "$blocked" "$tmp/blob-cache.out" "$tmp/report.js"
+begin lint npm run -s lint -- --max-warnings 38 --no-cache
+finish
 
 summary
 exit $?

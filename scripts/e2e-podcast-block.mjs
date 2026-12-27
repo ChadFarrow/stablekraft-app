@@ -23,6 +23,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { REST_MS, pageClock } from './page-clock.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -199,9 +200,9 @@ async function main() {
     },
   });
   cleanups.push(['stop next dev', () => { try { process.kill(-next.pid, 'SIGTERM'); } catch {} }]);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 600; i++) {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
-    await sleep(1000);
+    await sleep(200);
   }
   if (!fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
   ok('the server runs with the network guard');
@@ -287,6 +288,9 @@ async function main() {
     }
   }]);
   const page = await browser.newPage();
+  const clock = await pageClock(page);
+  /** `ms` of the page's time, 10 times as fast, then a moment of real time (docs/testing.md, "Skip a wait"). */
+  const pass = async (ms) => { await clock.skip(ms, { rate: 10 }); await sleep(REST_MS); };
   await page.setViewport({ width: 1280, height: 900 });
 
   // A fresh visit each time: the home page keeps the catalog in client storage and
@@ -308,12 +312,12 @@ async function main() {
     const res = await catalog;
     lastCatalogBody = await res.text().catch(() => '');
     await page.waitForNetworkIdle({ idleTime: 1000, timeout: 60000 }).catch(() => {});
-    await sleep(1500);
+    await pass(1500);
     return page.evaluate(() => document.body.innerText);
   };
   const albumPage = async (id) => {
     const resp = await page.goto(`${APP}/album/${id}`, { waitUntil: 'networkidle2', timeout: 120000 });
-    await sleep(1500);
+    await pass(1500);
     return { status: resp?.status(), text: await page.evaluate(() => document.body.innerText) };
   };
   const searchHas = async (q, title) => {

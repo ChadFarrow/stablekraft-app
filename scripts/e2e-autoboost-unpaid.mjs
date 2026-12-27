@@ -74,6 +74,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { REST_MS, pageClock } from './page-clock.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-autoboost-'));
@@ -297,6 +298,12 @@ function seed() {
   }, 100);
 }
 
+/** `ms` of the page's time, 10 times as fast, then a moment of real time. Never while the wallet holds a payment. */
+const passes = (clock) => async (ms) => {
+  await clock.skip(ms, { rate: 10 });
+  await sleep(REST_MS);
+};
+
 async function main() {
   // --- database ---------------------------------------------------------------
   if (!run('pg_isready', ['-h', 'localhost', '-p', '5432']).ok) {
@@ -361,9 +368,9 @@ async function main() {
     },
   });
   cleanups.push(['stop next dev', () => { try { process.kill(-next.pid, 'SIGTERM'); } catch {} }]);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 600; i++) {
     try { const r = await fetch(`${APP}/api/version`); if (r.ok) break; } catch {}
-    await sleep(1000);
+    await sleep(200);
   }
   if (!fs.readFileSync(path.join(SCRATCH, 'next.log'), 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
   ok('the server runs with the network guard');
@@ -437,6 +444,7 @@ async function main() {
   async function autoBoostLane() {
   const page = await (await browser.createBrowserContext()).newPage();
   await page.setViewport({ width: 1280, height: 900 });
+  const pass = passes(await pageClock(page));
   await page.evaluateOnNewDocument(seed);
   const reports = [];
   page.on('request', (req) => {
@@ -464,7 +472,7 @@ async function main() {
       window.__keysend = [];
       window.__toasts = [];
     }, failing, unknown);
-    await sleep(2000);
+    await pass(2000); // the wallet provider connects to the stub
     const clicked = await page.evaluate((title) => {
       const el = [...document.querySelectorAll('p,span,div,h3,h4,button')]
         .find((e) => e.children.length === 0 && (e.textContent || '').trim() === title);
@@ -475,18 +483,18 @@ async function main() {
     check(clicked, `clicked "${SONG}"`);
     // The song must play to its end: the track-end AutoBoost fires on `ended`.
     let audio = null;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 150; i++) {
       audio = await page.evaluate(() => {
         const a = [...document.querySelectorAll('audio')].find((e) => e.src);
         return a ? { src: a.src.slice(0, 80), t: a.currentTime, ended: a.ended, paused: a.paused, error: a.error?.code ?? null } : null;
       });
       if (audio && (audio.t > 0 || audio.ended)) break;
-      await sleep(1000);
+      await sleep(200);
     }
     check(!!audio && (audio.t > 0 || audio.ended), `the song plays (${JSON.stringify(audio)})`);
-    for (let i = 0; i < 60 && reports.length === before; i++) await sleep(1000);
+    for (let i = 0; i < 300 && reports.length === before; i++) await sleep(200);
     check(reports.length === before + 1, `one boost report (${reports.length - before})`);
-    await sleep(1500); // the toast follows the report
+    await pass(1500); // the toast follows the report
     const state = await page.evaluate(() => ({ keysend: window.__keysend, toasts: window.__toasts }));
     const autoToasts = state.toasts.filter((t) => /Auto-boost/.test(t.message || ''));
     say(`    keysends: ${state.keysend.map((k) => `${k.amount}${k.failed ? '✗' : '✓'}`).join(' ')}`);
@@ -567,6 +575,10 @@ async function main() {
   async function openManualLane() {
   const page2 = await (await browser.createBrowserContext()).newPage();
   await page2.setViewport({ width: 1280, height: 900 });
+  const clock = await pageClock(page2);
+  const pass = passes(clock);
+  /** The time of the page: what this script dates is compared with what the page dates. */
+  const now = () => Date.now() + clock.ahead();
   await page2.evaluateOnNewDocument(seed);
   await page2.setRequestInterception(true);
   // Every Lightning request of this page is answered here, in the browser: none reaches a server.
@@ -590,12 +602,12 @@ async function main() {
     }
     if (url === `${APP}/api/lightning/lnurl/resolve`) {
       const address = JSON.parse(req.postData() || '{}').address;
-      net.resolve.push({ address, at: Date.now() });
+      net.resolve.push({ address, at: now() });
       return json({ tag: 'payRequest', callback: `https://pay.example-label.com/cb/${encodeURIComponent(address)}`, minSendable: 1000, maxSendable: 1e11, metadata: '[["text/plain","probe"]]', ...(address === LABEL ? {} : { commentAllowed: 255 }) });
     }
     if (url === `${APP}/api/lightning/lnurl/invoice`) {
       const body = JSON.parse(req.postData() || '{}');
-      net.invoice.push({ callback: body.callback, amount: Number(body.amount), comment: body.comment, at: Date.now() });
+      net.invoice.push({ callback: body.callback, amount: Number(body.amount), comment: body.comment, at: now() });
       if (body.comment && body.callback.includes(encodeURIComponent(LABEL))) {
         return req.respond({ status: 400, contentType: 'application/json', headers: cors, body: JSON.stringify({ error: NO_COMMENTS }) });
       }
@@ -608,11 +620,11 @@ async function main() {
     }
     if (url.includes('/api/lightning/log-boost') && req.method() === 'POST') {
       const report = JSON.parse(req.postData() || '{}');
-      (report.feeReportFor ? feeReports : reports2).push({ ...report, at: Date.now() });
+      (report.feeReportFor ? feeReports : reports2).push({ ...report, at: now() });
     }
     // The signed-in cases: no session, no favorites and above all no note reaches the server.
     if (url === `${APP}/api/nostr/boost`) {
-      notes.push({ ...JSON.parse(req.postData() || '{}'), at: Date.now() });
+      notes.push({ ...JSON.parse(req.postData() || '{}'), at: now() });
       return json({ success: true, eventId: 'cd'.repeat(32), published: true });
     }
     if (url.startsWith(`${APP}/api/nostr/`) || url.startsWith(`${APP}/api/favorites`)) return json({ success: true, data: {} });
@@ -651,7 +663,7 @@ async function main() {
       window.__toasts = [];
     }, holdMs === undefined ? '' : `${LABEL_NODE}:${holdMs}`, payFailOnceMs ?? null, fee);
     await page2.waitForSelector(card ? 'button[title="Send a Lightning boost"]' : 'button[title="Send a boost"]', { timeout: 60000 });
-    await sleep(1500); // the wallet provider connects to the stub
+    await pass(1500); // the wallet provider connects to the stub
     const opened = await clickBoost(page2, card);
     check(opened, 'opened the Boost dialog');
     await page2.waitForSelector('input[placeholder="Enter amount in sats"]', { timeout: 15000 });
@@ -673,21 +685,22 @@ async function main() {
     }, unlockAfterMs ?? 0);
     check(clickedAt > 0, 'clicked "Send 50 sats"');
     if (during) { await sleep(1000); await during(page2); }
-    for (let i = 0; i < 60 && reports2.length === before.reports; i++) await sleep(1000);
+    for (let i = 0; i < 300 && reports2.length === before.reports; i++) await sleep(200);
     check(reports2.length === before.reports + 1, `one boost report (${reports2.length - before.reports})`);
-    const reportedAt = Date.now();
+    const reportedAt = now();
     // Wait until every held wallet call has answered, then long enough for any late step to run.
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 200; i++) {
       const answered = await page2.evaluate(() =>
         [...(window.__keysend || []), ...(window.__invoices || []), ...(window.__enables || [])].every((k) => k.answeredAt || k.never));
       if (answered) break;
-      await sleep(1000);
+      await sleep(200);
     }
     // A paid boost: the fee's own report comes when the fee is settled or its limit passed.
     if (reports2[before.reports]?.status === 'succeeded') {
-      for (let i = 0; i < 25 && feeReports.length === before.fees; i++) await sleep(1000);
+      for (let i = 0; i < 125 && feeReports.length === before.fees; i++) await sleep(200);
     }
-    await sleep(6000);
+    // Every payment has its answer now, and up to here each second was real.
+    await pass(6000);
     const state = await page2.evaluate(() => ({
       keysend: window.__keysend,
       invoices: window.__invoices,
@@ -732,7 +745,7 @@ async function main() {
     say(`    keysend to the label node answered after ${k ? k.answeredAt - k.at : '-'} ms`);
     say(`    LNURL for the label: ${forLabel(net.resolve).length - before.resolve} resolve, ${forLabel(net.invoice).length - before.invoice} invoice; invoices paid: ${state.invoices.length}`);
     const unlocks = state.enables.filter((x) => x.held);
-    if (unlocks.length) say(`    wallet unlocked ${Math.max(...unlocks.map((x) => x.answeredAt)) - clickedAt} ms after the click; report ${reportedAt - clickedAt} ms after (polled each second)`);
+    if (unlocks.length) say(`    wallet unlocked ${Math.max(...unlocks.map((x) => x.answeredAt)) - clickedAt} ms after the click; report ${reportedAt - clickedAt} ms after (polled)`);
     return {
       report: reports2[before.reports],
       keysend: state.keysend,
