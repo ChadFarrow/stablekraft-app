@@ -315,9 +315,11 @@ async function main() {
     await pass(1500);
     return page.evaluate(() => document.body.innerText);
   };
-  const albumPage = async (id) => {
+  /** `shows`: a text that must come. After a fixed pause it was not there yet in one run of the old test. */
+  const albumPage = async (id, shows) => {
     const resp = await page.goto(`${APP}/album/${id}`, { waitUntil: 'networkidle2', timeout: 120000 });
-    await pass(1500);
+    if (shows) await page.waitForFunction((t) => document.body.innerText.includes(t), { timeout: 30000, polling: 100 }, shows).catch(() => {});
+    else await pass(1500);
     return { status: resp?.status(), text: await page.evaluate(() => document.body.innerText) };
   };
   const searchHas = async (q, title) => {
@@ -338,7 +340,7 @@ async function main() {
   if (heyCitizenBlocked === true) check(!home.includes("HeyCitizen's Test Album"), "home grid does not show HeyCitizen's Test Album (it blocks us now)");
   if (heyCitizenBlocked === false) check(home.includes("HeyCitizen's Test Album"), "home grid shows HeyCitizen's Test Album");
   check(!home.includes('Bareyes Album') && !home.includes('Namedslug Album'), 'refused feeds are nowhere on the grid');
-  let ap = await albumPage(albumId);
+  let ap = await albumPage(albumId, 'Blockflip Album Song One');
   check(ap.text.includes('Blockflip Album Song One'), `album page /album/${albumId} lists its track`);
   check(await searchHas('Blockflip', 'Blockflip Album'), 'search finds Blockflip Album');
 
@@ -374,7 +376,7 @@ async function main() {
   home = await homeText();
   console.log(`    (browser got albums-fast with Blockflip: ${lastCatalogBody.includes('Blockflip Album')})`);
   check(home.includes('Blockflip Album'), 'home grid shows Blockflip Album again');
-  ap = await albumPage(albumId);
+  ap = await albumPage(albumId, 'Blockflip Album Song One');
   check(ap.text.includes('Blockflip Album Song One'), 'album page shows it again');
 
   console.log('\n6. The block goes away entirely (no tag): it stays visible');
