@@ -110,7 +110,7 @@ const PLAYLIST = (() => {
 
 // Runs in the page before its own scripts.
 function seed({ session, playlist, wallet }) {
-  localStorage.setItem('nostr_session_id', session);
+  localStorage.setItem('favorites-session-id', session);
   if (wallet) {
     // Auto boost on, and a wallet that only counts.
     localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: true, autoBoostAmount: 100 }));
@@ -168,7 +168,7 @@ function readColors(selector) {
 }
 
 const PAGES = {
-  '/': 'Keys Album', '/album/keys-album': 'Song 2', '/favorites': 'My Favorites', '/playlist/mmm': 'List song 2', '/radio': '' /* only a button */,
+  '/': 'Keys Album', '/album/keys-album': 'Song 2', '/favorites': 'Keys Album', '/playlist/mmm': 'List song 2', '/radio': '' /* only a button */,
   '/library': 'Song 2', '/search?q=Keys': 'Keys Album', '/settings': 'Settings',
 };
 
@@ -480,10 +480,16 @@ async function openLane(browser, name, size) {
     }),
     paid: () => page.evaluate(() => window.__paid.length),
     tree: async () => (await cdp.send('Accessibility.getFullAXTree')).nodes.filter((n) => !n.ignored).map((n) => ({
-      role: n.role?.value, name: n.name?.value?.trim() || '', value: n.properties?.find((p) => p.name === 'valuetext')?.value?.value ?? n.value?.value,
+      role: n.role?.value, name: n.name?.value?.trim() || '',
     })),
-    /** The one slider of the page: the hidden media elements must not add their native ones. */
-    slider: async () => { const all = (await t.tree()).filter((n) => n.role === 'slider'); return all.length === 1 ? all[0] : { sliders: all.map((n) => n.name) }; },
+    /** The first slider of the page. Every one must be ours: the hidden media elements have native ones. */
+    async slider() {
+      const all = (await cdp.send('Accessibility.getFullAXTree')).nodes.filter((n) => !n.ignored && n.role?.value === 'slider');
+      if (!all.length || all.some((n) => n.name?.value !== 'Seek')) return { sliders: all.map((n) => n.name?.value) };
+      // The tree of the protocol prints the number for a native range; a screen reader gets the text.
+      const { attributes } = (await cdp.send('DOM.describeNode', { backendNodeId: all[0].backendDOMNodeId })).node;
+      return { name: 'Seek', value: attributes[attributes.indexOf('aria-valuetext') + 1] };
+    },
     async mouseSeek(part) {
       const box = await page.evaluate(() => { const r = [...document.querySelectorAll('.sk-seek')].filter((e) => e.offsetParent).at(-1)?.getBoundingClientRect(); return r && [r.left, r.top + r.height / 2, r.width]; });
       if (!box) return check(false, 'the seek bar is there for the mouse');
