@@ -6,7 +6,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { Play, Pause, Music, Zap } from 'lucide-react';
 import { RSSAlbum } from '@/lib/rss-parser';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumHref, generateAlbumUrl } from '@/lib/url-utils';
 // import CDNImage from './CDNImage'; // Replaced with direct Next.js Image for performance
 import { useScrollDetectionContext } from '@/components/ScrollDetectionProvider';
@@ -158,11 +159,6 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
     setImageError(false);
   }, []);
 
-  const handleImageError = useCallback(() => {
-    setImageError(true);
-    setImageLoaded(false);
-  }, []);
-
   // Let Next.js handle lazy loading natively - much simpler and faster
 
   /*
@@ -207,6 +203,18 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
   );
   useEffect(() => setStillFailed(false), [stillSrc]);
   const cardSrc = stillSrc && !stillFailed ? stillSrc : artworkUrl;
+
+  // Stable on purpose: see lib/image-fallback.ts.
+  const triesStill = Boolean(stillSrc) && !stillFailed;
+  const handleImageError = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
+    if (triesStill) {
+      setStillFailed(true); // re-renders with the full GIF
+      return;
+    }
+    setImageError(true);
+    setImageLoaded(false);
+    showPlaceholder.thumbnail(e);
+  }, [triesStill]);
 
   /**
    * `unoptimized` was hardcoded here until 2026-11-01 (271a6ba8 added it for
@@ -347,15 +355,7 @@ function AlbumCard({ album, isPlaying = false, onPlay, className = '', linkFilte
           }`}
           style={{ aspectRatio: '1/1' }}
           onLoad={handleImageLoad}
-          onError={(e) => {
-            if (stillSrc && !stillFailed) {
-              setStillFailed(true); // re-renders with the full GIF
-              return;
-            }
-            const target = e.target as HTMLImageElement;
-            target.src = getPlaceholderImageUrl('thumbnail');
-            handleImageError();
-          }}
+          onError={handleImageError}
           priority={false}
           loading="lazy"
           sizes="(max-width: 768px) 160px, (max-width: 1200px) 180px, 300px"

@@ -8,7 +8,8 @@ import { useSession } from '@/contexts/SessionContext';
 import { useNostr } from '@/contexts/NostrContext';
 import { useAudio } from '@/contexts/AudioContext';
 import { getSessionId } from '@/lib/session-utils';
-import { getAlbumArtworkUrl, getPlaceholderImageUrl } from '@/lib/cdn-utils';
+import { getAlbumArtworkUrl } from '@/lib/cdn-utils';
+import { showPlaceholder } from '@/lib/image-fallback';
 import { generateAlbumSlug } from '@/lib/url-utils';
 import { RSSAlbum } from '@/lib/rss-parser';
 import LoadingSpinner from '@/components/LoadingSpinner';
@@ -1397,10 +1398,7 @@ function FavoritesPageContent() {
                             width={64}
                             height={64}
                             className="w-full h-full object-cover"
-                            onError={(e) => {
-                              const target = e.target as HTMLImageElement;
-                              target.src = getPlaceholderImageUrl('thumbnail');
-                            }}
+                            onError={showPlaceholder.thumbnail}
                           />
                         </div>
 
@@ -1703,10 +1701,7 @@ function FavoritesPageContent() {
                                   width={200}
                                   height={200}
                                   className="w-full h-full object-cover"
-                                  onError={(e) => {
-                                    const target = e.target as HTMLImageElement;
-                                    target.src = getPlaceholderImageUrl('thumbnail');
-                                  }}
+                                  onError={showPlaceholder.thumbnail}
                                 />
                                 {/* Play covers the whole tile so the tap target is the
                                     artwork itself — hover-only controls are unreachable
