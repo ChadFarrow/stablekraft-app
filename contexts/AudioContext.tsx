@@ -582,12 +582,6 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
   // Goes up when the listener starts the song anew or leaves it before its end. State, not a ref: it
   // must reach the VTS effect in the same render as the clock at 0, or that jump pays the part that was left.
   const [listenCount, setListenCount] = useState(0);
-  const newListen = () => {
-    setListenCount((n) => n + 1);
-    // The page may be drawn late (a Next on the lock screen): what the old song left may not be paid until then.
-    prevVtsSegmentRef.current = null;
-    inVtsGapRef.current = null;
-  };
   // Suppress autoboost on manual seeks/chapter skips (only natural playback triggers boosts)
   const isManualSeekRef = useRef(false);
 
@@ -1223,7 +1217,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     }
 
     // Detect when playback re-enters a VTS segment from a gap — boost the outgoing talk chapter.
-    // Not when a jump back led from this segment into the talk before it: that talk was paid.
+    // Not when a jump back led from this segment into the talk before it: as a rule that talk was heard.
     if (activeSegment && !prev && inVtsGapRef.current) {
       if (!playedBefore && inVtsGapRef.current.left !== activeSegment.index) {
         const { enabled, amount } = autoBoostSettingsRef.current;
@@ -4181,7 +4175,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     setCurrentTime(uiStartTime);
     // After a real end the jump to the start still pays the last VTS segment (repeat), and a resume
     // goes on with the same listen.
-    if (!afterEnd && resumeSeed === null) newListen();
+    if (!afterEnd && resumeSeed === null) setListenCount((n) => n + 1);
     // New track: reset the recovery position so a prior track's position can't
     // leak into this one's resume-after-background restore.
     lastNonZeroPositionRef.current = uiStartTime;
@@ -4342,7 +4336,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
     // Reset currentTime immediately when switching tracks to avoid stale time showing in UI
     const startTime = track.startTime && typeof track.startTime === 'number' ? track.startTime : 0;
     setCurrentTime(startTime);
-    if (!afterEnd) newListen(); // as in playAlbum
+    if (!afterEnd) setListenCount((n) => n + 1); // as in playAlbum
     // New track: reset the recovery position so a prior track's position can't
     // leak into this one's resume-after-background restore.
     lastNonZeroPositionRef.current = startTime;
@@ -5252,7 +5246,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ children, radioMod
         currentTimeRef.current = 0;
         lastNonZeroPositionRef.current = 0;
         setCurrentTime(0);
-        if (!afterEnd) newListen();
+        if (!afterEnd) setListenCount((n) => n + 1);
         setDuration(0);
 
         // An album that ran to the end has no resume point. The position save effect

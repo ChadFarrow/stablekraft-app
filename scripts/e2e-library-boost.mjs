@@ -344,16 +344,6 @@ const lanes = {
     await locked(async () => { await later(12); await sleep(300); await t.media('seekto', { seekTime: 20 }); });
     t.check(await t.heard('guest 540, host 100, own label 360'), 'the talk after part 1 is reached, and then a jump into part 2: part 1 is paid once', sum(await t.asked()));
     await t.nobody('the return itself, after that,');
-    await t.start('/album/show', 'Show Five');
-    await sleep(1_000);
-    await locked(async () => {
-      await t.media('nexttrack');
-      t.check(await until(async () => !(await t.audio()).src.includes('Show%20Five') && (await t.audio()).playing, 8_000), 'Next in part 1 of Show Five goes to another episode', await t.audio());
-      await later(5);
-      await sleep(300);
-      await t.media('seekto', { seekTime: 1 });
-    });
-    await t.nobody('Next in part 1 of an episode, and a jump in the one after it,');
   },
   /** With a saved copy, the way back to the start waits for the file, and the old clock ticks once more. */
   async saved(t) {

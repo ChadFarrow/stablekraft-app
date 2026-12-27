@@ -152,8 +152,8 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
     check for missed parts runs before the effect then, and it paid each part that a jump went over. So `seek()` moves the
     tracking itself (`markJump`), and in this order: first pay the parts that were heard to their end since the page was
     last drawn (`payHeardSegments`, the same as on the return), then start anew. Without the first step a rewind on the
-    lock screen took the boost of every song that was heard with the phone locked. A new listen (`newListen`) drops the
-    old song's tracking at once, for the same reason.
+    lock screen took the boost of every song that was heard with the phone locked. Next needs none of this: it
+    draws the page at once, with the new song (seen in Chrome with the other draws held back).
   `npm run e2e:library-boost` compares the payee, the amount and the records with the album page's, by hand and at the
   end; `one-song-album.test.ts` pins the shape and what `GET /api/tracks` must return for it.
 - **The Boost sheet has three parts, and only the middle one scrolls** (Chad, 2026-12-24, iPhone 11: "The boost
