@@ -129,12 +129,16 @@ const alive = (pid) => {
   }
 };
 
-/** The processes that use the copy now. Files of dead processes are removed. */
+/** The processes that use the copy now. Files of dead processes are removed, also of ones from before a restart. */
 export function liveLeases() {
   if (!fs.existsSync(PATHS.leases)) return [];
+  const boot = Date.now() - os.uptime() * 1000 - 60_000;
   return fs.readdirSync(PATHS.leases).map(Number).filter((pid) => {
-    if (alive(pid)) return true;
-    fs.rmSync(path.join(PATHS.leases, String(pid)), { force: true });
+    const file = path.join(PATHS.leases, String(pid));
+    const made = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+    if (made === undefined) return false;
+    if (made > boot && alive(pid)) return true;
+    fs.rmSync(file, { force: true });
     return false;
   });
 }
@@ -142,7 +146,9 @@ export function liveLeases() {
 export function keeperPid() {
   try {
     const pid = Number(fs.readFileSync(PATHS.keeper, 'utf8'));
-    return pid && alive(pid) ? pid : null;
+    if (!pid || !alive(pid)) return null;
+    // After a crash another program can have this number.
+    return spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.includes('keeper.mjs') ? pid : null;
   } catch {
     return null;
   }
@@ -197,6 +203,21 @@ export async function borrow(bin) {
   return fail(`Postgres did not start on port ${PORT}. Its log: ${PATHS.log}`);
 }
 
+// --- the relays ----------------------------------------------------------------------------------
+
+export const LOCAL_RELAY = 'ws://127.0.0.1:7777'; // npm run relay
+
+/**
+ * The relays of a dev server that does not run on the real database. The database is a copy, but a
+ * relay is not: with a real account signed in, an old copy publishes an old favorites list over the
+ * real one, and the live site then takes it over. So the real relays need a flag of their own.
+ */
+export function relaysFor(given, realRelaysAsked) {
+  const list = (given || '').split(',').map((r) => r.trim()).filter(Boolean);
+  const local = list.length > 0 && list.every((r) => /^wss?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\/?$/i.test(r));
+  return local || realRelaysAsked ? given : LOCAL_RELAY;
+}
+
 // --- a command on the copy -----------------------------------------------------------------------
 
 /** Runs one program, passes Ctrl-C and a stop on to it, and returns its exit code. `watch` may stop it. */
@@ -230,9 +251,12 @@ export const MISSING = [
 export async function runOnCopy(command, args, { cwd = process.cwd(), env = {} } = {}) {
   if (!copyExists()) fail(MISSING);
   if (isShowTime()) fail(SHOW_TEXT);
-  const giveBack = await borrow(pgBin());
-  console.error(`Database: the LOCAL COPY of ${readMeta().madeAt}. The real database is not touched.`);
-  const code = await runChild(command, args, { cwd, env: { ...process.env, ...copyEnv(), ...env } }, (stop) => {
+  const bin = pgBin();
+  const giveBack = await borrow(bin);
+  console.error(`Database: the LOCAL COPY of ${readMeta().madeAt}.`);
+  // Its own psql first: the one on the PATH can be another version, or missing.
+  const PATH = `${bin}${path.delimiter}${process.env.PATH || ''}`;
+  const code = await runChild(command, args, { cwd, env: { ...process.env, PATH, ...copyEnv(), ...env } }, (stop) => {
     if (!isShowTime()) return;
     console.error(`\n${SHOW_TEXT} Stopping.`);
     stop();

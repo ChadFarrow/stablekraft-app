@@ -25,7 +25,7 @@ do not rewrite existing prose into STE.
 
 ## Commands
 ```
-npm run dev          # Start dev server ON THE LOCAL COPY of the database (see "The real database" below)
+npm run dev          # Start dev server ON THE LOCAL COPY of the database and the local relay (see "The real database" below)
 npm run db:copy      # make or refresh that copy (22 s; -- reset | status). npm run db:on-copy -- <command> runs a program on it
 npm run start:local  # a production build on the copy: -- -p 3030; NEXT_DIST_DIR names another build folder
 npm run build        # Build for production
@@ -274,7 +274,8 @@ as a fallback until 2026-11-29; git history still has it). Its failure names fil
 - **The real database: ask Chad first** (his rule since 2026-12-27: he curated it by hand over a long
   time). `npm run dev`, `dev:isolated` and `start:local` run on a LOCAL COPY since then. `.env.local` still names the
   real one, but a server that would use it stops (`lib/database-guard.ts`), also a bare `npx next dev`. The one switch is
-  `npm run dev -- --real-db`. Never edit `.env.local`. **Before a migration, or a script or SQL that changes rows on the
+  `npm run dev -- --real-db`. Never edit `.env.local`. The relays are no copy: an old copy with a real account signed in writes
+  its old favorites over the real list, so `dev` uses the local relay only (`-- --real-relays`: a throwaway key only). **Before a migration, or a script or SQL that changes rows on the
   real database: (1) a dry run, and show Chad what changes and how many rows; (2) his yes; (3) a fresh backup.** The app's
   own work (the nightly updates, a listener's favorite) is not meant. A script that writes calls `assertMayWrite`
   (`scripts/real-db-lock.mjs`), which wants `--real-db`. The rest: `docs/deploy-and-database.md`.

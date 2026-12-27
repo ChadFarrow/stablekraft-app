@@ -36,9 +36,8 @@
  *   - DATABASE_URL is built from `.env` (or E2E_DATABASE_URL) and the script
  *     refuses any host but loopback. It is passed to the server explicitly,
  *     and `@next/env` never overwrites a variable that is already set, so the
- *     Railway URL in `.env.local` is never read. `npm run dev:isolated` on its
- *     own does NOT do this — it isolates the relays only, and its hearts land
- *     in the production database.
+ *     Railway URL in `.env.local` is never read. `npm run dev:isolated` runs
+ *     on the local COPY of that database (npm run db:copy), not on an empty one.
  *   - Chrome resolves no name but localhost, and the server runs with
  *     scripts/loopback-only.cjs: no test event can reach a public relay.
  *   - The only relays are two local ones. The app sees them through a TLS proxy

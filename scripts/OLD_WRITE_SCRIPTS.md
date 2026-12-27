@@ -1,13 +1,14 @@
 # Old scripts that write to a database
 
-These 76 one-time scripts did their work long ago. Nothing runs them: no workflow, no npm command and no
+These 78 one-time scripts did their work long ago. Nothing runs them: no workflow, no npm command and no
 route does. They are kept as they were, so they do **not** have the lock (`real-db-lock.mjs`).
 
 **Do not run one on the real database.** To read what one does, run it on the local copy:
 `npm run db:on-copy -- npx tsx scripts/<name>`. To use one again, first add `assertMayWrite` before its first
 write, add a dry run, and take it off this list.
 
-This list is closed: `lib/database-target.test.ts` fails on a new script that writes without the lock.
+This list is closed: `lib/database-target.test.ts` fails on a new script that writes without the lock. The test
+reads only a script's own text, so a script that writes through a function of `lib/` needs a look of your own.
 
 ## They open `.env.local` themselves
 
@@ -23,11 +24,13 @@ Started with no more than their name, they write to the REAL database. A `DATABA
 - `refresh-v4v-data.ts`
 - `reparse-publisher-feeds.ts`
 
-## Never run this one, also not with `db:on-copy`
+## Never run these, also not with `db:on-copy`
 
-It puts the address of `.env.local` over the one that is set, so it always writes to the REAL database.
+The first puts the address of `.env.local` over the one that is set, so it always writes to the REAL database. The
+second also sends a write request to the live site, which `db:on-copy` does not stop.
 
 - `parse-hgh-feeds-to-database.js`
+- `resolve-hgh-placeholders.ts`
 
 ## They use the DATABASE_URL that they are given
 
@@ -35,6 +38,7 @@ It puts the address of `.env.local` over the one that is set, so it always write
 - `add-itdv-playlist.js`
 - `add-missing-playlist-feeds.js`
 - `add-strange-textures-artwork.ts`
+- `archived-migration-scripts/migrate-production.js`
 - `archived-migration-scripts/migrate-static-playlists.js`
 - `archived-migration-scripts/migrate-to-database.ts`
 - `backfill-publisher-art.js`

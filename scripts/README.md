@@ -7,8 +7,8 @@ applied. Read this before running anything here.
 
 A script that writes calls `assertMayWrite()` from `real-db-lock.mjs`: it stops on the REAL database without `--real-db`. The rule
 (dry run, Chad's yes, fresh backup) is in [`../docs/deploy-and-database.md`](../docs/deploy-and-database.md). The old one-time scripts
-have no lock: [`OLD_WRITE_SCRIPTS.md`](OLD_WRITE_SCRIPTS.md) lists them, do not run them. Try any script on the local copy with
-`npm run db:on-copy -- npx tsx scripts/<name>`.
+have no lock: [`OLD_WRITE_SCRIPTS.md`](OLD_WRITE_SCRIPTS.md) lists them, do not run them. `npm run db:on-copy --
+npx tsx scripts/<name>` gives a script the local copy. It changes only the database: a script that calls the live site still reaches it.
 
 ## Two warnings
 

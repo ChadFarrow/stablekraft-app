@@ -24,9 +24,9 @@ export const RULE = [
   '  3. a fresh backup: railway postgres pitr backup create (its --help shows how to name the service)',
 ].join('\n');
 
-export const loud = (what) => {
+export const loud = (what, title = 'THE REAL STABLEKRAFT DATABASE') => {
   const line = '!'.repeat(78);
-  console.error(`\n${line}\n!!  THE REAL STABLEKRAFT DATABASE: ${what}\n${line}\n`);
+  console.error(`\n${line}\n!!  ${title}: ${what}\n${line}\n`);
 };
 
 export function assertMayWrite(what) {

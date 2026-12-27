@@ -121,6 +121,8 @@ async function refresh() {
   const bin = pgBin();
   prepareHome(bin);
   const fresh = `${PATHS.dump}.new`;
+  // Not in a `finally`: fail() ends the process, which skips one, and a dump of real data stayed behind.
+  process.once('exit', () => fs.rmSync(fresh, { force: true }));
   console.log('Reading the real database once (read-only) …');
   const madeAt = new Date().toISOString();
   try {
@@ -130,8 +132,6 @@ async function refresh() {
     fs.renameSync(fresh, PATHS.dump);
   } catch (e) {
     fail(e.message);
-  } finally {
-    fs.rmSync(fresh, { force: true });
   }
   console.log(`The local copy is ready: ${HOME}`);
   console.log('  npm run dev            a dev server on the copy');
