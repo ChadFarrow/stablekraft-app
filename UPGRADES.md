@@ -1,6 +1,6 @@
 # Pending Major Upgrades
 
-Last reviewed: 2026-09-26
+Last reviewed: 2026-12-28 (the advisories; the table on 2026-09-26)
 
 ## Summary
 
@@ -13,7 +13,7 @@ Re-check with `npm outdated` rather than trusting the numbers below — they dri
 |---------|-------|-------------|--------|----------|
 | Prisma / @prisma/client | `6.19.3` / `6.19.3` (both pinned) | 6.19.3 | 7.10.0 | Medium |
 | React / React DOM | `^18` | 18.3.1 | 19.3.0 | Low |
-| Next.js | `15.5.28` (pinned) | 15.5.28 | 16.3.6 | Low — blocked by next-pwa (below); 15.5.29 breaks `compressedJson()` (`docs/http-responses.md`) |
+| Next.js | `15.5.28` (pinned) | 15.5.28 | 16.3.6 | Low — blocked by next-pwa (below); 15.5.29 to 15.5.31 break `compressedJson()` (`docs/http-responses.md`) |
 | next-pwa | `^5.6.0` | 5.6.0 | 5.6.0 (unmaintained) | Medium — webpack-only, blocks Next 16 |
 | TailwindCSS | `^3.4.19` | 3.4.19 | 4.3.3 | Low |
 | ESLint | `^8` | 8.57.1 | 10.x | Low — `next lint` is removed in Next 16 |
@@ -30,7 +30,14 @@ undici `WebSocket` recurses with nostr-tools >= 2.25.2 on a failed connect. Node
 (measured 2026-10-24), but nostr-tools still calls `close()` from `onerror`, so that is the
 runtime's fix, not one this app can rely on.
 
-### Advisories left open on purpose (`npm audit`, 2026-12-10)
+### Advisories left open on purpose (`npm audit`, 2026-12-28)
+
+`npm audit --omit=dev`: 0 critical, 8 high, 1 moderate packages (from 0, 9, 3). Whole tree: 0 critical,
+19 high, 21 moderate (from 0, 20, 23). Taken on 2026-12-28: `axios` removed (one script used it, now
+`fetch`), `semver` 6.3.2 and 7.8.6, `postcss-selector-parser` 7.2.1 (the CSS of `app/globals.css` is
+byte-identical with 7.1.6 and 7.2.1). `npm audit` calls `tar` fixable, but `npm audit fix` changes nothing.
+
+On 2026-12-10:
 
 `npm audit --omit=dev`: 0 critical, 6 high, 8 moderate, 0 low (from 0, 9, 9, 1). Whole tree:
 0 critical, 17 high, 31 moderate, 0 low (from 1, 20, 32, 1). On 2026-09-26 it was 0 critical, 13 high.
@@ -60,7 +67,7 @@ What remains needs a major (Chad decides each):
   The CLI, not the client. The fix is Prisma 7, or an override of deepmerge-ts to 8 (a major).
 - **next 15.5.28 itself**: three moderates (image-optimizer SVG bypass, Edge-runtime cookie header,
   proxied-response injection — `lib/forwarded-framing.ts` already closes the last in our proxies).
-  15.5.29 fixes them and breaks `compressedJson()`; see `docs/http-responses.md`.
+  15.5.29 fixes them and breaks `compressedJson()`, and 15.5.31 still does; see `docs/http-responses.md`.
 - **Dev only:** lighthouse 12 → 13 (puppeteer-core, @puppeteer/browsers, extract-zip, basic-ftp,
   get-uri, the proxy agents, chromium-bidi → zod 3, @sentry/node → @opentelemetry/*, minimatch 9);
   eslint 8 → 10 (file-entry-cache → flat-cache → rimraf → glob; tied to `next lint` and Next 16);

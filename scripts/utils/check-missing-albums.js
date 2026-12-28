@@ -1,4 +1,3 @@
-const axios = require('axios');
 const xml2js = require('xml2js');
 const { USER_AGENT } = require('../../lib/user-agent');
 
@@ -162,15 +161,16 @@ const uniqueFeeds = [...new Set(allFeedUrls)];
 async function fetchFeed(url) {
   try {
     console.log(`Fetching: ${url}`);
-    const response = await axios.get(url, {
-      timeout: 10000,
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': USER_AGENT
       }
     });
+    if (!response.ok) throw new Error(`Request failed with status code ${response.status}`);
     
     const parser = new xml2js.Parser({ explicitArray: false });
-    const result = await parser.parseStringPromise(response.data);
+    const result = await parser.parseStringPromise(await response.text());
     
     // Extract album title from different feed formats
     let title = null;

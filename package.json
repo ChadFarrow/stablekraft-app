@@ -76,7 +76,6 @@
     "@webbtc/webln-types": "^3.0.0",
     "@xmldom/xmldom": "^0.9.12",
     "autoprefixer": "^10.4.24",
-    "axios": "^1.20.0",
     "bech32": "^2.0.0",
     "canvas-confetti": "^1.9.4",
     "dotenv": "^17.3.1",
