@@ -15,7 +15,8 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   `sendResponse` drops `content-encoding`, `content-length` and `transfer-encoding` from every route response (its
   fix for GHSA-pc58-hwjq-p385), so the gzipped body goes out with no `Content-Encoding` and the catalog, album page,
   search and every playlist read gzip bytes as JSON. A green build, typecheck and unit run all missed it; a
-  production build caught it (2026-11-22). The last test in `lib/compressed-json.test.ts` drives Next's real
+  production build caught it (2026-11-22). 15.5.31 still drops them (read in its `send-response.js`, 2026-12-28), so the
+  `npm audit` advice "update next to 15.5.31" does not apply here. The last test in `lib/compressed-json.test.ts` drives Next's real
   `sendResponse` over a socket and fails on any Next that strips the header — do not "fix" that test by loosening it.
   It also drops `Content-Length` from `/api/proxy-audio`, so every 206 goes out chunked: test Safari audio before
   moving. Moving past 15.5.28 means replacing route-level gzip first (Next's own `compress` skips route handlers,
