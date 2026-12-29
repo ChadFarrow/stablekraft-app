@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { podcastGuidFromUrl } from './musicl-guid';
 
 const FEED_URL = 'http://93.184.215.14/show.xml';
 const GUID = '0190f3a2-7b1c-7cde-8f00-123456789abc';
