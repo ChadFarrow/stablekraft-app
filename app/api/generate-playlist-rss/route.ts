@@ -92,7 +92,7 @@ export async function GET(request: NextRequest) {
     return new NextResponse(rssXml, {
       headers: {
         'Content-Type': 'application/rss+xml; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="itdv-music-playlist.xml"'
+        'Content-Disposition': `attachment; filename="${`${result.sourceShow?.title || ''} music playlist`.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xml"`
       }
     });
     
@@ -251,7 +251,8 @@ function generatePlaylistRSS(
   show: SourceShow = {}
 ): string {
   const now = new Date().toUTCString();
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
+  // Not set in production. The guid is made from this address, so it must be the public one.
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'https://stablekraft.app';
   const selfUrl = `${baseUrl}/api/generate-playlist-rss?feedUrl=${encodeURIComponent(sourceFeedUrl)}`;
 
   // Calculate total tracks
