@@ -1,16 +1,17 @@
 /**
  * npx tsx --test lib/playlist/playlist-leftovers.test.ts
  *
- * The four "Smaller" points of #309 that #316 left open, through the real route
+ * The "Smaller" points of #309 that #316 left open, through the real route
  * handlers and the real MusicTrackParser. Only the platform `fetch` is stubbed, and
  * the source feed sits on an IP literal, so no request and no DNS lookup leaves the
  * process.
  */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { podcastGuidFromUrl } from './musicl-guid';
 
 const FEED_URL = 'http://93.184.215.14/show.xml';
 const GUID = '0190f3a2-7b1c-7cde-8f00-123456789abc';
@@ -167,12 +168,12 @@ test('POST /api/playlist generate-rss is refused; it never drops the tracks and 
   assert.deepEqual(requested, []);
 });
 
-test('hgh-rss: one fixed guid, the UUIDv5 of its public address, and medium musicL', async () => {
-  const { GET } = await import('../../app/api/playlist/hgh-rss/route');
-  const first = parse(await (await GET()).text()).channel;
-  await new Promise((r) => setTimeout(r, 5));
-  const second = parse(await (await GET()).text()).channel;
-  assert.equal(first['podcast:guid'], podcastGuidFromUrl('https://stablekraft.app/api/playlist/hgh-rss'));
-  assert.equal(second['podcast:guid'], first['podcast:guid']);
-  assert.equal(first['podcast:medium'], 'musicL');
+test('the empty hgh-rss feed is gone, and /api/playlist no longer offers or fetches it', async () => {
+  assert.equal(existsSync(join(process.cwd(), 'app/api/playlist/hgh-rss')), false);
+  const { GET } = await import('../../app/api/playlist/route');
+  const get = (query: string) => GET(new NextRequest(`http://localhost:3000/api/playlist${query}`));
+  const { playlists } = await (await get('')).json();
+  assert.deepEqual(playlists.find((p: any) => p.id === 'hgh').endpoints, { json: '/api/playlist?type=hgh' });
+  assert.equal((await get('?type=hgh&format=rss')).status, 404);
+  assert.deepEqual(requested, []);
 });

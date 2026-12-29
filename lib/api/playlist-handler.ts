@@ -143,7 +143,7 @@ export class PlaylistAPIHandler {
   private static async handleHGHPlaylist(params: PlaylistRequestParams): Promise<NextResponse> {
     try {
       if (params.format === 'rss') {
-        return this.generateHGHRSS();
+        return NextResponse.json({ error: 'HGH has no RSS feed here' }, { status: 404 });
       }
 
       // Load HGH tracks
@@ -193,8 +193,7 @@ export class PlaylistAPIHandler {
           description: 'Music tracks from the Hoarders, Gatherers & Hunters podcast',
           trackCount: null,
           endpoints: {
-            json: '/api/playlist?type=hgh',
-            rss: '/api/playlist?type=hgh&format=rss'
+            json: '/api/playlist?type=hgh'
           }
         }
       ];
@@ -223,18 +222,6 @@ export class PlaylistAPIHandler {
   // RSS generation helpers
   private static async generateITDVRSS(): Promise<NextResponse> {
     const response = await fetch(`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3001'}/api/playlist/itdv-rss`);
-    const rssContent = await response.text();
-
-    return new NextResponse(rssContent, {
-      headers: {
-        'Content-Type': 'application/rss+xml',
-        'Cache-Control': 'public, max-age=3600'
-      }
-    });
-  }
-
-  private static async generateHGHRSS(): Promise<NextResponse> {
-    const response = await fetch(`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3001'}/api/playlist/hgh-rss`);
     const rssContent = await response.text();
 
     return new NextResponse(rssContent, {
