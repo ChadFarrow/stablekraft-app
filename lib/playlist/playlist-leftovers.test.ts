@@ -24,7 +24,7 @@ let requested: string[] = [];
 beforeEach(() => {
   requested = [];
   // Without the Podcast Index pair the parser makes no API call.
-  for (const k of ['PODCAST_INDEX_API_KEY', 'PODCAST_INDEX_API_SECRET']) {
+  for (const k of ['PODCAST_INDEX_API_KEY', 'PODCAST_INDEX_API_SECRET', 'NEXT_PUBLIC_BASE_URL']) {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
@@ -61,7 +61,7 @@ async function build(body?: unknown) {
     ? await POST(new NextRequest(base, { method: 'POST', body: JSON.stringify(body) }))
     : await GET(new NextRequest(`${base}?feedUrl=${encodeURIComponent(FEED_URL)}`));
   assert.equal(res.status, 200);
-  return parse(await res.text());
+  return { ...parse(await res.text()), file: res.headers.get('content-disposition') };
 }
 
 function parse(xml: string) {
@@ -113,7 +113,8 @@ test('default template: Into The Doerfel-Verse keeps its name, with no made-up e
      <itunes:author>Sir TJ The Wrathful</itunes:author>`,
     value(split(0, F(1), 'song-1'))
   );
-  const { channel } = await build();
+  const { channel, file } = await build();
+  assert.equal(file, 'attachment; filename="into-the-doerfel-verse-music-playlist.xml"');
   assert.equal(channel.title, 'Into The Doerfel-Verse - Music Playlist');
   assert.equal(channel.link, 'https://www.doerfelverse.com/');
   assert.equal(channel['itunes:author'], 'Sir TJ The Wrathful');
@@ -130,6 +131,16 @@ test('default template: what the source does not say is left out, and a link tha
   assert.equal(channel.title, 'Bare - Music Playlist');
   assert.equal(channel.link, FEED_URL);
   for (const tag of ['itunes:author', 'itunes:owner', 'itunes:image']) assert.equal(channel[tag], undefined, tag);
+});
+
+test('default template: with no base address set, as in production, the feed names its public address', async () => {
+  source = feed('<title>Show</title>', value(split(0, F(1), 'song-1')));
+  const self = `https://stablekraft.app/api/generate-playlist-rss?feedUrl=${encodeURIComponent(FEED_URL)}`;
+  const first = await build();
+  assert.equal(first.channel['atom:link'].href, self);
+  assert.equal(first.channel['podcast:guid'], podcastGuidFromUrl(self));
+  assert.equal((await build()).channel['podcast:guid'], podcastGuidFromUrl(self));
+  assert.doesNotMatch(first.xml, /localhost/);
 });
 
 // The second block repeats song-1 at the same time, as a feed does that gives one block per payment method.
