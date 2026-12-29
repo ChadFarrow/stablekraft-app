@@ -1,6 +1,7 @@
 /**
  * Type definitions for music track parsing
  */
+import type { SourceShow } from '../playlist/source-show';
 
 export interface MusicTrack {
   id: string;
@@ -72,6 +73,8 @@ export interface ValueTimeSplit {
 }
 
 export interface MusicTrackExtractionResult {
+  /** What the feed says about itself (title, author, link …). */
+  sourceShow?: SourceShow;
   tracks: MusicTrack[];
   relatedFeeds: MusicFeed[];
   extractionStats: {

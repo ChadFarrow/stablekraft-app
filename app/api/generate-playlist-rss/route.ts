@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { safeFetch, readCappedText, MAX_FEED_BYTES } from '@/lib/safe-fetch';
 import { MusicTrackParser } from '@/lib/music-track-parser';
+import { ParserUtils } from '@/lib/music-track-parser/utils';
 import { XMLParser } from 'fast-xml-parser';
 import { PODCAST_NS, buildMinimalPlaylistXml, escapeXml } from '@/lib/playlist/musicl-feed';
 import { checkMinimalPlaylistIds, podcastGuidFromUrl, type CheckedPlaylistIds } from '@/lib/playlist/musicl-guid';
+import { readSourceShow, type SourceShow } from '@/lib/playlist/source-show';
 import { USER_AGENT } from '@/lib/user-agent';
 import { createRouteLimiter, enforceRateLimit } from '@/lib/rate-limit-guard';
 
@@ -74,7 +76,7 @@ export async function GET(request: NextRequest) {
         guid: ids.guid,
       });
     } else {
-      rssXml = generatePlaylistRSS(tracksByEpisode, feedUrl);
+      rssXml = generatePlaylistRSS(tracksByEpisode, feedUrl, result.sourceShow);
     }
     
     if (format === 'json') {
@@ -127,10 +129,12 @@ export async function POST(request: NextRequest) {
     }
 
     let v4vTracks: any[];
+    let show: SourceShow | undefined;
     if (fast) {
-      v4vTracks = await quickExtractRemoteItems(feedUrl);
+      ({ tracks: v4vTracks, show } = await quickExtractRemoteItems(feedUrl));
     } else {
       const result = await MusicTrackParser.extractMusicTracks(feedUrl);
+      show = result.sourceShow;
       v4vTracks = result.tracks.filter((track: any) =>
         track.source === 'value-split' &&
         track.valueForValue?.feedGuid &&
@@ -156,7 +160,7 @@ export async function POST(request: NextRequest) {
             acc[track.episodeTitle].push(track);
             return acc;
           }, {});
-          return generatePlaylistRSS(tracksByEpisode, feedUrl);
+          return generatePlaylistRSS(tracksByEpisode, feedUrl, show);
         })();
 
     return new NextResponse(xml, {
@@ -177,7 +181,7 @@ export async function POST(request: NextRequest) {
 }
 
 // Fast extractor: only finds podcast:remoteItem GUID references with a short timeout
-async function quickExtractRemoteItems(feedUrl: string): Promise<any[]> {
+async function quickExtractRemoteItems(feedUrl: string): Promise<{ tracks: any[]; show?: SourceShow }> {
   try {
     // safeFetch, not fetch: `feedUrl` is caller-supplied (the playlist maker
     // posts it), so a raw fetch here read any URL the server could reach.
@@ -188,17 +192,17 @@ async function quickExtractRemoteItems(feedUrl: string): Promise<any[]> {
     });
     if (!fetched.ok) {
       console.warn(`⚠️ Playlist preview refused ${feedUrl}: ${fetched.error}`);
-      return [];
+      return { tracks: [] };
     }
     const res = fetched.response;
-    if (!res.ok) return [];
+    if (!res.ok) return { tracks: [] };
     const read = await readCappedText(res, MAX_FEED_BYTES);
-    if (!read.ok) return [];
+    if (!read.ok) return { tracks: [] };
     const xml = read.value;
     const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', trimValues: true });
     const json = parser.parse(xml);
     const channel = json?.rss?.channel;
-    if (!channel) return [];
+    if (!channel) return { tracks: [] };
 
     const tracks: any[] = [];
 
@@ -216,38 +220,56 @@ async function quickExtractRemoteItems(feedUrl: string): Promise<any[]> {
     // 2) valueTimeSplit-level remoteItem inside items
     const items = Array.isArray(channel.item) ? channel.item : channel.item ? [channel.item] : [];
     for (const it of items) {
-      const value = it?.['podcast:value'] || it?.value;
-      if (!value) continue;
-      const splits = value['podcast:valueTimeSplit'] || value.valueTimeSplit;
-      const splitsArr = Array.isArray(splits) ? splits : splits ? [splits] : [];
-      for (const split of splitsArr) {
+      if (!it) continue;
+      // A feed with one <podcast:value> per payment method repeats its splits in each.
+      const seen = new Set<string>();
+      for (const split of ParserUtils.getValueTimeSplits(it)) {
         const rem = split?.['podcast:remoteItem'] || split?.remoteItem;
         const remArr = Array.isArray(rem) ? rem : rem ? [rem] : [];
         for (const r of remArr) {
           const feedGuid = r?.feedGuid || r?.$?.feedGuid;
           const itemGuid = r?.itemGuid || r?.$?.itemGuid;
-          if (feedGuid && itemGuid) {
+          const key = `${split.startTime}|${feedGuid}|${itemGuid}`;
+          if (feedGuid && itemGuid && !seen.has(key)) {
+            seen.add(key);
             tracks.push({ source: 'value-split', valueForValue: { feedGuid, itemGuid } });
           }
         }
       }
     }
 
-    return tracks;
+    return { tracks, show: readSourceShow(channel) };
   } catch (_) {
     // safeFetch owns the timeout now, so there is no timer to clear here.
-    return [];
+    return { tracks: [] };
   }
 }
 
-function generatePlaylistRSS(tracksByEpisode: Record<string, any[]>, sourceFeedUrl: string): string {
+function generatePlaylistRSS(
+  tracksByEpisode: Record<string, any[]>,
+  sourceFeedUrl: string,
+  show: SourceShow = {}
+): string {
   const now = new Date().toUTCString();
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
   const selfUrl = `${baseUrl}/api/generate-playlist-rss?feedUrl=${encodeURIComponent(sourceFeedUrl)}`;
 
   // Calculate total tracks
   const totalTracks = Object.values(tracksByEpisode).reduce((sum, tracks) => sum + tracks.length, 0);
-  
+
+  // Every name comes from the source feed (#309); a tag it has no value for is left out.
+  const showTitle = escapeXml(show.title || 'the source podcast');
+  const ownerName = show.ownerName || show.author;
+  const sourceTags = [
+    show.author && `<itunes:author>${escapeXml(show.author)}</itunes:author>`,
+    `<itunes:summary>Music playlist from ${showTitle}</itunes:summary>`,
+    (ownerName || show.ownerEmail) &&
+      `<itunes:owner>${ownerName ? `<itunes:name>${escapeXml(ownerName)}</itunes:name>` : ''}${
+        show.ownerEmail ? `<itunes:email>${escapeXml(show.ownerEmail)}</itunes:email>` : ''
+      }</itunes:owner>`,
+    show.imageUrl && `<itunes:image href="${escapeXml(show.imageUrl)}"/>`,
+  ].filter(Boolean);
+
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" 
   xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
@@ -255,9 +277,9 @@ function generatePlaylistRSS(tracksByEpisode: Record<string, any[]>, sourceFeedU
   xmlns:content="http://purl.org/rss/1.0/modules/content/"
   xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
-    <title>Into The Doerfel Verse - Music Playlist</title>
-    <description>A curated playlist of ${totalTracks} music tracks featured on Into The Doerfel Verse podcast. Each track is extracted using V4V (Value for Value) metadata and represents original music played during episodes.</description>
-    <link>https://www.doerfelverse.com</link>
+    <title>${show.title ? `${showTitle} - ` : ''}Music Playlist</title>
+    <description>A curated playlist of ${totalTracks} music tracks featured on ${showTitle}. Each track is extracted using V4V (Value for Value) metadata and represents original music played during episodes.</description>
+    <link>${escapeXml(show.link || sourceFeedUrl)}</link>
     <language>en-us</language>
     <copyright>Music rights belong to respective artists</copyright>
     <lastBuildDate>${now}</lastBuildDate>
@@ -265,15 +287,9 @@ function generatePlaylistRSS(tracksByEpisode: Record<string, any[]>, sourceFeedU
     <generator>StableKraft Music Extractor</generator>
     <atom:link href="${escapeXml(selfUrl)}" rel="self" type="application/rss+xml"/>
     
-    <itunes:author>The Doerfels</itunes:author>
-    <itunes:summary>Music playlist from Into The Doerfel Verse podcast</itunes:summary>
-    <itunes:owner>
-      <itunes:name>The Doerfels</itunes:name>
-      <itunes:email>thedoerfels@example.com</itunes:email>
-    </itunes:owner>
+    ${sourceTags.join('\n    ')}
     <itunes:explicit>false</itunes:explicit>
     <itunes:category text="Music"/>
-    <itunes:image href="https://www.doerfelverse.com/images/podcast-cover.jpg"/>
     
     <podcast:medium>musicL</podcast:medium>
     <podcast:guid>${podcastGuidFromUrl(selfUrl)}</podcast:guid>

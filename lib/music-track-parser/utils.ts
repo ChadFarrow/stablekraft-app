@@ -34,6 +34,16 @@ export class ParserUtils {
   }
 
   /**
+   * Every `<podcast:valueTimeSplit>` of an item. An item can hold more than one
+   * `<podcast:value>`; both XML parsers then give an array, which has no splits itself (#309).
+   */
+  static getValueTimeSplits(item: any): any[] {
+    return [item['podcast:value'] || item.value]
+      .flat()
+      .flatMap((value: any) => value?.['podcast:valueTimeSplit'] || value?.valueTimeSplit || []);
+  }
+
+  /**
    * Generate a unique ID
    */
   static generateId(): string {

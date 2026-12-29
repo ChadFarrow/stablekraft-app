@@ -19,6 +19,7 @@ import type {
   EpisodeContext
 } from './types';
 import { escapeXml } from '@/lib/playlist/musicl-feed';
+import { readSourceShow } from '@/lib/playlist/source-show';
 
 export * from './types';
 
@@ -55,7 +56,8 @@ export class MusicTrackParser {
       const isPlaylistFeed = ParserUtils.isPlaylistStyleFeed(result.rss.channel);
 
       if (isPlaylistFeed) {
-        return PlaylistParser.extractTracksFromPlaylistFeed(result.rss.channel, feedUrl, startTime);
+        const playlist = await PlaylistParser.extractTracksFromPlaylistFeed(result.rss.channel, feedUrl, startTime);
+        return { ...playlist, sourceShow: readSourceShow(result.rss.channel) };
       }
 
       const tracks: MusicTrack[] = [];
@@ -103,7 +105,8 @@ export class MusicTrackParser {
       return {
         tracks,
         relatedFeeds,
-        extractionStats: stats
+        extractionStats: stats,
+        sourceShow: readSourceShow(channel)
       };
 
     } catch (error) {

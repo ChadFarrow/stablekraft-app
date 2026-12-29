@@ -25,8 +25,7 @@ export class TrackExtractors {
     const valueElement = item['podcast:value'] || item.value;
     if (!valueElement) return tracks;
 
-    const valueSplits = valueElement['podcast:valueTimeSplit'] || valueElement.valueTimeSplit || [];
-    const splitsArray = Array.isArray(valueSplits) ? valueSplits : [valueSplits];
+    const splitsArray = ParserUtils.getValueTimeSplits(item);
 
     for (const split of splitsArray) {
       if (!split) continue;
@@ -342,8 +341,7 @@ export class TrackExtractors {
     const valueElement = item['podcast:value'] || item.value;
     if (!valueElement) return tracks;
 
-    const valueSplits = valueElement['podcast:valueTimeSplit'] || valueElement.valueTimeSplit || [];
-    const splitsArray = Array.isArray(valueSplits) ? valueSplits : [valueSplits];
+    const splitsArray = ParserUtils.getValueTimeSplits(item);
 
     // Look for chapters data
     const chaptersElement = item['podcast:chapters'] || item.chapters;
