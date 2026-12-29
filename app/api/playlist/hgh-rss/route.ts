@@ -1,4 +1,8 @@
 import { NextResponse } from 'next/server';
+import { podcastGuidFromUrl } from '@/lib/playlist/musicl-guid';
+
+// The public address, not the request's or an env value: the guid must never change (#309).
+const GUID = podcastGuidFromUrl('https://stablekraft.app/api/playlist/hgh-rss');
 
 export async function GET() {
   try {
@@ -19,7 +23,8 @@ export async function GET() {
     <webMaster>contact@homegrownhits.xyz (Homegrown Hits)</webMaster>
     <category>Music</category>
     <category>Technology</category>
-    <podcast:guid>hgh-music-playlist-${Date.now()}</podcast:guid>
+    <podcast:medium>musicL</podcast:medium>
+    <podcast:guid>${GUID}</podcast:guid>
     <podcast:value type="lightning" method="keysend" suggested="0.00000005000">
       <podcast:valueRecipient name="Homegrown Hits" type="node" address="03ae9f91a0cb8ff43840e3c322c4c61f019d8c1c3cea15a25cfc425ac605e61a4a" split="100" />
     </podcast:value>

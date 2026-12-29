@@ -20,19 +20,6 @@ export interface CreatePlaylistRequest {
   tracks?: string[];
 }
 
-export interface GenerateRSSRequest {
-  action: 'generate-rss';
-  type: string;
-  title: string;
-  description?: string;
-  tracks: Array<{
-    title: string;
-    artist?: string;
-    audioUrl: string;
-    guid?: string;
-  }>;
-}
-
 export class PlaylistAPIHandler {
   /**
    * Handle GET requests for playlists
@@ -72,10 +59,6 @@ export class PlaylistAPIHandler {
 
       if (body.action === 'create') {
         return this.handleCreatePlaylist(body);
-      }
-
-      if (body.action === 'generate-rss') {
-        return this.handleGenerateRSS(body);
       }
 
       return NextResponse.json(
@@ -235,31 +218,6 @@ export class PlaylistAPIHandler {
       success: false,
       error: 'Playlist creation not yet implemented'
     }, { status: 501 });
-  }
-
-  private static async handleGenerateRSS(body: GenerateRSSRequest): Promise<NextResponse> {
-    try {
-      const { type, title, description, tracks } = body;
-
-      // Delegate to the RSS generation endpoint
-      const response = await fetch(`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3001'}/api/generate-playlist-rss`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, title, description, tracks })
-      });
-
-      const rssData = await response.text();
-
-      return new NextResponse(rssData, {
-        headers: {
-          'Content-Type': 'application/rss+xml',
-          'Cache-Control': 'public, max-age=3600'
-        }
-      });
-    } catch (error) {
-      logger.error('RSS generation failed', error);
-      throw error;
-    }
   }
 
   // RSS generation helpers
