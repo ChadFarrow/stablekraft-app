@@ -1,0 +1,316 @@
+/**
+ * npm run e2e:sign-out
+ *
+ * What the pages show after a sign-out. A page that shows nobody signed in shows the favorites of this browser: right
+ * after the sign-out, when the sign-out request fails, and after a reload. The next account gets its own list.
+ *
+ * Each case is a browser context of its own, with a signed session as a sign-in with a signer makes it:
+ *   list     a sign-out on /favorites: the page loads again with the favorites of this browser
+ *   hearts   a sign-out on an album page: the hearts are those of this browser
+ *   refused  the sign-out request gets an error: the same, after a reload too, and a heart tap saves for this browser
+ *   next     a sign-in with a second account right after the sign-out, through the real dialog
+ *
+ * The browser is Chrome, on a PRODUCTION build and with nothing beyond this machine. Every key is made here.
+ *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
+ * Needs a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none answers), Chrome
+ * (CHROME_PATH), and the ports E2E_PORT (4060) and E2E_PORT + 1. E2E_LANES=list,next runs only those.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { findChrome } from '../lib/probe-chrome.mjs';
+import { SESSION_COOKIE_NAME, signSession } from '../lib/auth/session.ts';
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-sign-out-'));
+const require = createRequire(path.join(ROOT, 'package.json'));
+const puppeteer = require('puppeteer-core');
+const { PrismaClient } = require('@prisma/client');
+const { finalizeEvent, generateSecretKey, getPublicKey, nip19 } = require('nostr-tools');
+
+const PORT = Number(process.env.E2E_PORT || 4060);
+const DB = `sk_sign_out_e2e_${PORT}`;
+const ADMIN_DB = new URL(process.env.E2E_DATABASE_URL || `postgresql://${os.userInfo().username}@localhost:5432/postgres`);
+if (!['localhost', '127.0.0.1'].includes(ADMIN_DB.hostname) || ADMIN_DB.search) throw new Error(`refusing ${ADMIN_DB.hostname}: loopback only`);
+const DB_URL = (() => { const u = new URL(ADMIN_DB); u.pathname = `/${DB}`; return u.toString(); })();
+const PGDATA =
+  process.env.E2E_PGDATA ||
+  ['/opt/homebrew/var/postgresql@14', '/opt/homebrew/var/postgresql@16', '/usr/local/var/postgresql@14'].find((d) =>
+    fs.existsSync(path.join(d, 'PG_VERSION'))
+  );
+const NEXT = `http://127.0.0.1:${PORT}`;
+const APP = `http://127.0.0.1:${PORT + 1}`;
+const SESSION_SECRET = crypto.randomBytes(48).toString('base64');
+const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
+/** The way to the live server and back takes about this long. On loopback the order of two requests is chance. */
+const NET_MS = 80;
+
+const cleanups = [];
+let failures = 0;
+const run = (cmd, args, env = {}) => {
+  const r = spawnSync(cmd, args, { cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8' });
+  return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || '') };
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms, step = 50) => {
+  for (const end = Date.now() + ms; ; ) {
+    const v = await fn();
+    if (v || Date.now() > end) return v;
+    await sleep(step);
+  }
+};
+
+const FIRST = 'Album of the first account';
+const SECOND = 'Album of the second account';
+const OWN = 'Album of this browser';
+const slug = (title) => title.toLowerCase().replaceAll(' ', '-');
+
+/** lane → how its sign-out request ends. The lane is in a cookie of its context. */
+const net = {};
+/** In front of the app: the network between, and a page may reach this machine only. */
+function front(req, res) {
+  const lane = net[/probe_lane=(\w+)/.exec(req.headers.cookie || '')?.[1]] ?? {};
+  const at = req.url.split('?')[0];
+  const api = at.startsWith('/api/');
+  setTimeout(() => {
+    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : [];
+    if (status) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return; }
+    const up = http.request(NEXT + req.url, { method: req.method, headers: req.headers }, (r) => {
+      const headers = { ...r.headers };
+      if (headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace(/connect-src [^;]*/, "connect-src 'self'");
+      res.writeHead(r.statusCode, headers);
+      r.pipe(res);
+    });
+    up.on('error', () => res.destroy());
+    req.pipe(up);
+  }, api ? NET_MS : 0);
+}
+
+/** Runs in the page: before each frame, who is signed in there and whose album stands on it. */
+function watch() {
+  window.__frames = [];
+  const look = () => {
+    const menu = document.querySelector('button[title="User Menu"]');
+    const who = menu ? menu.parentElement.querySelector('[title^="Person"]')?.title ?? 'nobody' : 'no menu';
+    const text = document.querySelector('main')?.textContent ?? '';
+    window.__frames.push({ who, first: text.includes('Album of the first account'), loading: /Loading favorites/.test(text) });
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
+/** A person with a signer: `window.nostr` signs in this script, with a key that was made for this run. */
+async function openLane(browser, db, lane) {
+  const out = [];
+  const check = (cond, m, detail) => {
+    if (!cond) failures++;
+    out.push(`  ${cond ? '✔' : '✖'} ${m}${cond || detail === undefined ? '' : `\n      ${JSON.stringify(detail).slice(0, 700)}`}`);
+  };
+  net[lane] = {};
+  const session = `session-${lane}-${crypto.randomUUID()}`;
+  const account = async (name, title) => {
+    const sk = generateSecretKey();
+    const id = getPublicKey(sk);
+    const user = { id, nostrPubkey: id, nostrNpub: nip19.npubEncode(id), displayName: name, relays: [] };
+    await db.user.create({ data: { ...user, updatedAt: new Date() } });
+    // As if published already: nothing here is for a relay.
+    await db.favoriteAlbum.create({ data: { userId: id, feedId: slug(title), nostrEventId: crypto.randomBytes(32).toString('hex'), nip51Format: true } });
+    return { sk, user };
+  };
+  const one = await account('Person One', FIRST);
+  const two = await account('Person Two', SECOND);
+  await db.favoriteAlbum.create({ data: { sessionId: session, feedId: slug(OWN) } });
+
+  const context = await browser.createBrowserContext();
+  const page = await context.newPage();
+  await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await page.setCookie({ name: 'probe_lane', value: lane, url: APP });
+  await page.setCookie({ name: SESSION_COOKIE_NAME, value: signSession(one.user.id, true, SESSION_SECRET, Date.now() - 1_000), url: APP, httpOnly: true });
+  let signer = one;
+  await page.exposeFunction('__sign', (event) => finalizeEvent({ kind: event.kind, tags: event.tags, content: event.content, created_at: event.created_at }, signer.sk));
+  await page.exposeFunction('__key', () => signer.user.id);
+  await page.evaluateOnNewDocument(() => { window.nostr = { getPublicKey: () => window.__key(), signEvent: (e) => window.__sign(e) }; });
+  await page.evaluateOnNewDocument(watch);
+  await page.goto(`${APP}/about`, { waitUntil: 'load' });
+  await page.evaluate((user, sessionId) => {
+    localStorage.setItem('nostr_user', JSON.stringify(user));
+    localStorage.setItem('nostr_login_type', 'extension');
+    localStorage.setItem('favorites-session-id', sessionId);
+  }, one.user, session);
+
+  const text = () => page.evaluate(() => document.querySelector('main')?.textContent ?? '');
+  const press = (sel, label) => page.evaluate((s, l) => { const b = [...document.querySelectorAll(s)].find((e) => e.title === l || e.textContent.includes(l)); b?.click(); return !!b; }, sel, label);
+  const t = {
+    check, page, session, one, two, text, press,
+    open: async (to) => { await page.goto(APP + to, { waitUntil: 'load' }); },
+    shows: (title, ms = 15_000) => until(async () => (await text()).includes(title), ms),
+    menu: async (label) => {
+      await press('button', 'User Menu');
+      return until(() => press('#sk-user-menu button', label), 10_000, 20);
+    },
+    signOut: async () => {
+      await page.evaluate(() => { window.__frames.length = 0; });
+      return t.menu('Logout');
+    },
+    as: (person) => { signer = person; },
+    /** The frames whose album does not belong to the person that the page shows. */
+    mixed: () => page.evaluate(() => window.__frames.filter((f) => f.first && f.who !== 'Person One').length),
+    hearts: () => page.evaluate(() => [...document.querySelectorAll('.favorite-button')].filter((b) => b.getBoundingClientRect().width).map((b) => b.getAttribute('aria-label'))),
+    signedIn: async () => check(await t.shows(FIRST), 'signed in: the page shows the favorites of the account', (await text()).slice(0, 300)),
+    ownList: async (when) => {
+      const own = await t.shows(OWN, 8_000);
+      await sleep(1_000); // nothing may come after it
+      const now = await text();
+      const mixed = await t.mixed();
+      check(own && now.includes(OWN) && !now.includes(FIRST) && mixed === 0, `${when}: the page shows the favorites of this browser`, { mixed, now: now.slice(0, 300) });
+    },
+    close: () => context.close(),
+    print: () => console.log(`\n${lane}\n${out.join('\n')}`),
+  };
+  return t;
+}
+
+const LANES = {
+  list: async (t) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    t.check(await t.signOut(), 'the menu has the sign-out');
+    await t.ownList('after the sign-out');
+    await t.open('/favorites');
+    await t.ownList('after a reload');
+  },
+  hearts: async (t) => {
+    await t.open(`/album/${slug(FIRST)}`);
+    const filled = async () => (await t.hearts()).filter((h) => h.startsWith('Remove')).length;
+    t.check(await until(async () => (await filled()) === 1, 15_000), 'signed in: the album has a filled heart', await t.hearts());
+    await t.signOut();
+    t.check(await until(async () => (await t.hearts()).length > 0 && (await filled()) === 0, 5_000), 'after the sign-out its heart is empty', await t.hearts());
+    await sleep(1_000);
+    t.check((await filled()) === 0, '...and stays empty', await t.hearts());
+  },
+  refused: async (t, db) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    net.refused.refused = true;
+    await t.signOut();
+    await t.ownList('the sign-out request fails');
+    await t.open('/favorites');
+    await t.ownList('and after a reload');
+    await t.open(`/album/${slug(FIRST)}`);
+    await until(async () => (await t.hearts()).length > 0, 15_000);
+    await sleep(500);
+    t.check((await t.hearts()).every((h) => h.startsWith('Add')), 'the hearts of an album are those of this browser', await t.hearts());
+    await t.page.evaluate(() => [...document.querySelectorAll('.favorite-button')].find((b) => b.getBoundingClientRect().width).click());
+    const rows = () => db.favoriteAlbum.findMany({ where: { OR: [{ sessionId: t.session }, { userId: t.one.user.id }] }, select: { userId: true, sessionId: true, feedId: true } });
+    const mine = (r) => r.filter((x) => x.sessionId === t.session && !x.userId).length;
+    await until(async () => mine(await rows()) === 2, 5_000);
+    const now = await rows();
+    t.check(mine(now) === 2 && now.filter((r) => r.userId).length === 1, 'a heart tap saves for this browser, and the account keeps its row', now);
+  },
+  next: async (t) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    await t.signOut();
+    t.as(t.two);
+    t.check(await t.menu('Sign in with Nostr'), 'the menu has the sign-in');
+    t.check(await until(() => t.press('[role="dialog"] button', 'Browser Extension'), 10_000, 20), 'the second account signs in with its signer');
+    const who = () => t.page.evaluate(() => window.__frames.at(-1)?.who).catch(() => null);
+    t.check(await until(async () => (await who()) === 'Person Two', 15_000), 'the page shows the second account', await who());
+    t.check(await t.shows(SECOND), 'and its favorites', (await t.text()).slice(0, 300));
+    await sleep(1_500);
+    const now = await t.text();
+    t.check(now.includes(SECOND) && !now.includes(FIRST) && (await t.mixed()) === 0, 'and nothing else', { mixed: await t.mixed(), now: now.slice(0, 300) });
+    const session = await t.page.evaluate(() => fetch('/api/nostr/auth/me').then((r) => r.json()).then((r) => r.user?.id));
+    t.check(session === t.two.user.id, 'the session is that of the second account');
+  },
+};
+
+async function main() {
+  const lanes = (process.env.E2E_LANES || Object.keys(LANES).join()).split(',');
+  for (const lane of lanes) if (!LANES[lane]) throw new Error(`no lane "${lane}": ${Object.keys(LANES).join(', ')}`);
+
+  const pg = ['-h', ADMIN_DB.hostname, '-p', ADMIN_DB.port || '5432'];
+  if (!run('pg_isready', pg).ok) {
+    if (!PGDATA) throw new Error('no Postgres answers on loopback (set E2E_DATABASE_URL or E2E_PGDATA)');
+    if (!run('pg_ctl', ['-D', PGDATA, '-l', path.join(SCRATCH, 'pg.log'), '-w', 'start']).ok) throw new Error('pg_ctl start failed');
+    cleanups.push(['stop Postgres', () => run('pg_ctl', ['-D', PGDATA, '-m', 'fast', 'stop'])]);
+  }
+  const sql = (url, q) => { const r = run('psql', [url.toString(), '-v', 'ON_ERROR_STOP=1', '-c', q]); if (!r.ok) throw new Error(r.out); };
+  sql(ADMIN_DB, `drop database if exists ${DB}`);
+  sql(ADMIN_DB, `create database ${DB}`);
+  cleanups.push(['drop database', () => sql(ADMIN_DB, `drop database if exists ${DB} with (force)`)]);
+  const pushed = run(path.join(ROOT, 'node_modules/.bin/prisma'), ['db', 'push', '--skip-generate'], { DATABASE_URL: DB_URL });
+  if (!pushed.ok) throw new Error(`db push: ${pushed.out}`);
+  sql(DB_URL, 'create extension if not exists pg_trgm');
+  const db = new PrismaClient({ datasourceUrl: DB_URL });
+  cleanups.push(['leave the database', () => db.$disconnect()]);
+  for (const title of [FIRST, SECOND, OWN]) {
+    const id = slug(title);
+    await db.feed.create({ data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: crypto.randomUUID(), originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', lastFetched: new Date(), updatedAt: new Date() } });
+    for (const n of [1, 2]) await db.track.create({ data: { id: `${id}-${n}`, guid: `${id}-${n}`, title: `Song ${n}`, artist: 'Probe Band', album: title, feedId: id, audioUrl: `https://feeds.example.com/${id}-${n}.mp3`, duration: 180, trackOrder: n, updatedAt: new Date() } });
+  }
+
+  for (const port of [PORT, PORT + 1]) if (await fetch(`http://127.0.0.1:${port}`).then(() => true, () => false)) throw new Error(`port ${port} is in use`);
+  const srv = http.createServer(front);
+  await new Promise((r, no) => srv.once('error', no).listen(PORT + 1, '127.0.0.1', r));
+  cleanups.push(['stop the front', () => { srv.close(); srv.closeAllConnections(); }]);
+
+  if (!fs.existsSync(path.join(DIST, 'standalone/server.js'))) throw new Error('no production build: run `NEXT_DIST_DIR=.next-build npm run build` first');
+  fs.cpSync(path.join(DIST, 'static'), path.join(DIST, 'standalone', path.basename(DIST), 'static'), { recursive: true });
+  fs.cpSync(path.join(path.dirname(DIST), 'public'), path.join(DIST, 'standalone/public'), { recursive: true });
+  const logFile = path.join(SCRATCH, 'next.log');
+  const log = fs.openSync(logFile, 'w');
+  const server = spawn(process.execPath, ['server.js'], {
+    cwd: path.join(DIST, 'standalone'),
+    stdio: ['ignore', log, log],
+    env: {
+      ...process.env, NODE_ENV: 'production', PORT: String(PORT), HOSTNAME: '127.0.0.1', DATABASE_URL: DB_URL,
+      ADMIN_SECRET: crypto.randomBytes(24).toString('hex'), SESSION_SECRET,
+      // No socket beyond this machine: the server of a test posts nothing to a public host.
+      NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
+    },
+  });
+  cleanups.push(['stop the server', () => server.kill('SIGTERM')]);
+  if (!(await until(() => fetch(`${NEXT}/api/version`).then((r) => r.ok, () => false), 60_000, 300))) throw new Error(`the server did not start: ${fs.readFileSync(logFile, 'utf8').slice(-1000)}`);
+  if (!fs.readFileSync(logFile, 'utf8').includes('loopback-only: on')) throw new Error('the server runs without the network guard');
+
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_PATH || findChrome(),
+    headless: 'new',
+    args: [
+      '--mute-audio', '--disable-features=MacAppCodeSignClone',
+      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', // this machine and nothing else
+      `--user-data-dir=${path.join(SCRATCH, 'chrome')}`, '--no-first-run',
+    ],
+  });
+  cleanups.push(['close Chrome', async () => { await browser.close(); await sleep(500); }]);
+
+  await Promise.all(lanes.map(async (lane) => {
+    const t = await openLane(browser, db, lane);
+    try {
+      await LANES[lane](t, db);
+    } catch (err) {
+      t.check(false, `the case ended early: ${err?.message || err}`);
+    }
+    t.print();
+    await t.close();
+  }));
+}
+
+try {
+  await main();
+} catch (err) {
+  failures++;
+  console.error('\n✖ aborted:', err?.stack || err);
+} finally {
+  for (const [what, fn] of cleanups.reverse()) {
+    try { await fn(); } catch (e) { console.error(`cleanup "${what}" failed: ${e?.message || e}`); }
+  }
+  fs.rmSync(SCRATCH, { recursive: true, force: true });
+}
+console.log(failures ? `\n✖ ${failures} check(s) failed` : '\n✔ all checks passed');
+process.exit(failures ? 1 : 0);

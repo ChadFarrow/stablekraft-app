@@ -148,10 +148,14 @@ sessions. If a write 401s while a read succeeds, that is the reason.
 ### Test Favorites API
 
 ```bash
-# Get favorites (should work for both session and user)
+# Get the favorites of the signed-in user
 curl -X GET http://localhost:3000/api/favorites/tracks \
-  -H "x-session-id: your-session-id" \
   -b "sk_session=$SK_SESSION"
+
+# Get the favorites of a browser with nobody signed in. This header without
+# x-nostr-user-id always means the browser, with or without a session cookie.
+curl -X GET http://localhost:3000/api/favorites/tracks \
+  -H "x-session-id: your-session-id"
 
 # Add favorite
 curl -X POST http://localhost:3000/api/favorites/tracks \

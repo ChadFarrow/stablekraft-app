@@ -45,11 +45,17 @@ export function resolveUserId(
  *
  * Pass `{ write: true }` on any route that mutates. That rejects read-only
  * NIP-05 sessions, which prove no key ownership.
+ *
+ * A page that shows nobody signed in names the browser (`x-session-id`) and no account.
+ * Its request is for the browser, also while a session cookie is still there: the sign-out
+ * request is on its way then, or it failed. The headers authorize nothing, they only refuse.
  */
 export function requireUser(
   request: NextRequest,
   opts: { write?: boolean } = {}
 ): string | null {
+  if (request.headers.get('x-session-id') && !request.headers.get('x-nostr-user-id')) return null;
+
   const secret = process.env.SESSION_SECRET;
 
   if (!secret && !warnedNoSecret) {
