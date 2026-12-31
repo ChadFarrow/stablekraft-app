@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import type { AddressInfo } from 'node:net';
 import { isSafePublicUrl, isPrivateIp } from './url-security';
 import { fetchFeed, loopbackEscapeAllowed, FeedFetchError } from './feed-fetch';
@@ -319,6 +321,51 @@ test('fetchFeed times out a slow-drip body (headers fast, then one byte at a tim
     assert.ok(took < 3000, `the deadline covers the body (took ${took} ms)`);
   });
   timers.forEach(clearInterval);
+});
+
+test('the deadline holds after a run of the garbage collector, for a body that is read, one that is not, and a redirect', BOUNDED, async () => {
+  v8.setFlagsFromString('--expose-gc');
+  const gc: () => void = vm.runInNewContext('gc');
+  let open = 0;
+  await withServer((req, res) => {
+    open++;
+    res.on('close', () => { open--; });
+    if (req.url === '/good.xml') return void res.end(rss);
+    const moved = req.url === '/moved.xml';
+    res.writeHead(moved ? 302 : req.url === '/gone.xml' ? 404 : 200, moved ? { location: '/good.xml' } : {});
+    res.write('<rss>'); // and never the end
+  }, async (impl) => {
+    const get = (path: string) => fetchFeed(`http://slow.example/${path}`, { fetchImpl: impl, lookup: slowLookup, timeoutMs: 500 });
+    const t0 = Date.now();
+    const reads = await Promise.all(Array.from({ length: 4 }, async () => {
+      const res = await get('feed.xml');
+      return { end: res.text().then(() => 'ended', (e: Error) => `${e.name}: ${e.message}`) };
+    }));
+    await Promise.all(Array.from({ length: 4 }, async () => assert.equal((await get('gone.xml')).status, 404)));
+    await Promise.all(Array.from({ length: 4 }, async () => assert.equal(await (await get('moved.xml')).text(), rss)));
+    for (let i = 0; i < 3; i++) { await new Promise((r) => setTimeout(r, 20)); gc(); }
+    // The words of AbortSignal.timeout, which callers log and `categorizeReparseError` files as TIMEOUT.
+    const ends = await Promise.all(reads.map((r) => Promise.race([r.end, new Promise((done) => setTimeout(done, 3000, 'no answer'))])));
+    assert.deepEqual(ends, reads.map(() => 'TimeoutError: The operation was aborted due to timeout'));
+    while (open > 0 && Date.now() - t0 < 4000) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(open, 0, 'every connection is closed, also of the bodies that nobody read');
+  });
+});
+
+test('a slow feed that ends in time is whole, and the deadline does nothing after the end, a cancel or the size limit', BOUNDED, async () => {
+  await withServer((req, res) => {
+    res.writeHead(200);
+    if (req.url === '/large.xml') return void res.end('x'.repeat(5_000));
+    let parts = 0; // slow, but in time
+    const drip = setInterval(() => { res.write('part'); if (++parts === 5) { clearInterval(drip); res.end(); } }, 40);
+  }, async (impl) => {
+    const get = (path: string) => fetchFeed(`http://slow.example/${path}`, { fetchImpl: impl, lookup: slowLookup, timeoutMs: 700, maxBytes: 1_000 });
+    const good = await (await get('good.xml')).text();
+    await (await get('good.xml')).body?.cancel();
+    await assert.rejects((await get('large.xml')).text(), /exceeds/);
+    await new Promise((r) => setTimeout(r, 900)); // an error thrown by the timer would fail this test as uncaught
+    assert.equal(good, 'part'.repeat(5));
+  });
 });
 
 test('fetchFeed caps a huge chunked body from a real server', BOUNDED, async () => {
