@@ -5,6 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip65';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
+import { isMarkedSignedOut, markSignedOut } from '@/lib/auth/signed-out';
 import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, clearUnusedConnections, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
@@ -50,6 +51,12 @@ function stillSignedIn(account: string): boolean {
     return false;
   }
 }
+
+/** Ask the server to delete the session cookies, which are httpOnly. */
+const endSession = () => fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' }).catch((err) => {
+  console.error('Logout API error:', err);
+  return null;
+});
 
 export function NostrProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<NostrUser | null>(null);
@@ -193,6 +200,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   shownAccount.current = user?.nostrPubkey;
   const logout = useCallback(() => {
     document.dispatchEvent(new Event('nlLogout')); // nostr-login ends its own signer first, when it is loaded
+    markSignedOut(); // From here on the server takes no session of this browser, also when the request below fails
     clearSignIn(shownAccount.current); // The user, the login type and the saved signer connection
     clearStoredUserRelays(); // Clear NIP-65 relay list
     setUser(null);
@@ -206,13 +214,12 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
       console.warn('Failed to import signer module on logout:', err);
     });
 
-    // Call logout API
-    fetch('/api/nostr/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(err => {
-      console.error('Logout API error:', err);
-    });
+    void endSession();
+  }, []);
+
+  // A sign-out whose request failed: ask once more, once per page load.
+  useEffect(() => {
+    if (isMarkedSignedOut()) void endSession();
   }, []);
 
   // A remote-signer sign-in from before its proof was recorded ends here, and the user signs
@@ -228,7 +235,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
       if (!stillSignedIn(account)) return false;
     }
     const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
-    const ended = await fetch('/api/nostr/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => null);
+    const ended = await endSession();
     if (!ended?.ok) return true;
     logout();
     clearNIP46ConnectionForUser(account);

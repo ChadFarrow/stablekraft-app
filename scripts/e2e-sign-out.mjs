@@ -9,6 +9,10 @@
  *   hearts   a sign-out on an album page: the hearts are those of this browser
  *   refused  the sign-out request gets an error: the same, after a reload too, and a heart tap saves for this browser
  *   next     a sign-in with a second account right after the sign-out, through the real dialog
+ *   session  the sign-out request fails: the session has ended all the same, and one request of the next page load deletes it
+ *   admin    the admin session ends with the sign-out, on a page that is not the admin page
+ *   again    a failed sign-out, then a sign-in with a second account: its session holds, the first one's are gone
+ *   site     a page of another site sends the sign-out and the sign-in: refused, and the person stays signed in
  *
  * The browser is Chrome, on a PRODUCTION build and with nothing beyond this machine. Every key is made here.
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
@@ -24,6 +28,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { findChrome } from '../lib/probe-chrome.mjs';
 import { SESSION_COOKIE_NAME, signSession } from '../lib/auth/session.ts';
+import { ADMIN_COOKIE_NAME, signAdminSession } from '../lib/admin-session.ts';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-sign-out-'));
@@ -45,6 +50,9 @@ const PGDATA =
 const NEXT = `http://127.0.0.1:${PORT}`;
 const APP = `http://127.0.0.1:${PORT + 1}`;
 const SESSION_SECRET = crypto.randomBytes(48).toString('base64');
+const ADMIN_SECRET = crypto.randomBytes(24).toString('hex');
+/** lane → the key of its first person, who is an admin and has an admin session too. */
+const ADMINS = Object.fromEntries(['session', 'admin', 'again', 'site'].map((lane) => [lane, generateSecretKey()]));
 const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
 /** The way to the live server and back takes about this long. On loopback the order of two requests is chance. */
 const NET_MS = 80;
@@ -74,6 +82,7 @@ const net = {};
 /** In front of the app: the network between, and a page may reach this machine only. */
 function front(req, res) {
   const lane = net[/probe_lane=(\w+)/.exec(req.headers.cookie || '')?.[1]] ?? {};
+  if (req.url === '/api/nostr/auth/logout') lane.signOuts = (lane.signOuts ?? 0) + 1;
   const at = req.url.split('?')[0];
   const api = at.startsWith('/api/');
   setTimeout(() => {
@@ -112,8 +121,7 @@ async function openLane(browser, db, lane) {
   };
   net[lane] = {};
   const session = `session-${lane}-${crypto.randomUUID()}`;
-  const account = async (name, title) => {
-    const sk = generateSecretKey();
+  const account = async (name, title, sk = generateSecretKey()) => {
     const id = getPublicKey(sk);
     const user = { id, nostrPubkey: id, nostrNpub: nip19.npubEncode(id), displayName: name, relays: [] };
     await db.user.create({ data: { ...user, updatedAt: new Date() } });
@@ -121,7 +129,7 @@ async function openLane(browser, db, lane) {
     await db.favoriteAlbum.create({ data: { userId: id, feedId: slug(title), nostrEventId: crypto.randomBytes(32).toString('hex'), nip51Format: true } });
     return { sk, user };
   };
-  const one = await account('Person One', FIRST);
+  const one = await account('Person One', FIRST, ADMINS[lane]);
   const two = await account('Person Two', SECOND);
   await db.favoriteAlbum.create({ data: { sessionId: session, feedId: slug(OWN) } });
 
@@ -130,6 +138,7 @@ async function openLane(browser, db, lane) {
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   await page.setCookie({ name: 'probe_lane', value: lane, url: APP });
   await page.setCookie({ name: SESSION_COOKIE_NAME, value: signSession(one.user.id, true, SESSION_SECRET, Date.now() - 1_000), url: APP, httpOnly: true });
+  if (ADMINS[lane]) await page.setCookie({ name: ADMIN_COOKIE_NAME, value: await signAdminSession(one.user.id, ADMIN_SECRET, Date.now()), url: APP, httpOnly: true, secure: true, sameSite: 'Strict' });
   let signer = one;
   await page.exposeFunction('__sign', (event) => finalizeEvent({ kind: event.kind, tags: event.tags, content: event.content, created_at: event.created_at }, signer.sk));
   await page.exposeFunction('__key', () => signer.user.id);
@@ -172,6 +181,30 @@ async function openLane(browser, db, lane) {
     print: () => console.log(`\n${lane}\n${out.join('\n')}`),
   };
   return t;
+}
+
+/** What the server answers to this browser, as a request that names the person and as one to an admin route. */
+const answers = async (t, person = t.one) => (await t.page.evaluate((id) => Promise.all([
+  fetch('/api/nostr/auth/session', { headers: { 'x-nostr-user-id': id }, cache: 'no-store' }).then((r) => r.status),
+  fetch('/api/admin/cdn-status', { cache: 'no-store' }).then((r) => r.status),
+]), person.user.id)).join();
+const cookies = async (t) => (await t.page.cookies(APP)).map((c) => c.name).filter((n) => n.startsWith('sk_')).sort().join();
+const both = [ADMIN_COOKIE_NAME, SESSION_COOKIE_NAME].join();
+/** On /favorites as an admin, with the menu drawn: a sign-out needs it. */
+async function asAdmin(t) {
+  await t.open('/favorites');
+  await t.signedIn();
+  await until(() => t.page.evaluate(() => window.__frames.at(-1)?.who === 'Person One'), 15_000);
+  t.check((await answers(t)) === '200,200' && (await cookies(t)) === both, 'the session and the admin session are open', [await answers(t), await cookies(t)]);
+}
+async function secondSignsIn(t) {
+  t.as(t.two);
+  await t.menu('Sign in with Nostr');
+  await until(() => t.press('[role="dialog"] button', 'Browser Extension'), 10_000, 20);
+  t.check(await until(() => t.page.evaluate(() => window.__frames.at(-1)?.who === 'Person Two').catch(() => false), 15_000), 'a second account signs in');
+  t.check(await t.shows(SECOND), 'and the page shows its favorites', (await t.text()).slice(0, 300));
+  await sleep(1_000);
+  t.check((await answers(t, t.two)) === '200,401' && (await cookies(t)) === SESSION_COOKIE_NAME, 'its session holds, and no admin session is open', [await answers(t, t.two), await cookies(t)]);
 }
 
 const LANES = {
@@ -227,6 +260,52 @@ const LANES = {
     const session = await t.page.evaluate(() => fetch('/api/nostr/auth/me').then((r) => r.json()).then((r) => r.user?.id));
     t.check(session === t.two.user.id, 'the session is that of the second account');
   },
+  session: async (t) => {
+    const lane = net.session;
+    await asAdmin(t);
+    lane.refused = true;
+    await t.menu('Logout');
+    t.check(await until(() => lane.signOuts === 1, 5_000) && (await cookies(t)).startsWith(both), 'the sign-out request fails, and the cookies are still there', [lane.signOuts, await cookies(t)]);
+    t.check((await answers(t)) === '401,401', 'the server takes neither session any more', await answers(t));
+    await t.open('/favorites');
+    await sleep(3_000);
+    t.check(lane.signOuts === 2, 'the next page load asks once more, and once only', lane.signOuts);
+    t.check((await answers(t)) === '401,401', '...which fails too, and still neither is taken', await answers(t));
+    lane.refused = false;
+    await t.open('/about');
+    t.check(await until(async () => (await cookies(t)) === '', 5_000), 'a page load whose request arrives: the cookies are gone', await cookies(t));
+    await t.open('/favorites');
+    await sleep(1_500);
+    t.check(lane.signOuts === 3 && (await cookies(t)) === '', 'and no page asks again', [lane.signOuts, await cookies(t)]);
+  },
+  admin: async (t) => {
+    await asAdmin(t);
+    await t.menu('Logout');
+    t.check(await until(async () => (await cookies(t)) === '', 5_000), 'after the sign-out neither cookie is there', await cookies(t));
+    t.check((await answers(t)) === '401,401', 'and the server takes neither session', await answers(t));
+    await secondSignsIn(t);
+  },
+  again: async (t) => {
+    await asAdmin(t);
+    net.again.refused = true;
+    await t.menu('Logout');
+    await until(() => net.again.signOuts === 1, 5_000);
+    await secondSignsIn(t);
+  },
+  site: async (t) => {
+    await asAdmin(t);
+    /** A form on a page of no site of ours. Its body reads as JSON. */
+    const send = async (to) => {
+      await t.page.goto(`data:text/html,${encodeURIComponent(`<form method="post" enctype="text/plain" action="${APP}${to}"><input name='{"a":"' value='"}'></form>`)}`);
+      const [res] = await Promise.all([t.page.waitForNavigation(), t.page.evaluate(() => document.forms[0].submit())]);
+      return res.status();
+    };
+    const [out, into] = [await send('/api/nostr/auth/logout'), await send('/api/nostr/auth/login')];
+    t.check(out === 403 && into === 403, 'the server refuses both', [out, into]);
+    await t.open('/favorites');
+    await t.signedIn();
+    t.check((await answers(t)) === '200,200', 'and both sessions are still open', await answers(t));
+  },
 };
 
 async function main() {
@@ -269,7 +348,7 @@ async function main() {
     stdio: ['ignore', log, log],
     env: {
       ...process.env, NODE_ENV: 'production', PORT: String(PORT), HOSTNAME: '127.0.0.1', DATABASE_URL: DB_URL,
-      ADMIN_SECRET: crypto.randomBytes(24).toString('hex'), SESSION_SECRET,
+      ADMIN_SECRET, ADMIN_NPUBS: Object.values(ADMINS).map((sk) => getPublicKey(sk)).join(), SESSION_SECRET,
       // No socket beyond this machine: the server of a test posts nothing to a public host.
       NODE_OPTIONS: `--require ${path.join(ROOT, 'scripts', 'loopback-only.cjs')}`,
     },
