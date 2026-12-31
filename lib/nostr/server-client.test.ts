@@ -143,7 +143,7 @@ test('connects on its own, over ws, and a publish is accepted', async () => {
         { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: 'server-client test' },
         generateSecretKey()
       );
-      const results = await client.publish(event, { relays: [url], waitForRelay: true });
+      const results = await client.publish(event, { waitForRelay: true });
       assert.equal(results.length, 1);
       assert.equal(results[0].status, 'fulfilled');
     } finally {
@@ -211,6 +211,7 @@ test('app/api opens relays only through connectServerNostrClient', () => {
 
   for (const file of files) {
     const source = readFileSync(new URL(file, root), 'utf8');
+    assert.doesNotMatch(source, /\.publish\([^;]*\brelays\s*:/, `${file} gives publish() a list of its own — the client has the usable one`);
     assert.doesNotMatch(
       source,
       /\bnew\s+(NostrClient|RelayManager|SimplePool)\s*\(|\bcreateNostrClient\s*\(|\bRelay\.connect\s*\(/,

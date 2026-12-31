@@ -292,7 +292,7 @@ export function relaysAreIsolated(): boolean {
  * The relays of `NEXT_PUBLIC_NOSTR_RELAYS` when every one is on this machine, else null.
  * Right on the SERVER too, where `getDefaultRelays` does not read the variable.
  */
-function configuredLocalRelays(): string[] | null {
+export function configuredLocalRelays(): string[] | null {
   const configured = (process.env.NEXT_PUBLIC_NOSTR_RELAYS ?? '').split(',').map((url) => url.trim()).filter(Boolean);
   return configured.length > 0 && configured.every(isLoopbackRelay) ? configured : null;
 }
@@ -360,7 +360,8 @@ export function noteRelays(userRelays?: string[]): string[] {
   if (local) return local;
   // `wss://nos.lol/` in a listener's list is the same relay as `wss://nos.lol`.
   const bare = (url: string) => url.replace(/^(wss?:\/\/[^/]+)\/$/, '$1');
-  return [...new Set([...filterReachableRelays(userRelays ?? []).map(bare), ...NOTE_RELAYS])];
+  // The shared ones first: a very long list of the listener is cut at its end (relay-address.ts).
+  return [...new Set([...NOTE_RELAYS, ...filterReachableRelays(userRelays ?? []).map(bare)])];
 }
 
 /**

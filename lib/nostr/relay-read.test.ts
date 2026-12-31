@@ -54,7 +54,13 @@ import { showId } from './pc20-identifiers';
 // undici's WebSocket, which recurses on a failed connect.
 before(async () => {
   await installNodeWebSocket();
+  allow('ws://127.0.0.1:1', 'ws://127.0.0.1:9', 'ws://127.0.0.1:10', 'ws://127.0.0.1:11'); // the dead ones below
 });
+
+/** A server socket opens a relay on this machine only when the build is configured for it (relay-address.ts). */
+function allow(...urls: string[]) {
+  process.env.NEXT_PUBLIC_NOSTR_RELAYS = [process.env.NEXT_PUBLIC_NOSTR_RELAYS, ...urls].filter(Boolean).join(',');
+}
 
 // --- keys ------------------------------------------------------------------
 
@@ -121,7 +127,9 @@ async function startRelay(behavior: Behavior): Promise<string> {
     });
   });
   await new Promise<void>((resolve) => wss.on('listening', resolve));
-  return `ws://127.0.0.1:${wss.address().port}`;
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  allow(url);
+  return url;
 }
 
 after(() => {

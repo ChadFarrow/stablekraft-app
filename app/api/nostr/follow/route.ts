@@ -142,7 +142,6 @@ export async function POST(request: NextRequest) {
 
         const client = await connectServerNostrClient(sanitizedRelays, 'follow');
         const results = await client.publish(signedEvent, {
-          relays: sanitizedRelays,
           waitForRelay: true,
         });
         await client.disconnect();
@@ -190,7 +189,6 @@ export async function POST(request: NextRequest) {
 
         const client = await connectServerNostrClient(sanitizedRelays, 'unfollow');
         const results = await client.publish(signedEvent, {
-          relays: sanitizedRelays,
           waitForRelay: true,
         });
         await client.disconnect();

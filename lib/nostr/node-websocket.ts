@@ -70,8 +70,30 @@
 // `next lint` in CI.
 import { useWebSocketImplementation as setCjsPoolWebSocket } from 'nostr-tools/pool';
 import { useWebSocketImplementation as setCjsRelayWebSocket } from 'nostr-tools/relay';
+import dns from 'node:dns';
+import type { LookupFunction } from 'node:net';
+import { isPrivateIp } from '../url-security';
+import { isConfiguredLocalRelay, relayRefusal } from './relay-address';
 
 let installed = false;
+
+/** A relay that does not finish the handshake in this time is closed, also when its caller gave up before. */
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+
+/**
+ * The DNS question of the connection itself: the socket gets only addresses that were checked here, so an answer
+ * that changes afterwards cannot reach it. One private address refuses the relay.
+ */
+const publicLookup: LookupFunction = (host, options, done) => {
+  dns.lookup(host, { ...options, all: true }, (err, found) => {
+    if (err) return done(err, '');
+    if (found.length === 0 || found.some((a) => isPrivateIp(a.address))) {
+      return done(new Error(`${host} has no public address`), '');
+    }
+    if (options.all) done(null, found);
+    else done(null, found[0].address, found[0].family);
+  });
+};
 
 /**
  * No-op in a browser. Safe to call more than once; call it before constructing
@@ -96,9 +118,18 @@ export async function installNodeWebSocket(): Promise<void> {
   // A permanent no-op listener only stops the rethrow. nostr-tools still gets
   // its own `onerror`, and a relay that failed still reports `connected: false`,
   // so the connectivity check in community-favorites.ts is unaffected.
+  //
+  // It is also the one place that every relay socket of the server comes through, so
+  // the rule for a relay address holds here (relay-address.ts). nostr-tools takes a
+  // throw of the constructor as a relay that did not connect.
   class SafeWebSocket extends WS {
-    constructor(...args: ConstructorParameters<typeof WS>) {
-      super(...args);
+    constructor(url: string | URL, protocols: string | string[] = []) {
+      const refusal = relayRefusal(String(url));
+      if (refusal) throw new Error(`Relay refused: ${refusal}`);
+      super(url, protocols, {
+        handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+        ...(isConfiguredLocalRelay(String(url)) ? {} : { lookup: publicLookup }),
+      });
       this.on('error', () => {});
     }
   }
