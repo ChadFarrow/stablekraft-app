@@ -25,8 +25,9 @@ portable and how social features reach the wider Nostr ecosystem.
 - `lib/auth/session.ts` — `signSession` / `verifySession`, cookie `sk_session`, 90-day max age.
 - `lib/auth/require-user.ts` — `requireUser(request, { write?: boolean })` returns the verified
   user id or `null`.
-- Login issues the cookie (`POST /api/nostr/auth/login`, `/nip05-login`); logout clears it
-  (`/logout`).
+- Login issues the cookie (`POST /api/nostr/auth/login`; `/nip05-login` proves nothing and issues none); logout clears
+  it (`/logout`), and a browser that signed out has no session even when that request fails (`lib/auth/signed-out.ts`,
+  [`remote-signer.md`](remote-signer.md)).
 
 Two rules that are load-bearing:
 

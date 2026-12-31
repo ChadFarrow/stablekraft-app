@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { ADMIN_COOKIE_NAME, adminPubkeys, authorizeAdmin } from '@/lib/admin-session';
+import { SIGNED_OUT_COOKIE } from '@/lib/auth/signed-out';
 
 let warnedNoSecret = false;
 
@@ -12,7 +13,8 @@ let warnedNoSecret = false;
  * OR the `sk_admin` cookie that `POST /api/admin/verify` sets after the
  * operator signs in with Nostr — see lib/admin-session.ts. ASYNC: the cookie is
  * checked with Web Crypto. A caller that forgets `await` compares a Promise and
- * is silently never authorized.
+ * is silently never authorized. A browser that signed out has no admin session
+ * (lib/auth/signed-out.ts); the bearer secret does not depend on that.
  *
  * FAIL-OPEN by design when ADMIN_SECRET is unset: a deploy must not lock out
  * the nightly crons or the admin panel before the Railway env var and the
@@ -33,7 +35,7 @@ export async function checkAdminAuth(request: NextRequest): Promise<NextResponse
 
   const authorized = await authorizeAdmin({
     authorization: request.headers.get('authorization'),
-    adminCookie: request.cookies.get(ADMIN_COOKIE_NAME)?.value,
+    adminCookie: request.cookies.has(SIGNED_OUT_COOKIE) ? null : request.cookies.get(ADMIN_COOKIE_NAME)?.value,
     adminSecret: secret,
     admins: adminPubkeys(process.env.ADMIN_NPUBS),
     nowMs: Date.now(),

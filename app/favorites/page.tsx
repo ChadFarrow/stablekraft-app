@@ -186,6 +186,8 @@ function FavoritesPageContent() {
   // Only the newest load may fill the page. The menu is there while it loads, so a person can sign out
   // meanwhile, and the answer for the old account comes after that.
   const newestLoad = useRef(0);
+  /** Whose lists the page holds: an account, or this browser. */
+  const listsOf = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trackSortBy, setTrackSortBy] = useState<'date-desc' | 'date-asc' | 'title-asc' | 'title-desc' | 'artist-asc' | 'artist-desc'>('date-desc');
   const [albumSortBy, setAlbumSortBy] = useState<AlbumSort>('artist-asc');
@@ -205,9 +207,7 @@ function FavoritesPageContent() {
     return () => { html.style.overscrollBehavior = previous; };
   }, []);
 
-  useEffect(() => {
-    if (sessionLoading || nostrLoading) return;
-
+  const loadOwnFavorites = () => {
     // If Nostr authenticated, use user ID; otherwise use session ID
     if (isNostrAuthenticated && nostrUser) {
       loadFavorites(null, nostrUser.id);
@@ -220,6 +220,14 @@ function FavoritesPageContent() {
       }
       loadFavorites(currentSessionId, null);
     }
+  };
+  // For a timer: the person may have signed out since it was set.
+  const loadOwnFavoritesRef = useRef(loadOwnFavorites);
+  loadOwnFavoritesRef.current = loadOwnFavorites;
+
+  useEffect(() => {
+    if (sessionLoading || nostrLoading) return;
+    loadOwnFavorites();
   }, [sessionId, sessionLoading, isNostrAuthenticated, nostrUser, nostrLoading]);
 
   // Auto-sync unpublished favorites to Nostr when authenticated
@@ -231,6 +239,16 @@ function FavoritesPageContent() {
     const load = ++newestLoad.current;
     setLoading(true);
     setError(null);
+    const owner = userId ?? sessionId;
+    if (listsOf.current !== owner) {
+      // Another owner starts with an empty page: the answer may take long, or never come.
+      listsOf.current = owner;
+      setFavoriteAlbums([]);
+      setFavoritePodcasts([]);
+      setFavoritePublishers([]);
+      setFavoritePlaylists([]);
+      setFavoriteTracks([]);
+    }
 
     try {
       const headers: HeadersInit = {};
@@ -351,16 +369,7 @@ function FavoritesPageContent() {
       return;
     }
     // Only reload when re-favoriting (to get fresh data)
-    setTimeout(() => {
-      if (isNostrAuthenticated && nostrUser) {
-        loadFavorites(null, nostrUser.id);
-      } else {
-        const currentSessionId = sessionId || getSessionId();
-        if (currentSessionId) {
-          loadFavorites(currentSessionId, null);
-        }
-      }
-    }, 500);
+    setTimeout(() => loadOwnFavoritesRef.current(), 500);
   };
 
   // Handler for community favorites - removes item when unfavorited
