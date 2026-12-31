@@ -7,7 +7,7 @@
  * drew their loading page without it, so the picture and the button went away for as long as the API needed
  * (43 frames of 43 with an answer after 0.7 s) and then came back. This looks at the button in EVERY frame of two
  * rounds through the pages, with a picture that the browser may keep and with one it must ask for again (`no-cache`).
- * Then: a playlist that fails, a picture that is dead, and a sign-out.
+ * Then: a playlist that fails, a picture that is dead, a sign-out, and a sign-out while /favorites loads.
  *
  * The browser is Chrome, on a PRODUCTION build and with nothing beyond this machine:
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
@@ -84,11 +84,17 @@ const ANSWERS = {
   '/api/playlist/mmm': [200, { success: true, albums: [{ id: 'mmm', title: 'Probe list', artist: 'Various', tracks: [{ id: 'l1', title: 'List song', artist: 'Probe Band', audioUrl: `${HOST}/l1.mp3`, url: `${HOST}/l1.mp3`, duration: 180, publishedAt: '2026-01-01T00:00:00.000Z', feedTitle: 'One Album', guid: 'l1' }] }] }],
   '/api/playlist/tft-fast': [500, { error: 'no' }],
 };
+/** The favorites of this account take so long that the person signs out before they come. */
+const LEAVER = 'leaver';
+const LEAVER_MS = API_MS * 3;
 /** In front of the app: the API answers as slowly as the live one, and a page may reach this machine only. */
 function front(req, res) {
-  const slow = /^\/api\/(favorites|playlist|albums)/.test(req.url) ? API_MS : 0;
+  const at = req.url.split('?')[0];
+  const leaver = req.headers['x-nostr-user-id'] === LEAVER && /^\/api\/favorites\/(albums|tracks)$/.test(at);
+  const slow = leaver ? LEAVER_MS : /^\/api\/(favorites|playlist|albums)/.test(req.url) ? API_MS : 0;
   setTimeout(() => {
-    const [status, body] = ANSWERS[req.url.split('?')[0]] ?? [];
+    const [status, body] = leaver ? [200, { success: true, data: at.endsWith('albums') ? [{ id: 'old', title: 'Album of the old account', artist: 'Probe Band', type: 'album', medium: 'music' }] : [] }] : ANSWERS[at] ?? [];
+    if (leaver) asked.push(`answered ${at}`);
     if (status) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return; }
     const up = http.request(NEXT + req.url, { method: req.method, headers: req.headers }, (r) => {
       const headers = { ...r.headers };
@@ -108,8 +114,9 @@ function watch() {
     const button = document.querySelector('button[title="User Menu"]');
     const img = button?.parentElement.querySelector('img');
     const r = button?.getBoundingClientRect();
+    const text = document.querySelector('main')?.textContent ?? '';
     const what = !button ? 'no menu' : !img ? 'no picture' : img.complete && img.naturalWidth ? 'picture' : 'empty';
-    window.__frames.push({ what: r ? `${what} ${Math.round(r.x)},${Math.round(r.y)}` : what, loading: /Loading (favorites|MMM|Mutton)/i.test(document.querySelector('main')?.textContent ?? '') });
+    window.__frames.push({ what: r ? `${what} ${Math.round(r.x)},${Math.round(r.y)}` : what, loading: /Loading (favorites|MMM|Mutton)/i.test(text), old: /old account/.test(text) });
     requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
@@ -118,7 +125,7 @@ function watch() {
 const PAGES = ['/about', '/settings', '/favorites', '/album/one-album', '/playlist/mmm', '/admin', '/'];
 
 /** A person who is signed in, with this picture. A NIP-05 sign-in needs no signer and no session. */
-async function signedIn(browser, picture) {
+async function signedIn(browser, picture, id = 'probe') {
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
@@ -127,7 +134,7 @@ async function signedIn(browser, picture) {
   await page.evaluate((user) => {
     localStorage.setItem('nostr_user', JSON.stringify(user));
     localStorage.setItem('nostr_login_type', 'nip05');
-  }, { id: 'probe', nostrPubkey: '0'.repeat(63) + '1', nostrNpub: 'npub1probe', displayName: 'Probe Person', avatar: HOST + picture });
+  }, { id, nostrPubkey: '0'.repeat(63) + '1', nostrNpub: 'npub1probe', displayName: 'Probe Person', avatar: HOST + picture });
   // As on every visit but the first: the service worker holds the page from its start. When it takes the page
   // over later, the browser asks for the picture once more, one time.
   await until(() => page.evaluate(() => !!navigator.serviceWorker?.controller), 20_000);
@@ -143,7 +150,9 @@ async function signedIn(browser, picture) {
     for (const f of frames) seen[f.what] = (seen[f.what] ?? 0) + 1;
     return { seen, loading: frames.filter((f) => f.loading).length, text: await page.evaluate(() => document.querySelector('main').textContent) };
   };
-  return { page, now, go, close: () => context.close() };
+  const press = (sel, label) => page.evaluate((s, l) => { const b = [...document.querySelectorAll(s)].find((e) => e.title === l || e.textContent.trim() === l); b?.click(); return !!b; }, sel, label);
+  const signOut = async () => (await press('button', 'User Menu')) && until(() => press('#sk-user-menu button', 'Logout'), 5_000, 20);
+  return { page, now, go, signOut, close: () => context.close() };
 }
 
 async function main() {
@@ -222,8 +231,7 @@ async function main() {
     if (kind === 'normal') {
       const { seen, text } = await t.go('/playlist/tft');
       check(/Error Loading Playlist/.test(text) && Object.keys(seen).length === 1 && seen[at], 'a playlist that fails: the picture and the button in every frame', seen);
-      const press = (sel, label) => t.page.evaluate((s, l) => { const b = [...document.querySelectorAll(s)].find((e) => e.title === l || e.textContent.trim() === l); b?.click(); return !!b; }, sel, label);
-      check(await press('button', 'User Menu') && await until(() => press('#sk-user-menu button', 'Logout'), 5_000), 'the menu has the sign-out');
+      check(await t.signOut(), 'the menu has the sign-out');
       check(await until(async () => (await t.now()).startsWith('no picture') && t.page.evaluate((h) => ![...document.images].some((i) => i.src.startsWith(h)), HOST), 5_000), 'after the sign-out no picture is left', await t.now());
       const after = await t.go('/favorites');
       check(Object.keys(after.seen).every((k) => k.startsWith('no picture')), '...also not on the next page', after.seen);
@@ -244,7 +252,21 @@ async function main() {
     check(await until(async () => (await t.now()).startsWith('picture') && t.page.evaluate(() => [...document.images].some((i) => i.src.endsWith('/normal/new.jpg'))), 10_000), 'a new picture of the account shows', await t.now());
     await t.close();
   };
-  await Promise.all([stays('normal'), stays('no-cache'), dead()]);
+  const leaves = async () => {
+    const t = await signedIn(browser, '/normal/leaver.jpg', LEAVER);
+    const text = () => t.page.evaluate(() => document.querySelector('main').textContent);
+    await until(async () => (await t.now()).startsWith('picture'), 10_000);
+    await t.page.evaluate(() => window.next.router.push('/favorites'));
+    check(await until(async () => /Loading favorites/.test(await text()), 5_000, 20) && await t.signOut(), 'a sign-out while the favorites load');
+    await t.page.evaluate(() => { window.__frames.length = 0; });
+    // Chrome asks the same address again only after the first answer, so the page is empty for a moment longer.
+    const ended = await until(async () => /No Favorite Albums/.test(await text()), LEAVER_MS + API_MS + 5_000);
+    const answered = ['albums', 'tracks'].every((x) => asked.includes(`answered /api/favorites/${x}`));
+    const old = await t.page.evaluate(() => window.__frames.filter((f) => f.old).length);
+    check(ended && answered && old === 0, `...the answer for the old account never fills the page (${old} frames)`, (await text()).slice(0, 300));
+    await t.close();
+  };
+  await Promise.all([stays('normal'), stays('no-cache'), dead(), leaves()]);
 }
 
 try {

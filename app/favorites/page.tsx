@@ -183,6 +183,9 @@ function FavoritesPageContent() {
   // is the only guard that reflects the in-flight call synchronously.
   const communityLoadingRef = useRef(false);
   const [loading, setLoading] = useState(true);
+  // Only the newest load may fill the page. The menu is there while it loads, so a person can sign out
+  // meanwhile, and the answer for the old account comes after that.
+  const newestLoad = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [trackSortBy, setTrackSortBy] = useState<'date-desc' | 'date-asc' | 'title-asc' | 'title-desc' | 'artist-asc' | 'artist-desc'>('date-desc');
   const [albumSortBy, setAlbumSortBy] = useState<AlbumSort>('artist-asc');
@@ -211,6 +214,7 @@ function FavoritesPageContent() {
     } else {
       const currentSessionId = sessionId || getSessionId();
       if (!currentSessionId) {
+        newestLoad.current++;
         setLoading(false);
         return;
       }
@@ -224,6 +228,7 @@ function FavoritesPageContent() {
   });
 
   const loadFavorites = async (sessionId: string | null, userId: string | null) => {
+    const load = ++newestLoad.current;
     setLoading(true);
     setError(null);
 
@@ -253,6 +258,7 @@ function FavoritesPageContent() {
 
       const albumsData = await albumsResponse.json();
       const tracksData = await tracksResponse.json();
+      if (load !== newestLoad.current) return;
 
       if (albumsData.success) {
         const allAlbums = albumsData.data || [];
@@ -332,9 +338,9 @@ function FavoritesPageContent() {
       }
     } catch (err) {
       console.error('Error loading favorites:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load favorites');
+      if (load === newestLoad.current) setError(err instanceof Error ? err.message : 'Failed to load favorites');
     } finally {
-      setLoading(false);
+      if (load === newestLoad.current) setLoading(false);
     }
   };
 
