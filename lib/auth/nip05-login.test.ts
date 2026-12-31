@@ -10,6 +10,7 @@ import dns from 'node:dns/promises';
 import { NextRequest } from 'next/server';
 import { prisma } from '../prisma';
 import { NostrClient } from '../nostr/client';
+import { RELAY_REQUESTS_AT_ONCE } from '../nostr/server-client';
 import { MAX_JSON_BYTES } from '../safe-fetch';
 import { POST } from '../../app/api/nostr/auth/nip05-login/route';
 
@@ -83,6 +84,21 @@ test('the name gives the host and no other part of the address', async () => {
 test('a file over the size limit is refused', async () => {
   routes[`https://names.example${AT}`] = names('x'.repeat(MAX_JSON_BYTES));
   assert.equal((await signIn('ann@names.example')).status, 400);
+});
+
+test('a file that never ends is given up after 10 s, and the visitor can sign in again', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // It takes no notice of an abort signal: Node can collect the one of fetchFeed while the body is open.
+  routes[`https://names.example${AT}`] = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([123])); } }));
+  const open = Array.from({ length: RELAY_REQUESTS_AT_ONCE }, () => signIn('ann@names.example'));
+  while (requested.length < open.length) await new Promise(setImmediate);
+  for (let i = 0; i < 20; i++) await new Promise(setImmediate); // the headers are read, the body is waited for
+  assert.equal((await signIn('ann@names.example')).status, 429, 'every place is taken');
+  t.mock.timers.tick(10_000);
+  assert.deepEqual((await Promise.all(open)).map((r) => r.status), open.map(() => 400));
+  t.mock.timers.reset();
+  routes[`https://names.example${AT}`] = names();
+  assert.equal((await signIn('ann@names.example')).status, 200, 'the places are back');
 });
 
 test('a new account gets the usable relays, and an odd entry never stops the sign-in', async () => {

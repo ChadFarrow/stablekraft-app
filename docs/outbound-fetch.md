@@ -52,8 +52,8 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   caller of the route reads the same words for both; `dnsRefusal` is for the log only. `readCappedText` and
   `readCappedArrayBuffer` add the size limit and a time limit for the body (30 s; 120 s for a catalogue GIF cover in
   `/api/gif-placeholder`). http stays allowed for feeds, covers and audio, because real ones still use it.
-  A NIP-05 name (`/api/nostr/auth/nip05-login`) is looked up with `fetchFeed`: https only, 1 MiB, 10 s for all of it,
-  redirects followed as before, and the name gives the host only, no path. `lib/open-route-fetch.test.ts` lists the
+  A NIP-05 name (`/api/nostr/auth/nip05-login`) is looked up with `fetchFeed`: https only, 1 MiB, 10 s for all of it, and
+  10 s for the body with the timer of `readCappedText` (the deadline of `fetchFeed` can be lost while a body is open), redirects followed as before, and the name gives the host only, no path. `lib/open-route-fetch.test.ts` lists the
   open routes that may call `fetch` itself, with the fixed host of each: a new one fails it. A unit test needs no DNS:
   `scripts/loopback-only.cjs` answers the question of `safeFetch` with a public address and refuses the connection.
 - **Every server request to a Wavlake host goes through ONE gate, `lib/wavlake-gate.ts`** (2026-12-17).

@@ -56,7 +56,8 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
   - **No compression** (`perMessageDeflate: false`), so the size on the wire is the size of the message.
 - **A route that opens relays does it inside `withRelayLimit()`** (`server-client.ts`, 2026-12-31): 60 requests a minute from
   one address and 6 open at the same time, all these routes together, then a 429 → `docs/backend-guards.md`.
-  `server-client.test.ts` fails on a route without it.
+  `server-client.test.ts` fails on a route without it. Each wait inside it needs an end of its own (a `setTimeout`, not only
+  `AbortSignal.timeout`): work that never ends keeps the visitor's place until a restart.
 - **It reads its body with `relayRequestBody()`**, never `request.json()`: a 413 past 256 KiB (`RELAY_BYTES`, what we send
   to a relay), before the parse. An event goes to each relay as a copy of its own, so the limit in the socket acts too late
   for a large one. The same test fails on a route that reads its body itself.
