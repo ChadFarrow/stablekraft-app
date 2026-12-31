@@ -70,6 +70,7 @@
 // `next lint` in CI.
 import { useWebSocketImplementation as setCjsPoolWebSocket } from 'nostr-tools/pool';
 import { useWebSocketImplementation as setCjsRelayWebSocket } from 'nostr-tools/relay';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import dns from 'node:dns';
 import type { LookupFunction } from 'node:net';
 import { isPrivateIp } from '../url-security';
@@ -83,6 +84,29 @@ let installed = false;
  * `ws`: that one counts silence, so a relay that sends a byte now and then never reaches it.
  */
 const OPEN_TIMEOUT_MS = 10_000;
+
+/**
+ * One message of a relay. Measured on 2026-12-31: the largest saved favorites list is 35 KB as an event, the longest
+ * feed as one list 65 KB, and the largest list that the app can write (PRIVATE_PLAINTEXT_MAX) 120 KB.
+ */
+export const MAX_MESSAGE_BYTES = 1024 * 1024;
+
+/**
+ * All that one relay sends on one connection, so a relay that sends too much loses only itself. The community page is
+ * the largest read: 1,277 events of about 0.7 KB (2026-12-31), under 1 MB also from a relay that holds them all.
+ */
+export const MAX_CONNECTION_BYTES = 8 * MAX_MESSAGE_BYTES;
+
+/** All that the 20 relays of one community read send together. */
+export const MAX_COMMUNITY_READ_BYTES = 8 * MAX_CONNECTION_BYTES;
+
+const currentRead = new AsyncLocalStorage<{ left: number }>();
+
+/** One read: all connections that are opened inside the function it returns take in `bytes` together at most. */
+export function limitedRead(bytes: number): <T>(open: () => Promise<T>) => Promise<T> {
+  const read = { left: bytes };
+  return (open) => currentRead.run(read, open);
+}
 
 /**
  * The DNS question of the connection itself: the socket gets only addresses that were checked here, so an answer
@@ -132,9 +156,27 @@ export async function installNodeWebSocket(): Promise<void> {
       if (refusal) throw new Error(`Relay refused: ${refusal}`);
       super(url, protocols, {
         headers: { 'User-Agent': USER_AGENT },
+        maxPayload: MAX_MESSAGE_BYTES,
+        // The size on the wire is then the size of the message.
+        perMessageDeflate: false,
         ...(isConfiguredLocalRelay(String(url)) ? {} : { lookup: publicLookup }),
       });
-      this.on('error', () => {});
+      const tooMuch = (what: string) => console.warn(`[server-nostr] closed ${new URL(url).host}: ${what}`);
+      this.on('error', (err: NodeJS.ErrnoException) => {
+        if (err.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') return;
+        tooMuch(`a message over ${MAX_MESSAGE_BYTES} bytes`);
+        // `ws` would read on, and drop, until the relay answers the close.
+        this.terminate();
+      });
+      const read = currentRead.getStore() ?? { left: Infinity };
+      let left = MAX_CONNECTION_BYTES;
+      this.on('message', (data: Buffer) => {
+        left -= data.length;
+        read.left -= data.length;
+        if ((left >= 0 && read.left >= 0) || this.readyState !== WS.OPEN) return;
+        tooMuch(left < 0 ? `more than ${MAX_CONNECTION_BYTES} bytes` : 'its read took in too much');
+        this.terminate();
+      });
       const limit = setTimeout(() => this.terminate(), OPEN_TIMEOUT_MS);
       for (const end of ['open', 'close']) this.once(end, () => clearTimeout(limit));
     }

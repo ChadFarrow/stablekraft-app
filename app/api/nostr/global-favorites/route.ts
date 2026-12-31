@@ -13,6 +13,8 @@ import {
 } from '@/lib/nostr/favorite-item-lookup';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { usableRelays } from '@/lib/nostr/relay-address';
+import { limitRelayRequest } from '@/lib/nostr/server-client';
+import { MAX_COMMUNITY_READ_BYTES, limitedRead } from '@/lib/nostr/node-websocket';
 import {
   isBlacklistedFeedId,
   isBlacklistedFeedUrl,
@@ -188,10 +190,12 @@ async function buildPeople(): Promise<{
   // that turns out to have favorites — one kind-0 filter costs the same for 44 authors
   // as for 7, and doing it this way takes the profile round-trip off the critical path
   // entirely instead of stacking it after the sweep (~4s of the cold load).
-  const [result, profiles] = await Promise.all([
-    fetchCommunityFavorites({ pubkeys: knownPubkeys, relays: userRelays }),
-    fetchCommunityProfiles(knownPubkeys, userRelays),
-  ]);
+  const [result, profiles] = await limitedRead(MAX_COMMUNITY_READ_BYTES)(() =>
+    Promise.all([
+      fetchCommunityFavorites({ pubkeys: knownPubkeys, relays: userRelays }),
+      fetchCommunityProfiles(knownPubkeys, userRelays),
+    ])
+  );
 
   if (result.status === 'error') {
     return {
@@ -306,6 +310,8 @@ export async function GET(request: NextRequest) {
         console.warn('community-favorites: background refresh failed:', e)
       );
     } else {
+      const limited = limitRelayRequest(request.headers, 'global-favorites');
+      if (limited) return limited;
       payload = await refreshCommunityCache(buildPeople, storeIfUsable);
       served = 'fetched';
     }

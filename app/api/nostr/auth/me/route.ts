@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { connectServerNostrClient } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, limitRelayRequest } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { requireUser } from '@/lib/auth/require-user';
 
@@ -9,6 +9,9 @@ import { requireUser } from '@/lib/auth/require-user';
  * Get current authenticated user - fetches from Nostr relays first (source of truth)
  */
 export async function GET(request: NextRequest) {
+  const limited = limitRelayRequest(request.headers, 'auth/me');
+  if (limited) return limited;
+
   try {
     // Get user ID from request header
     const userId = requireUser(request);
