@@ -163,8 +163,9 @@ Note: "This file used to state" names `CLAUDE.md`.
 - **A page with nobody signed in sends `x-session-id` and no `x-nostr-user-id`, and `requireUser` then answers `null`**
   (2026-12-31), also when the request carries a session cookie. `logout()` does not wait for its request, and that
   request can fail, so the cookie says nothing about what the page shows. A signed-in page must therefore name its account
-  in every favorites request; one that sends both headers is the account's. Pins:
-  `lib/auth/favorites-account.test.ts`, `npm run e2e:sign-out`.
+  in every favorites request; one that sends both headers is the account's. On `/favorites` the lists belong to
+  one owner (`listsOf`): another owner starts with empty lists, and a timer loads for the person of that moment, not of its
+  render. Pins: `lib/auth/favorites-account.test.ts`, `npm run e2e:sign-out`.
 - **A list is always newer than the one it replaces** (`nextListTime`, 2026-12-19): the clock, or the time of the list
   that was read plus one. Of two replaceable events with one `created_at` a relay keeps the LOWER ID, so the second
   of two taps in one second could be lost, and a list from a device with a fast clock beat every later

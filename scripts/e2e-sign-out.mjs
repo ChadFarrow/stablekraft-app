@@ -8,6 +8,8 @@
  *   list     a sign-out on /favorites: the page loads again with the favorites of this browser
  *   hearts   a sign-out on an album page: the hearts are those of this browser
  *   refused  the sign-out request gets an error: the same, after a reload too, and a heart tap saves for this browser
+ *   dead     no request is answered from the sign-out on: an error, and empty lists
+ *   timer    a heart tap on /favorites and a sign-out within the half second before its reload
  *   next     a sign-in with a second account right after the sign-out, through the real dialog
  *
  * The browser is Chrome, on a PRODUCTION build and with nothing beyond this machine. Every key is made here.
@@ -48,6 +50,8 @@ const SESSION_SECRET = crypto.randomBytes(48).toString('base64');
 const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
 /** The way to the live server and back takes about this long. On loopback the order of two requests is chance. */
 const NET_MS = 80;
+/** The menu is drawn signed out, and the page starts its load right after that: a frame may lie between the two. */
+const STEP_MS = 100;
 
 const cleanups = [];
 let failures = 0;
@@ -67,17 +71,23 @@ const until = async (fn, ms, step = 50) => {
 const FIRST = 'Album of the first account';
 const SECOND = 'Album of the second account';
 const OWN = 'Album of this browser';
+const NEW = 'Album of the community';
 const slug = (title) => title.toLowerCase().replaceAll(' ', '-');
 
-/** lane → how its sign-out request ends. The lane is in a cookie of its context. */
+/** lane → how its sign-out request ends, and whether the API is out of reach. The lane is in a cookie of its context. */
 const net = {};
+const COMMUNITY = {
+  success: true, status: 'ok', totals: { people: 1, favorites: 1 },
+  people: [{ pubkey: 'c'.repeat(64), npub: 'npub1community', displayName: 'Somebody', favoriteCount: 1, mostRecentAt: 1_760_000_000, favorites: [{ type: 'album', item: { id: slug(NEW), title: NEW, artist: 'Probe Band' }, favoritedAt: 1_760_000_000, nostrEventId: 'e1', originalItemId: slug(NEW) }] }],
+};
 /** In front of the app: the network between, and a page may reach this machine only. */
 function front(req, res) {
   const lane = net[/probe_lane=(\w+)/.exec(req.headers.cookie || '')?.[1]] ?? {};
   const at = req.url.split('?')[0];
   const api = at.startsWith('/api/');
   setTimeout(() => {
-    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : [];
+    if (api && lane.dead) return void req.socket.destroy();
+    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : at === '/api/nostr/global-favorites' ? [200, COMMUNITY] : [];
     if (status) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return; }
     const up = http.request(NEXT + req.url, { method: req.method, headers: req.headers }, (r) => {
       const headers = { ...r.headers };
@@ -93,11 +103,13 @@ function front(req, res) {
 /** Runs in the page: before each frame, who is signed in there and whose album stands on it. */
 function watch() {
   window.__frames = [];
+  let shown, since = 0;
   const look = () => {
     const menu = document.querySelector('button[title="User Menu"]');
     const who = menu ? menu.parentElement.querySelector('[title^="Person"]')?.title ?? 'nobody' : 'no menu';
     const text = document.querySelector('main')?.textContent ?? '';
-    window.__frames.push({ who, first: text.includes('Album of the first account'), loading: /Loading favorites/.test(text) });
+    if (who !== shown) { shown = who; since = performance.now(); }
+    window.__frames.push({ who, first: text.includes('Album of the first account'), age: Math.round(performance.now() - since) });
     requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
@@ -148,25 +160,29 @@ async function openLane(browser, db, lane) {
     check, page, session, one, two, text, press,
     open: async (to) => { await page.goto(APP + to, { waitUntil: 'load' }); },
     shows: (title, ms = 15_000) => until(async () => (await text()).includes(title), ms),
-    menu: async (label) => {
-      await press('button', 'User Menu');
-      return until(() => press('#sk-user-menu button', label), 10_000, 20);
-    },
-    signOut: async () => {
+    /** Opens the menu and presses a button in it. A menu that closed again before the press is opened again, as a person does. */
+    menu: (label) => until(async () => {
+      if (await press('#sk-user-menu button', label)) return true;
+      await press('button[title="User Menu"][aria-expanded="false"]', 'User Menu');
+      return false;
+    }, 10_000, 50),
+    signOut: async (when = 'the menu has the sign-out') => {
       await page.evaluate(() => { window.__frames.length = 0; });
-      return t.menu('Logout');
+      check(await t.menu('Logout'), when);
     },
     as: (person) => { signer = person; },
-    /** The frames whose album does not belong to the person that the page shows. */
-    mixed: () => page.evaluate(() => window.__frames.filter((f) => f.first && f.who !== 'Person One').length),
+    /** For how long after a change of the person, in ms, an album stands there that is not that person's. 0: no frame. */
+    mixed: () => page.evaluate(() => { const f = window.__frames.filter((f) => f.first && f.who !== 'Person One').map((f) => f.age); return f.length ? Math.max(...f, 1) : 0; }),
     hearts: () => page.evaluate(() => [...document.querySelectorAll('.favorite-button')].filter((b) => b.getBoundingClientRect().width).map((b) => b.getAttribute('aria-label'))),
-    signedIn: async () => check(await t.shows(FIRST), 'signed in: the page shows the favorites of the account', (await text()).slice(0, 300)),
+    who: () => page.evaluate(() => window.__frames.at(-1)?.who).catch(() => null),
+    // The menu can come later than the list, and a sign-out needs it.
+    signedIn: async () => check((await t.shows(FIRST)) && (await until(async () => (await t.who()) === 'Person One', 15_000)), 'signed in: the page shows the favorites of the account', (await text()).slice(0, 300)),
     ownList: async (when) => {
       const own = await t.shows(OWN, 8_000);
       await sleep(1_000); // nothing may come after it
       const now = await text();
       const mixed = await t.mixed();
-      check(own && now.includes(OWN) && !now.includes(FIRST) && mixed === 0, `${when}: the page shows the favorites of this browser`, { mixed, now: now.slice(0, 300) });
+      check(own && now.includes(OWN) && !now.includes(FIRST) && mixed <= STEP_MS, `${when}: the page shows the favorites of this browser`, { mixed, now: now.slice(0, 300) });
     },
     close: () => context.close(),
     print: () => console.log(`\n${lane}\n${out.join('\n')}`),
@@ -178,7 +194,7 @@ const LANES = {
   list: async (t) => {
     await t.open('/favorites');
     await t.signedIn();
-    t.check(await t.signOut(), 'the menu has the sign-out');
+    await t.signOut();
     await t.ownList('after the sign-out');
     await t.open('/favorites');
     await t.ownList('after a reload');
@@ -211,6 +227,26 @@ const LANES = {
     const now = await rows();
     t.check(mine(now) === 2 && now.filter((r) => r.userId).length === 1, 'a heart tap saves for this browser, and the account keeps its row', now);
   },
+  dead: async (t) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    net.dead.dead = true;
+    await t.signOut();
+    t.check(await t.shows('Failed to', 10_000), 'no request is answered: the page says that it could not load', (await t.text()).slice(0, 300));
+    await sleep(500);
+    t.check((await t.mixed()) <= STEP_MS && !(await t.text()).includes(FIRST), '...and its lists are empty', { mixed: await t.mixed(), now: (await t.text()).slice(0, 300) });
+  },
+  timer: async (t) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    await t.press('[role="tab"]', 'Community');
+    t.check(await until(async () => (await t.hearts()).length === 1, 10_000), 'the community tab has an album with a heart', await t.hearts());
+    await t.page.evaluate(() => document.querySelector('.favorite-button').click());
+    await t.signOut('a heart tap, and the sign-out right after it');
+    await sleep(1_500); // the page loads again half a second after the tap
+    await t.press('[role="tab"]', 'Albums');
+    await t.ownList('after that');
+  },
   next: async (t) => {
     await t.open('/favorites');
     await t.signedIn();
@@ -218,12 +254,11 @@ const LANES = {
     t.as(t.two);
     t.check(await t.menu('Sign in with Nostr'), 'the menu has the sign-in');
     t.check(await until(() => t.press('[role="dialog"] button', 'Browser Extension'), 10_000, 20), 'the second account signs in with its signer');
-    const who = () => t.page.evaluate(() => window.__frames.at(-1)?.who).catch(() => null);
-    t.check(await until(async () => (await who()) === 'Person Two', 15_000), 'the page shows the second account', await who());
+    t.check(await until(async () => (await t.who()) === 'Person Two', 15_000), 'the page shows the second account', await t.who());
     t.check(await t.shows(SECOND), 'and its favorites', (await t.text()).slice(0, 300));
     await sleep(1_500);
     const now = await t.text();
-    t.check(now.includes(SECOND) && !now.includes(FIRST) && (await t.mixed()) === 0, 'and nothing else', { mixed: await t.mixed(), now: now.slice(0, 300) });
+    t.check(now.includes(SECOND) && !now.includes(FIRST) && (await t.mixed()) <= STEP_MS, 'and nothing else', { mixed: await t.mixed(), now: now.slice(0, 300) });
     const session = await t.page.evaluate(() => fetch('/api/nostr/auth/me').then((r) => r.json()).then((r) => r.user?.id));
     t.check(session === t.two.user.id, 'the session is that of the second account');
   },
@@ -248,7 +283,7 @@ async function main() {
   sql(DB_URL, 'create extension if not exists pg_trgm');
   const db = new PrismaClient({ datasourceUrl: DB_URL });
   cleanups.push(['leave the database', () => db.$disconnect()]);
-  for (const title of [FIRST, SECOND, OWN]) {
+  for (const title of [FIRST, SECOND, OWN, NEW]) {
     const id = slug(title);
     await db.feed.create({ data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: crypto.randomUUID(), originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', lastFetched: new Date(), updatedAt: new Date() } });
     for (const n of [1, 2]) await db.track.create({ data: { id: `${id}-${n}`, guid: `${id}-${n}`, title: `Song ${n}`, artist: 'Probe Band', album: title, feedId: id, audioUrl: `https://feeds.example.com/${id}-${n}.mp3`, duration: 180, trackOrder: n, updatedAt: new Date() } });
