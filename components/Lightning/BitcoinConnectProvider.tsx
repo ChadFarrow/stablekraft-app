@@ -19,6 +19,7 @@ import { isDataSaverOn } from '@/lib/data-saver';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { buildKeysendCustomRecords, ROUTING_RECORD_REFUSED_ERROR } from '@/lib/lightning/routing-record';
 import { walletCallStopped, WALLET_CALL_STOPPED_ERROR, type WalletCallOptions } from '@/lib/lightning/wallet-call';
+import { ACCOUNT_CHANGED_ERROR, isStillOurAccount } from '@/lib/auth/browser-account';
 import {
   forgetWallet,
   hasSavedWalletHint,
@@ -119,9 +120,9 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
    *      from that key at module load, before init() can turn persistence off;
    *   2. init with `persistConnection: false`, so no new plain copy is written;
    *   3. reconnect from the encrypted copy ourselves.
-   * The connection is saved in onConnected and deleted only by the user's
-   * Disconnect (disconnectWallet) — never in onDisconnected, which the library
-   * also fires when a connect fails.
+   * The connection is saved in onConnected and deleted by the user's Disconnect
+   * (disconnectWallet) and when another account signs in (lib/auth/browser-account.ts)
+   * — never in onDisconnected, which the library also fires when a connect fails.
    */
   const bitcoinConnectReadyRef = useRef<Promise<void> | null>(null);
   const ensureBitcoinConnect = useCallback((): Promise<void> => {
@@ -142,7 +143,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         setIsLoading(false);
         console.log('\u2705 State updated: isConnected = true');
         const config = getConnectorConfig();
-        if (config) {
+        if (config && isStillOurAccount()) {
           void rememberConnectedWallet(config).then((saved) => {
             if (!saved) console.warn('⚠️ Wallet store unavailable: this connection is kept for this session only.');
           });
@@ -844,6 +845,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       if (walletCallStopped(options)) {
         return { error: WALLET_CALL_STOPPED_ERROR };
       }
+      if (!isStillOurAccount()) return { error: ACCOUNT_CHANGED_ERROR };
       const result = await currentProvider.sendPayment(invoice);
       return { preimage: result.preimage };
     } catch (error) {
@@ -964,6 +966,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       if (walletCallStopped(options)) {
         return { error: WALLET_CALL_STOPPED_ERROR };
       }
+      if (!isStillOurAccount()) return { error: ACCOUNT_CHANGED_ERROR };
       console.log('🔑 Sending keysend:', { destination: pubkey.slice(0, 20) + '...', amount, hasCustomRecords: Object.keys(customRecords).length > 0 });
       keysendStarted = true;
       const result = await currentProvider.keysend(keysendPayload);

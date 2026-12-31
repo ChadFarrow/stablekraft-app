@@ -14,6 +14,7 @@ import { BoostBoxService } from '@/lib/lightning/boostbox';
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { hasUnknownPaymentOutcome, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { payPlatformFee, type FeeOutcome } from '@/lib/lightning/platform-fee';
+import { isStillOurAccount } from '@/lib/auth/browser-account';
 import { withTimeLimit } from '@/lib/time-limit';
 import { boostResultLine, type BoostResultLine } from '@/lib/lightning/boost-result-line';
 import { fundingFromJson } from '@/lib/podcast-funding';
@@ -552,7 +553,7 @@ export function BoostButton({
         // Save sender name to localStorage for future boosts. An identifier-shaped
         // value is never persisted — resolveBoostSenderName would skip it on the next
         // load anyway, so storing it would just leave the two out of step.
-        if (senderName && !looksLikeNostrIdentifier(senderName)) {
+        if (senderName && !looksLikeNostrIdentifier(senderName) && isStillOurAccount()) {
           localStorage.setItem('boostSenderName', senderName);
         }
 

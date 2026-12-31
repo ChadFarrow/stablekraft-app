@@ -159,7 +159,7 @@ Built by `buildHelipadMetadata()` in `BoostButton.tsx` — single helper used by
 - **Manual disconnect tracking**: `wallet_manually_disconnected` localStorage flag prevents auto-reconnect
 - **Android restore**: `wallet_restore_after_login` handles wallet restoration after Nostr login
 - **Alby auto-connect**: When Nostr is authenticated via NIP-07, Alby extension connects automatically
-- **Auto-disconnect on logout**: Wallet disconnects when user logs out of Nostr
+- **Sign-out**: the wallet stays connected. When another account signs in, it is disconnected and the boost settings are the defaults (`docs/secrets-at-rest.md`)
 - **Skips auto-connect**: For NIP-05 (read-only) and NIP-46 (Amber) logins
 
 ### Keysend Detection

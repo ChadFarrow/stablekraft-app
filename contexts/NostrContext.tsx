@@ -6,6 +6,7 @@ import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip6
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
 import { isMarkedSignedOut, markSignedOut } from '@/lib/auth/signed-out';
+import { isStillOurAccount, settleAccount } from '@/lib/auth/browser-account';
 import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, clearUnusedConnections, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
@@ -41,6 +42,9 @@ const NostrContext = createContext<NostrContextType>({
 });
 
 const NOSTR_USER_KEY = 'nostr_user';
+
+// Here, and not in an effect: the wallet and the settings are read by the first render and the effects below this provider.
+if (typeof window !== 'undefined') settleAccount();
 
 /** Ask this after each wait, before a write: a log out, here or in another tab, may have ended the sign-in meanwhile. */
 function stillSignedIn(account: string): boolean {
@@ -125,6 +129,21 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [user?.loginType, user?.nostrPubkey]);
+
+  // Another account signed in, in another tab: load again, so that this tab has its wallet and its settings.
+  // The last two are for a tab that was frozen meanwhile.
+  useEffect(() => {
+    const check = () => { if (!isStillOurAccount()) window.location.reload(); };
+    check();
+    window.addEventListener('storage', check);
+    window.addEventListener('pageshow', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      window.removeEventListener('storage', check);
+      window.removeEventListener('pageshow', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, []);
 
   // The NIP-46 app keys are encrypted at rest (lib/nostr/nip46-app-keys.ts). Move plain
   // copies from before that on load, signed in or not; a no-op when there are none.
