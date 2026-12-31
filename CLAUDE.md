@@ -113,6 +113,9 @@ npm run e2e:covers               # every cover answers 404: each address is aske
 npm run e2e:hydration            # no page is drawn twice because the script file of app/error.tsx came late (React #418): the
                                  # file is held back to each of 16 steps of React, on 6 pages — no database, a production
                                  # build in .next-build
+npm run e2e:account-picture      # the account picture and the menu button stay in every frame while a signed-in person goes
+                                 # through the pages, a loading page and a playlist that fails too; a dead picture, a new
+                                 # one, the sign-out — LOCAL database, a production build in .next-build
 npm run e2e:keyboard             # the app by keys only and as a screen reader gets it (docs/accessibility.md): play a track, seek
                                  # in every player, open and close the full player and the wallet picker; names, landmarks,
                                  # zoom, contrast of the teal and of /library; Share floats over nothing and is whole on the album page;

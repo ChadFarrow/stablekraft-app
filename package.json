@@ -30,6 +30,7 @@
     "e2e:bunker-scan": "node scripts/e2e-bunker-scan.mjs",
     "e2e:covers": "node scripts/e2e-covers.mjs",
     "e2e:hydration": "node scripts/e2e-hydration.mjs",
+    "e2e:account-picture": "node scripts/e2e-account-picture.mjs",
     "check-env": "node scripts/check-env.js",
     "test:blob-cache": "node --experimental-strip-types --test scripts/test-audio-blob-cache.ts",
     "test:downloads": "tsx --test lib/downloads/*.test.ts",
