@@ -16,7 +16,7 @@ import { POST } from '../../app/api/nostr/auth/nip05-login/route';
 const KEY = 'a'.repeat(64);
 const AT = '/.well-known/nostr.json?name=ann';
 const DNS: Record<string, string> = { 'names.example': '93.184.215.14', 'moved.example': '93.184.215.14', 'inside.example': '10.0.0.5' };
-const names = (pad = '') => () => new Response(JSON.stringify({ names: { ann: KEY }, pad }));
+const names = (pad = '', relays: unknown = {}) => () => new Response(JSON.stringify({ names: { ann: KEY }, relays: { [KEY]: relays }, pad }));
 
 let requested: string[] = [];
 let routes: Record<string, () => Response> = {};
@@ -33,12 +33,19 @@ dns.lookup = (async (host: string) => {
   if (!DNS[host]) throw Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
   return [{ address: DNS[host], family: 4 }];
 }) as unknown as typeof dns.lookup;
-(prisma.user as any).findUnique = async () => ({ id: KEY, nostrPubkey: KEY, relays: [] });
+let known: object | null = null;
+(prisma.user as any).findUnique = async () => known;
+// As the database does: a list of texts, or an error.
+(prisma.user as any).create = async ({ data }: any) => {
+  assert.ok(Array.isArray(data.relays) && data.relays.every((r: unknown) => typeof r === 'string'), 'Prisma refuses this list');
+  return data;
+};
 NostrClient.prototype.connect = async () => {};
 NostrClient.prototype.getProfile = async () => null;
-NostrClient.prototype.getRelayList = async () => [];
+let profileRelays: string[] = [];
+NostrClient.prototype.getRelayList = async () => profileRelays;
 after(() => { globalThis.fetch = real.fetch; dns.lookup = real.lookup; });
-beforeEach(() => { requested = []; routes = { [`https://names.example${AT}`]: names() }; });
+beforeEach(() => { known = { id: KEY, nostrPubkey: KEY, relays: [] }; profileRelays = []; requested = []; routes = { [`https://names.example${AT}`]: names() }; });
 
 const redirect = (to: string) => () => new Response(null, { status: 302, headers: { location: to } });
 async function signIn(identifier: string) {
@@ -76,4 +83,20 @@ test('the name gives the host and no other part of the address', async () => {
 test('a file over the size limit is refused', async () => {
   routes[`https://names.example${AT}`] = names('x'.repeat(MAX_JSON_BYTES));
   assert.equal((await signIn('ann@names.example')).status, 400);
+});
+
+test('a new account gets the usable relays, and an odd entry never stops the sign-in', async () => {
+  known = null;
+  for (const [relays, saved] of [
+    [['wss://a.example', 'wss://b.example/x'], ['wss://a.example', 'wss://b.example/x']],
+    [['wss://10.0.0.5', 7, null, 'ws://c.example', 'wss://postgres', 'wss://a.example'], ['wss://a.example']],
+    ['wss://a.example', []],
+    [undefined, []],
+  ]) {
+    routes[`https://names.example${AT}`] = names('', relays);
+    const { status, body } = await signIn('ann@names.example');
+    assert.deepEqual([status, body.user?.relays], [200, saved], JSON.stringify(relays));
+  }
+  profileRelays = ['ws://a.example', 'wss://b.example', 'wss://db.internal'];
+  assert.deepEqual((await signIn('ann@names.example')).body.user?.relays, ['wss://b.example'], 'the relays of a profile');
 });
