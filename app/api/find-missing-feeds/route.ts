@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { remoteItemTracks } from '@/lib/playlist/musicl-feed';
-import { USER_AGENT } from '@/lib/user-agent';
+import { fetchFeed } from '@/lib/feed-fetch';
 
 const ITDV_PLAYLIST_URL = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/ITDV-music-playlist.xml';
 const HGH_PLAYLIST_URL = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/HGH-music-playlist.xml';
@@ -30,11 +30,7 @@ export async function GET(request: Request) {
     console.log('🔍 Finding missing feeds from playlist:', playlistUrl);
     
     // Fetch the playlist XML
-    const response = await fetch(playlistUrl, {
-      headers: {
-        'User-Agent': USER_AGENT
-      }
-    });
+    const response = await fetchFeed(playlistUrl);
     
     if (!response.ok) {
       throw new Error(`Failed to fetch playlist: ${response.status}`);
@@ -114,7 +110,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       { 
         success: false, 
-        error: error instanceof Error ? error.message : 'Unknown error' 
+        error: 'Failed to read the playlist'
       },
       { status: 500 }
     );

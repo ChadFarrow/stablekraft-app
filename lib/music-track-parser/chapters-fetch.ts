@@ -14,7 +14,7 @@ import type { ChapterData } from './types';
  *
  * Null for every failure (refused, unreachable, not 2xx, not JSON, no `chapters`
  * array), so a caller reads one value and the parser carries on without chapters.
- * Server only: `fetchFeed` imports `node:dns`.
+ * Server only: `fetchFeed` asks DNS.
  */
 
 /** Chapters JSON cap: the same 1 MiB as /api/chapters and lib/rss-parser-db.ts. */

@@ -33,7 +33,10 @@ dns.lookup = function (host, options, callback) {
   const done = typeof options === 'function' ? options : callback;
   process.nextTick(() => done(refusal(host)));
 };
+// Only the shared fetch asks this one (lib/safe-fetch.ts): is every address of this name public? A test that
+// stubs `fetch` gets "yes" with no question to the network. A connection asks `dns.lookup` above, and is refused.
 const lookupAsync = dns.promises.lookup;
-dns.promises.lookup = (host, options) => (mayLookUp(host) ? lookupAsync.call(dns.promises, host, options) : Promise.reject(refusal(host)));
+const PUBLIC = { address: '93.184.215.14', family: 4 };
+dns.promises.lookup = async (host, options) => (mayLookUp(host) ? lookupAsync.call(dns.promises, host, options) : options?.all ? [PUBLIC] : PUBLIC);
 
 console.warn('loopback-only: on');

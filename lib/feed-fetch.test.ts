@@ -3,16 +3,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { isSafePublicUrl, isPrivateIp } from './url-security';
-import {
-  fetchFeed,
-  checkResolvedHost,
-  loopbackEscapeAllowed,
-  FeedFetchError,
-  type LookupAll,
-} from './feed-fetch';
+import { fetchFeed, loopbackEscapeAllowed, FeedFetchError } from './feed-fetch';
 import { parseRSSFeed } from './rss-parser-db';
 import { categorizeReparseError } from './feeds/reparse-plan';
-import type { FetchLike } from './safe-fetch';
+import { checkResolvedHost, type FetchLike, type LookupAll } from './safe-fetch';
 
 // The attack cases from the 2026-11-24 survey, plus the encodings the old string
 // check let through (each verified to pass it before this change).

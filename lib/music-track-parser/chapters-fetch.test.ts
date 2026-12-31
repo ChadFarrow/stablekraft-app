@@ -1,8 +1,7 @@
 // Run: npx tsx --test lib/music-track-parser/chapters-fetch.test.ts
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { FetchLike } from '../safe-fetch';
-import type { LookupAll } from '../feed-fetch';
+import type { FetchLike, LookupAll } from '../safe-fetch';
 import { fetchChaptersJson, MAX_CHAPTERS_BYTES } from './chapters-fetch';
 
 /**

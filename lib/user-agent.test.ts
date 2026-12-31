@@ -11,8 +11,8 @@ import {
   withUserAgent,
 } from './user-agent';
 import { APP_NAME } from './constants';
-import { safeFetch, type FetchLike } from './safe-fetch';
-import { fetchFeed, type LookupAll } from './feed-fetch';
+import { safeFetch, type FetchLike, type LookupAll } from './safe-fetch';
+import { fetchFeed } from './feed-fetch';
 
 const ROOT = path.join(__dirname, '..');
 

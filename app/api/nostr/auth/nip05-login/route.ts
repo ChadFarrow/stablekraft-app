@@ -4,7 +4,8 @@ import { connectServerNostrClient } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { publicKeyToNpub } from '@/lib/nostr/keys';
 import { normalizePubkey } from '@/lib/nostr/normalize';
-import { USER_AGENT } from '@/lib/user-agent';
+import { fetchFeed } from '@/lib/feed-fetch';
+import { MAX_JSON_BYTES } from '@/lib/safe-fetch';
 
 /**
  * POST /api/nostr/auth/nip05-login
@@ -30,13 +31,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // The part after the @ is a host, with a port or not, and no other part of the address.
     const url = `https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(name)}`;
+    if (/[/\\?#]/.test(domain) || !URL.canParse(url)) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid NIP-05 identifier' },
+        { status: 400 }
+      );
+    }
 
     let nip05Data;
     try {
-      const res = await fetch(url, {
-        headers: { 'Accept': 'application/json', 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(10000)
+      const res = await fetchFeed(url, {
+        allowHttp: false,
+        maxBytes: MAX_JSON_BYTES,
+        timeoutMs: 10_000,
+        headers: { 'Accept': 'application/json' },
       });
       if (!res.ok) {
         return NextResponse.json(

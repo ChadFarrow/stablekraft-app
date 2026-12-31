@@ -16,7 +16,7 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
 </rss>`;
 
 // The feed URLs are a public IP literal, not a name. fetchFeed checks every hop's
-// host against DNS (lib/feed-fetch.ts, checkResolvedHost) and skips the lookup only
+// host against DNS (lib/safe-fetch.ts, checkResolvedHost) and skips the lookup only
 // for a literal, so a name here made these tests ask the real resolver: with no DNS
 // (checks.sh blocks it on macOS) they failed "does not resolve (ENOTFOUND)".
 // Nothing is fetched from this address — stubFetch answers every request.
