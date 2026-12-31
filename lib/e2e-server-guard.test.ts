@@ -38,7 +38,7 @@ test('the Wavlake exception still refuses every other host', () => {
         await refused(socket([443, '192.0.2.1'])),
         await refused(socket([{ host: 'wavlake.com.example', port: 443 }])),
         await refused(new Promise((ok, no) => dns.lookup('relay.example', (e) => (e ? no(e) : ok())))),
-        await refused(dns.promises.lookup('www.wavlake.com')),
+        await refused(new Promise((ok, no) => dns.lookup('www.wavlake.com', (e) => (e ? no(e) : ok())))),
       ];
       console.log(JSON.stringify(out));
     })();`;

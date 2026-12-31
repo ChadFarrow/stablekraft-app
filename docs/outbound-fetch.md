@@ -32,10 +32,8 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
 - **A feed URL is fetched with `fetchFeed` (`lib/feed-fetch.ts`), never a bare `fetch`.** The URL is not ours:
   `POST /api/feeds`, `refresh-by-url`, `GET /api/music-tracks?feedUrl=` and `GET /api/generate-playlist-rss?feedUrl=`
   are open, and a feed names further URLs (`remoteItem`, `chapters`). `parseRSSFeed` used a bare `fetch` with an
-  uncapped `text()` until 2026-11-24. `fetchFeed` is `safeFetch` (every redirect hop re-checked) plus a DNS check on
-  every hop — a public name that resolves to a private address (`127.0.0.1.nip.io`) is refused, and so is one that
-  does not resolve — plus ONE deadline over the lookups, the hops and the body (`safeFetch`'s own timer stops at the
-  headers) and a 12 MiB body cap. A refusal throws `FeedFetchError`, as a network failure makes `fetch` throw, so a
+  uncapped `text()` until 2026-11-24. `fetchFeed` is `safeFetch` (next bullet) plus ONE deadline over the lookups,
+  the hops and the body (`safeFetch`'s own timer stops at the headers) and a 12 MiB body cap. A refusal throws `FeedFetchError`, as a network failure makes `fetch` throw, so a
   swap is one line. `isSafePublicUrl` and the DNS check share one address list (`isPrivateIp`), which since the same
   day also refuses `[::ffff:7f00:1]`, `[::]`, `0/8`, `100.64/10` and `localhost.` for every route that uses the
   guard. It does not pin the checked address, so DNS rebinding still passes. About 25 older bare feed
@@ -47,6 +45,17 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   `lib/music-track-parser/outbound-fetch.test.ts` fails on a bare `fetch(` in that folder. `next dev` honours
   `FEED_FETCH_ALLOW_LOOPBACK=1` (set by `npm run e2e:block`) for a loopback literal only; production never does →
   `auth-and-security`.
+- **An address that comes from a request is fetched with `safeFetch` or `fetchFeed`, never with a bare `fetch`.**
+  `safeFetch` checks every redirect hop: the scheme (https only, unless the caller allows http), the host as written
+  (`isSafePublicUrl`), and since 2026-12-31 every address that DNS returns for it (`checkResolvedHost`). A public name
+  that resolves to a private address (`127.0.0.1.nip.io`) is refused, and so is a name that does not resolve. The
+  caller of the route reads the same words for both; `dnsRefusal` is for the log only. `readCappedText` and
+  `readCappedArrayBuffer` add the size limit and a time limit for the body (30 s; 120 s for a catalogue GIF cover in
+  `/api/gif-placeholder`). http stays allowed for feeds, covers and audio, because real ones still use it.
+  A NIP-05 name (`/api/nostr/auth/nip05-login`) is looked up with `fetchFeed`: https only, 1 MiB, 10 s for all of it,
+  redirects followed as before, and the name gives the host only, no path. `lib/open-route-fetch.test.ts` lists the
+  open routes that may call `fetch` itself, with the fixed host of each: a new one fails it. A unit test needs no DNS:
+  `scripts/loopback-only.cjs` answers the question of `safeFetch` with a public address and refuses the connection.
 - **Every server request to a Wavlake host goes through ONE gate, `lib/wavlake-gate.ts`** (2026-12-17).
   `register()` in `instrumentation.ts` wraps `globalThis.fetch` once at server start, so `fetchFeed`, `safeFetch` and
   every older bare `fetch` pass it, each redirect hop on its own (`wavlake.com/feed/…` 302s to `feeds.wavlake.com`).
@@ -106,9 +115,8 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   the three `/api/lightning/lnurl/*` proxies, which already used `safeFetch`; the server branches of
   `resolveLightningAddress`, `resolveLNURL`, `requestInvoice` and `checkPaymentStatus` used a bare `fetch` on a
   URL that comes from a feed or an LNURL server. They now share `fetchServerJson` (https only, no private host
-  name or IP literal, every redirect hop re-checked, body capped at `MAX_JSON_BYTES`). Like the proxies it checks
-  the name as written, NOT the address DNS returns (a public name that resolves to a private address passes);
-  `fetchFeed` is the one path that checks the DNS answer. No route uses the class on the server today: the
+  name or IP literal, every redirect hop re-checked, body capped at `MAX_JSON_BYTES`), and
+  since 2026-12-31 `safeFetch` checks the DNS answer here too. No route uses the class on the server today: the
   unused `POST /api/lightning/boost` was removed (0 requests in Railway's HTTP logs, 2026-11-01 to 2026-12-09), and
   `lnurl-server-fetch.test.ts` fails when an `app/api` route builds invoices or keysend records by itself. Payments
   are made by the client → `auth-and-security`.

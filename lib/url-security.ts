@@ -5,7 +5,7 @@
  * Known limitation: this is a string-based hostname check with no DNS
  * resolution, so on its own it does not see a public name that resolves to a
  * private address (`127.0.0.1.nip.io`), and it does not defend against DNS
- * rebinding. Feed fetches add the DNS check on every hop: `lib/feed-fetch.ts`.
+ * rebinding. `safeFetch` (lib/safe-fetch.ts) adds the DNS check on every hop.
  */
 
 export type UrlCheckResult = { ok: true; url: URL } | { ok: false; error: string };
@@ -51,7 +51,7 @@ const PRIVATE_V6 = [
  * A host name (not an IP literal) returns false: only DNS can answer for it.
  *
  * One list for the literal check here and the post-DNS check in
- * `lib/feed-fetch.ts`, so the two cannot disagree about what "private" means.
+ * `lib/safe-fetch.ts`, so the two cannot disagree about what "private" means.
  */
 export function isPrivateIp(addr: string): boolean {
   const ip = addr.toLowerCase().replace(/^\[|\]$/g, '');

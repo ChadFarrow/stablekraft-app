@@ -7,6 +7,7 @@ import {
   declaredLengthExceeds,
   cappedStream,
   type FetchLike,
+  type LookupAll,
 } from './safe-fetch';
 
 /** A fetch stand-in driven by a URL → Response table. */
@@ -134,6 +135,48 @@ test('the upstream error text never reaches the caller', async () => {
   const { error } = r as { error: string };
   assert.equal(error, 'Upstream request failed');
   assert.doesNotMatch(error, /10\.0\.0\.7|ECONNREFUSED/);
+});
+
+/** DNS that knows the names in `table`; a list of addresses each. */
+const dnsOf = (table: Record<string, string[]>): LookupAll => async (host) => {
+  if (!table[host]) throw Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
+  return table[host];
+};
+
+test('every address that a name resolves to must be public, on every hop', async () => {
+  const lookup = dnsOf({ 'a.example': ['93.184.215.14'], 'inside.example': ['10.0.0.5'], 'both.example': ['93.184.215.14', '::1'] });
+  for (const [url, asked] of [
+    ['https://inside.example/x', []],
+    ['https://both.example/x', []],
+    ['https://nowhere.example/x', []],
+    ['https://a.example/x', ['https://a.example/x']],
+  ] as const) {
+    const { impl, calls } = stubFetch({ 'https://a.example/x': () => redirectTo('https://inside.example/x') });
+    const r = await safeFetch(url, { fetchImpl: impl, lookup });
+    assert.deepEqual([r.ok, calls], [false, asked], url);
+    // What DNS said is for the log. The caller of a route gets the words of a host that is down.
+    assert.equal((r as { error: string }).error, 'Upstream request failed');
+    assert.match((r as { dnsRefusal?: string }).dnsRefusal ?? '', /resolves to private address|does not resolve \(ENOTFOUND\)/);
+  }
+});
+
+test('a DNS lookup that never answers ends with the time limit, and with the signal of the caller', { timeout: 5_000 }, async () => {
+  const lookup: LookupAll = () => new Promise(() => {});
+  const { impl, calls } = stubFetch({});
+  assert.equal((await safeFetch('https://a.example/x', { fetchImpl: impl, lookup, timeoutMs: 50 })).ok, false);
+  const gone = await safeFetch('https://a.example/x', { fetchImpl: impl, lookup, signal: AbortSignal.abort() });
+  assert.deepEqual(gone, { ok: false, error: 'Request cancelled' });
+  assert.deepEqual(calls, []);
+});
+
+test('refuses a body that does not end in time', { timeout: 5_000 }, async () => {
+  let cancelled = false;
+  const drip = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([0x20])); },
+    cancel() { cancelled = true; },
+  });
+  const r = await readCappedText(new Response(drip), 1024, 50);
+  assert.deepEqual([r, cancelled], [{ ok: false, error: 'Response took longer than 50 ms' }, true]);
 });
 
 test('declaredLengthExceeds reads content-length', () => {

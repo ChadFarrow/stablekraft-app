@@ -146,7 +146,7 @@ export async function GET(request: NextRequest) {
           }
 
           // Get the GIF data
-          const readGif = await readCappedArrayBuffer(response, cap);
+          const readGif = await readCappedArrayBuffer(response, cap, cap > MAX_IMAGE_BYTES ? 120_000 : undefined);
           if (!readGif.ok) {
             failure = NextResponse.json({ success: false, error: 'GIF too large' }, { status: 413 });
             return null;
