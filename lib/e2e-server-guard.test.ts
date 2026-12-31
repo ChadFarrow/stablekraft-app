@@ -40,6 +40,7 @@ test('the Wavlake exception still refuses every other host', () => {
         await refused(new Promise((ok, no) => dns.lookup('relay.example', (e) => (e ? no(e) : ok())))),
         await refused(new Promise((ok, no) => dns.lookup('www.wavlake.com', (e) => (e ? no(e) : ok())))),
       ];
+      out.push((await dns.promises.lookup('www.wavlake.com')).address);
       console.log(JSON.stringify(out));
     })();`;
   const r = spawnSync(process.execPath, ['--require', join(SCRIPTS, 'loopback-or-wavlake.cjs'), '-e', probe], {
@@ -50,6 +51,8 @@ test('the Wavlake exception still refuses every other host', () => {
   });
   assert.equal(r.status, 0, `the probe did not end, so a host was let through\n${r.stderr}`);
   const out: string[] = JSON.parse(r.stdout);
+  // The question of the shared fetch gets a fixed answer, not one of the network.
+  assert.equal(out.pop(), '93.184.215.14');
   assert.equal(out.length, 5, r.stderr);
   for (const line of out) assert.match(line, /^loopback-only: this test may not reach /);
 });

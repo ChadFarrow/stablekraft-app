@@ -67,7 +67,7 @@ test('only a public https host is asked, on every hop', async () => {
 });
 
 test('the name gives the host and no other part of the address', async () => {
-  for (const host of ['names.example/path?x=', 'names.example#', 'names example']) {
+  for (const host of ['names.example/path?x=', 'names.example/.well-known/nostr.json?x=', 'names.example\\x', 'names.example?x', 'names.example#', 'names example']) {
     const { status, body } = await signIn(`ann@${host}`);
     assert.deepEqual([status, body.error, requested], [400, 'Invalid NIP-05 identifier', []], host);
   }

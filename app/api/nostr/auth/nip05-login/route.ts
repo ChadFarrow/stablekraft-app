@@ -31,9 +31,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // The name gives a host, and nothing else of the address.
+    // The part after the @ is a host, with a port or not, and no other part of the address.
     const url = `https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(name)}`;
-    if (!URL.canParse(url) || new URL(url).pathname !== '/.well-known/nostr.json') {
+    if (/[/\\?#]/.test(domain) || !URL.canParse(url)) {
       return NextResponse.json(
         { success: false, error: 'Invalid NIP-05 identifier' },
         { status: 400 }
@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
 
     let nip05Data;
     try {
-      const res = await fetchFeed(new URL(url).href, {
+      const res = await fetchFeed(url, {
         allowHttp: false,
         maxBytes: MAX_JSON_BYTES,
         timeoutMs: 10_000,

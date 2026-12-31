@@ -31,8 +31,8 @@ const FIXED_HOST: Record<string, string> = {
 
 test('only these open routes use a bare fetch', () => {
   const found = globSync('app/api/**/route.ts')
-    .map((file) => ({ name: file.slice('app/api/'.length, -'/route.ts'.length), code: readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, '') }))
-    .filter(({ name, code }) => !name.startsWith('admin/') && /(?<![\w.])fetch\(/.test(code))
+    .map((file) => ({ name: file.slice('app/api/'.length, -'/route.ts'.length), code: readFileSync(file, 'utf8').replace(/^\s*\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, '') }))
+    .filter(({ name, code }) => !name.startsWith('admin/') && /(?<![\w.])fetch\(|globalThis\.fetch\(/.test(code))
     .map(({ name }) => name);
   assert.deepEqual(found.sort(), Object.keys(FIXED_HOST).sort());
 });
