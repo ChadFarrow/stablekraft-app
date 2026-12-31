@@ -752,31 +752,36 @@ export default function PlaylistTemplateCompact({ config }: PlaylistTemplateComp
   };
 
   if (loading) {
+    // In AppLayout, so the account picture stays while the page loads (npm run e2e:account-picture).
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white flex items-center justify-center">
-        <div className="text-center">
-          <Loader2 className="h-8 w-8 animate-spin mx-auto mb-4 text-stablekraft-teal" />
-          <p className="text-gray-300">Loading {config.title}...</p>
+      <AppLayout>
+        <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white flex items-center justify-center">
+          <div className="text-center">
+            <Loader2 className="h-8 w-8 animate-spin mx-auto mb-4 text-stablekraft-teal" />
+            <p className="text-gray-300">Loading {config.title}...</p>
+          </div>
         </div>
-      </div>
+      </AppLayout>
     );
   }
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white flex items-center justify-center">
-        <div className="text-center max-w-md">
-          <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
-          <h2 className="text-xl font-semibold mb-2">Error Loading Playlist</h2>
-          <p className="text-gray-300 mb-4">{error}</p>
-          <button
-            onClick={() => window.location.reload()}
-            className="bg-stablekraft-teal text-gray-900 px-4 py-2 rounded-lg hover:bg-stablekraft-orange transition-colors"
-          >
-            Retry
-          </button>
+      <AppLayout>
+        <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white flex items-center justify-center">
+          <div className="text-center max-w-md">
+            <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
+            <h2 className="text-xl font-semibold mb-2">Error Loading Playlist</h2>
+            <p className="text-gray-300 mb-4">{error}</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="bg-stablekraft-teal text-gray-900 px-4 py-2 rounded-lg hover:bg-stablekraft-orange transition-colors"
+            >
+              Retry
+            </button>
+          </div>
         </div>
-      </div>
+      </AppLayout>
     );
   }
 

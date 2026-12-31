@@ -183,6 +183,9 @@ function FavoritesPageContent() {
   // is the only guard that reflects the in-flight call synchronously.
   const communityLoadingRef = useRef(false);
   const [loading, setLoading] = useState(true);
+  // Only the newest load may fill the page. The menu is there while it loads, so a person can sign out
+  // meanwhile, and the answer for the old account comes after that.
+  const newestLoad = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [trackSortBy, setTrackSortBy] = useState<'date-desc' | 'date-asc' | 'title-asc' | 'title-desc' | 'artist-asc' | 'artist-desc'>('date-desc');
   const [albumSortBy, setAlbumSortBy] = useState<AlbumSort>('artist-asc');
@@ -211,6 +214,7 @@ function FavoritesPageContent() {
     } else {
       const currentSessionId = sessionId || getSessionId();
       if (!currentSessionId) {
+        newestLoad.current++;
         setLoading(false);
         return;
       }
@@ -224,6 +228,7 @@ function FavoritesPageContent() {
   });
 
   const loadFavorites = async (sessionId: string | null, userId: string | null) => {
+    const load = ++newestLoad.current;
     setLoading(true);
     setError(null);
 
@@ -253,6 +258,7 @@ function FavoritesPageContent() {
 
       const albumsData = await albumsResponse.json();
       const tracksData = await tracksResponse.json();
+      if (load !== newestLoad.current) return;
 
       if (albumsData.success) {
         const allAlbums = albumsData.data || [];
@@ -332,9 +338,9 @@ function FavoritesPageContent() {
       }
     } catch (err) {
       console.error('Error loading favorites:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load favorites');
+      if (load === newestLoad.current) setError(err instanceof Error ? err.message : 'Failed to load favorites');
     } finally {
-      setLoading(false);
+      if (load === newestLoad.current) setLoading(false);
     }
   };
 
@@ -984,10 +990,13 @@ function FavoritesPageContent() {
   };
 
   if (sessionLoading || nostrLoading || loading) {
+    // In AppLayout, so the account picture stays while the page loads (npm run e2e:account-picture).
     return (
-      <div className="h-[100dvh] flex items-center justify-center bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900">
-        <LoadingSpinner size="large" text="Loading favorites..." />
-      </div>
+      <AppLayout>
+        <div className="h-[100dvh] flex items-center justify-center bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900">
+          <LoadingSpinner size="large" text="Loading favorites..." />
+        </div>
+      </AppLayout>
     );
   }
 
@@ -997,19 +1006,21 @@ function FavoritesPageContent() {
 
   if (!hasSession && !hasUser) {
     return (
-      <div className="h-[100dvh] flex items-center justify-center bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white">
-        <div className="text-center">
-          <Heart className="w-16 h-16 mx-auto mb-4 text-gray-400" />
-          <h1 className="text-2xl font-bold mb-2">No Session Found</h1>
-          <p className="text-gray-400 mb-4">Unable to load favorites. Please sign in or refresh the page.</p>
-          <button
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
-          >
-            Refresh Page
-          </button>
+      <AppLayout>
+        <div className="h-[100dvh] flex items-center justify-center bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 text-white">
+          <div className="text-center">
+            <Heart className="w-16 h-16 mx-auto mb-4 text-gray-400" />
+            <h1 className="text-2xl font-bold mb-2">No Session Found</h1>
+            <p className="text-gray-400 mb-4">Unable to load favorites. Please sign in or refresh the page.</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 bg-stablekraft-teal text-gray-900 rounded-lg hover:bg-stablekraft-orange transition-colors"
+            >
+              Refresh Page
+            </button>
+          </div>
         </div>
-      </div>
+      </AppLayout>
     );
   }
 
