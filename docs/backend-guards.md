@@ -37,11 +37,11 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   fan-out: one boost asks for one invoice per recipient paid over LNURL, and AutoBoost sends one burst per track.
   Production peaked at 5 a minute from one address (Railway HTTP logs, 2026-11-13 to 2026-12-09). Pinned by
   `lib/lnurl-invoice-rate-limit.test.ts` → `auth-and-security`.
-- **The routes that open relays share a ceiling of 60 a minute per IP, and it REFUSES also in log mode** (2026-12-31;
+- **The routes that open relays share a ceiling of 60 a minute per IP, and it ONLY LOGS, in both modes** (2026-12-31;
   `limitRelayRequest` in `lib/nostr/server-client.ts`, for `auth/me`, `auth/nip05-login`, `profile/update`, `follow`,
-  `share`, `boost` and a `global-favorites` that has to ask the relays). One request is a connection to
-  each relay of a list, so it is not left to the switch, as `/api/fetch-rss` is not. Counted in a browser with 200 saved albums
-  and 1,200 saved songs: a page load sends one such request at most (`auth/me`, only for an account with no name), the
-  Community tab one, and only when nothing is cached; a boost, a follow and a sign-in are one each. The size of the
-  library changes nothing. A CDN in front would give all callers one address (`clientIp`): then this refuses everyone,
-  and the log says `[rate-limit] refused`. Pinned by `lib/nostr/relay-limits.test.ts`.
+  `share`, `boost` and a `global-favorites` that has to ask the relays). It refused for a few minutes after its first
+  deploy: there one address had a count of its own on each edge node, so visitors who come in through the same node
+  share a count. It may refuse again when a run on the live site shows one count for each visitor; a run on localhost
+  cannot show that. Counted in a browser with 200 saved albums and 1,200 saved songs: a page load sends one such
+  request at most (`auth/me`, only for an account with no name), the Community tab one, and only when nothing is
+  cached; a boost, a follow and a sign-in are one each. The size of the library changes nothing. Pinned by `lib/nostr/relay-limits.test.ts`.
