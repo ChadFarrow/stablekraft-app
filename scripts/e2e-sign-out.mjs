@@ -8,6 +8,8 @@
  *   list     a sign-out on /favorites: the page loads again with the favorites of this browser
  *   hearts   a sign-out on an album page: the hearts are those of this browser
  *   refused  the sign-out request gets an error: the same, after a reload too, and a heart tap saves for this browser
+ *   dead     no request is answered from the sign-out on: an error, and empty lists
+ *   timer    a heart tap on /favorites and a sign-out within the half second before its reload
  *   next     a sign-in with a second account right after the sign-out, through the real dialog
  *   session  the sign-out request fails: the session has ended all the same, and one request of the next page load deletes it
  *   admin    the admin session ends with the sign-out, on a page that is not the admin page
@@ -77,10 +79,15 @@ const until = async (fn, ms, step = 50) => {
 const FIRST = 'Album of the first account';
 const SECOND = 'Album of the second account';
 const OWN = 'Album of this browser';
+const NEW = 'Album of the community';
 const slug = (title) => title.toLowerCase().replaceAll(' ', '-');
 
-/** lane → how its sign-out request ends. The lane is in a cookie of its context. */
+/** lane → how its sign-out request ends, and whether the API is out of reach. The lane is in a cookie of its context. */
 const net = {};
+const COMMUNITY = {
+  success: true, status: 'ok', totals: { people: 1, favorites: 1 },
+  people: [{ pubkey: 'c'.repeat(64), npub: 'npub1community', displayName: 'Somebody', favoriteCount: 1, mostRecentAt: 1_760_000_000, favorites: [{ type: 'album', item: { id: slug(NEW), title: NEW, artist: 'Probe Band' }, favoritedAt: 1_760_000_000, nostrEventId: 'e1', originalItemId: slug(NEW) }] }],
+};
 /** In front of the app: the network between, and a page may reach this machine only. */
 function front(req, res) {
   const lane = net[/probe_lane=(\w+)/.exec(req.headers.cookie || '')?.[1]] ?? {};
@@ -88,7 +95,8 @@ function front(req, res) {
   const at = req.url.split('?')[0];
   const api = at.startsWith('/api/');
   setTimeout(() => {
-    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : [];
+    if (api && lane.dead) return void req.socket.destroy();
+    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : at === '/api/nostr/global-favorites' ? [200, COMMUNITY] : [];
     if (status) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return; }
     const up = http.request(NEXT + req.url, { method: req.method, headers: req.headers }, (r) => {
       const headers = { ...r.headers };
@@ -251,6 +259,26 @@ const LANES = {
     const now = await rows();
     t.check(mine(now) === 2 && now.filter((r) => r.userId).length === 1, 'a heart tap saves for this browser, and the account keeps its row', now);
   },
+  dead: async (t) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    net.dead.dead = true;
+    await t.signOut();
+    t.check(await t.shows('Failed to', 10_000), 'no request is answered: the page says that it could not load', (await t.text()).slice(0, 300));
+    await sleep(500);
+    t.check((await t.mixed()) <= STEP_MS && !(await t.text()).includes(FIRST), '...and its lists are empty', { mixed: await t.mixed(), now: (await t.text()).slice(0, 300) });
+  },
+  timer: async (t) => {
+    await t.open('/favorites');
+    await t.signedIn();
+    await t.press('[role="tab"]', 'Community');
+    t.check(await until(async () => (await t.hearts()).length === 1, 10_000), 'the community tab has an album with a heart', await t.hearts());
+    await t.page.evaluate(() => document.querySelector('.favorite-button').click());
+    await t.signOut('a heart tap, and the sign-out right after it');
+    await sleep(1_500); // the page loads again half a second after the tap
+    await t.press('[role="tab"]', 'Albums');
+    await t.ownList('after that');
+  },
   next: async (t) => {
     await t.open('/favorites');
     await t.signedIn();
@@ -333,7 +361,7 @@ async function main() {
   sql(DB_URL, 'create extension if not exists pg_trgm');
   const db = new PrismaClient({ datasourceUrl: DB_URL });
   cleanups.push(['leave the database', () => db.$disconnect()]);
-  for (const title of [FIRST, SECOND, OWN]) {
+  for (const title of [FIRST, SECOND, OWN, NEW]) {
     const id = slug(title);
     await db.feed.create({ data: { id, title, artist: 'Probe Band', type: 'album', medium: 'music', guid: crypto.randomUUID(), originalUrl: `https://feeds.example.com/${id}.xml`, status: 'active', lastFetched: new Date(), updatedAt: new Date() } });
     for (const n of [1, 2]) await db.track.create({ data: { id: `${id}-${n}`, guid: `${id}-${n}`, title: `Song ${n}`, artist: 'Probe Band', album: title, feedId: id, audioUrl: `https://feeds.example.com/${id}-${n}.mp3`, duration: 180, trackOrder: n, updatedAt: new Date() } });
