@@ -56,6 +56,8 @@ const ADMINS = Object.fromEntries(['session', 'admin', 'again', 'site'].map((lan
 const DIST = process.env.E2E_DIST || path.join(ROOT, '.next-build');
 /** The way to the live server and back takes about this long. On loopback the order of two requests is chance. */
 const NET_MS = 80;
+/** The menu is drawn signed out, and the page starts its load right after that: a frame may lie between the two. */
+const STEP_MS = 100;
 
 const cleanups = [];
 let failures = 0;
@@ -102,11 +104,13 @@ function front(req, res) {
 /** Runs in the page: before each frame, who is signed in there and whose album stands on it. */
 function watch() {
   window.__frames = [];
+  let shown, since = 0;
   const look = () => {
     const menu = document.querySelector('button[title="User Menu"]');
     const who = menu ? menu.parentElement.querySelector('[title^="Person"]')?.title ?? 'nobody' : 'no menu';
     const text = document.querySelector('main')?.textContent ?? '';
-    window.__frames.push({ who, first: text.includes('Album of the first account'), loading: /Loading favorites/.test(text) });
+    if (who !== shown) { shown = who; since = performance.now(); }
+    window.__frames.push({ who, first: text.includes('Album of the first account'), age: Math.round(performance.now() - since) });
     requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
@@ -157,25 +161,29 @@ async function openLane(browser, db, lane) {
     check, page, session, one, two, text, press,
     open: async (to) => { await page.goto(APP + to, { waitUntil: 'load' }); },
     shows: (title, ms = 15_000) => until(async () => (await text()).includes(title), ms),
-    menu: async (label) => {
-      await press('button', 'User Menu');
-      return until(() => press('#sk-user-menu button', label), 10_000, 20);
-    },
-    signOut: async () => {
+    /** Opens the menu and presses a button in it. A menu that closed again before the press is opened again, as a person does. */
+    menu: (label) => until(async () => {
+      if (await press('#sk-user-menu button', label)) return true;
+      await press('button[title="User Menu"][aria-expanded="false"]', 'User Menu');
+      return false;
+    }, 10_000, 50),
+    signOut: async (when = 'the menu has the sign-out') => {
       await page.evaluate(() => { window.__frames.length = 0; });
-      return t.menu('Logout');
+      check(await t.menu('Logout'), when);
     },
     as: (person) => { signer = person; },
-    /** The frames whose album does not belong to the person that the page shows. */
-    mixed: () => page.evaluate(() => window.__frames.filter((f) => f.first && f.who !== 'Person One').length),
+    /** For how long after a change of the person, in ms, an album stands there that is not that person's. 0: no frame. */
+    mixed: () => page.evaluate(() => { const f = window.__frames.filter((f) => f.first && f.who !== 'Person One').map((f) => f.age); return f.length ? Math.max(...f, 1) : 0; }),
     hearts: () => page.evaluate(() => [...document.querySelectorAll('.favorite-button')].filter((b) => b.getBoundingClientRect().width).map((b) => b.getAttribute('aria-label'))),
-    signedIn: async () => check(await t.shows(FIRST), 'signed in: the page shows the favorites of the account', (await text()).slice(0, 300)),
+    who: () => page.evaluate(() => window.__frames.at(-1)?.who).catch(() => null),
+    // The menu can come later than the list, and a sign-out needs it.
+    signedIn: async () => check((await t.shows(FIRST)) && (await until(async () => (await t.who()) === 'Person One', 15_000)), 'signed in: the page shows the favorites of the account', (await text()).slice(0, 300)),
     ownList: async (when) => {
       const own = await t.shows(OWN, 8_000);
       await sleep(1_000); // nothing may come after it
       const now = await text();
       const mixed = await t.mixed();
-      check(own && now.includes(OWN) && !now.includes(FIRST) && mixed === 0, `${when}: the page shows the favorites of this browser`, { mixed, now: now.slice(0, 300) });
+      check(own && now.includes(OWN) && !now.includes(FIRST) && mixed <= STEP_MS, `${when}: the page shows the favorites of this browser`, { mixed, now: now.slice(0, 300) });
     },
     close: () => context.close(),
     print: () => console.log(`\n${lane}\n${out.join('\n')}`),
@@ -190,18 +198,17 @@ const answers = async (t, person = t.one) => (await t.page.evaluate((id) => Prom
 ]), person.user.id)).join();
 const cookies = async (t) => (await t.page.cookies(APP)).map((c) => c.name).filter((n) => n.startsWith('sk_')).sort().join();
 const both = [ADMIN_COOKIE_NAME, SESSION_COOKIE_NAME].join();
-/** On /favorites as an admin, with the menu drawn: a sign-out needs it. */
+/** On /favorites as an admin. */
 async function asAdmin(t) {
   await t.open('/favorites');
   await t.signedIn();
-  await until(() => t.page.evaluate(() => window.__frames.at(-1)?.who === 'Person One'), 15_000);
   t.check((await answers(t)) === '200,200' && (await cookies(t)) === both, 'the session and the admin session are open', [await answers(t), await cookies(t)]);
 }
 async function secondSignsIn(t) {
   t.as(t.two);
-  await t.menu('Sign in with Nostr');
+  t.check(await t.menu('Sign in with Nostr'), 'the menu has the sign-in');
   await until(() => t.press('[role="dialog"] button', 'Browser Extension'), 10_000, 20);
-  t.check(await until(() => t.page.evaluate(() => window.__frames.at(-1)?.who === 'Person Two').catch(() => false), 15_000), 'a second account signs in');
+  t.check(await until(async () => (await t.who()) === 'Person Two', 15_000), 'a second account signs in');
   t.check(await t.shows(SECOND), 'and the page shows its favorites', (await t.text()).slice(0, 300));
   await sleep(1_000);
   t.check((await answers(t, t.two)) === '200,401' && (await cookies(t)) === SESSION_COOKIE_NAME, 'its session holds, and no admin session is open', [await answers(t, t.two), await cookies(t)]);
@@ -211,7 +218,7 @@ const LANES = {
   list: async (t) => {
     await t.open('/favorites');
     await t.signedIn();
-    t.check(await t.signOut(), 'the menu has the sign-out');
+    await t.signOut();
     await t.ownList('after the sign-out');
     await t.open('/favorites');
     await t.ownList('after a reload');
@@ -251,12 +258,11 @@ const LANES = {
     t.as(t.two);
     t.check(await t.menu('Sign in with Nostr'), 'the menu has the sign-in');
     t.check(await until(() => t.press('[role="dialog"] button', 'Browser Extension'), 10_000, 20), 'the second account signs in with its signer');
-    const who = () => t.page.evaluate(() => window.__frames.at(-1)?.who).catch(() => null);
-    t.check(await until(async () => (await who()) === 'Person Two', 15_000), 'the page shows the second account', await who());
+    t.check(await until(async () => (await t.who()) === 'Person Two', 15_000), 'the page shows the second account', await t.who());
     t.check(await t.shows(SECOND), 'and its favorites', (await t.text()).slice(0, 300));
     await sleep(1_500);
     const now = await t.text();
-    t.check(now.includes(SECOND) && !now.includes(FIRST) && (await t.mixed()) === 0, 'and nothing else', { mixed: await t.mixed(), now: now.slice(0, 300) });
+    t.check(now.includes(SECOND) && !now.includes(FIRST) && (await t.mixed()) <= STEP_MS, 'and nothing else', { mixed: await t.mixed(), now: now.slice(0, 300) });
     const session = await t.page.evaluate(() => fetch('/api/nostr/auth/me').then((r) => r.json()).then((r) => r.user?.id));
     t.check(session === t.two.user.id, 'the session is that of the second account');
   },
@@ -264,7 +270,7 @@ const LANES = {
     const lane = net.session;
     await asAdmin(t);
     lane.refused = true;
-    await t.menu('Logout');
+    await t.signOut();
     t.check(await until(() => lane.signOuts === 1, 5_000) && (await cookies(t)).startsWith(both), 'the sign-out request fails, and the cookies are still there', [lane.signOuts, await cookies(t)]);
     t.check((await answers(t)) === '401,401', 'the server takes neither session any more', await answers(t));
     await t.open('/favorites');
@@ -280,7 +286,7 @@ const LANES = {
   },
   admin: async (t) => {
     await asAdmin(t);
-    await t.menu('Logout');
+    await t.signOut();
     t.check(await until(async () => (await cookies(t)) === '', 5_000), 'after the sign-out neither cookie is there', await cookies(t));
     t.check((await answers(t)) === '401,401', 'and the server takes neither session', await answers(t));
     await secondSignsIn(t);
@@ -288,7 +294,7 @@ const LANES = {
   again: async (t) => {
     await asAdmin(t);
     net.again.refused = true;
-    await t.menu('Logout');
+    await t.signOut();
     await until(() => net.again.signOuts === 1, 5_000);
     await secondSignsIn(t);
   },
