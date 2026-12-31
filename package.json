@@ -31,6 +31,7 @@
     "e2e:covers": "node scripts/e2e-covers.mjs",
     "e2e:hydration": "node scripts/e2e-hydration.mjs",
     "e2e:account-picture": "node scripts/e2e-account-picture.mjs",
+    "e2e:sign-out": "node scripts/e2e-sign-out.mjs",
     "check-env": "node scripts/check-env.js",
     "test:blob-cache": "node --experimental-strip-types --test scripts/test-audio-blob-cache.ts",
     "test:downloads": "tsx --test lib/downloads/*.test.ts",

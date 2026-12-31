@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 
+import { requireUser } from './require-user';
 import { SESSION_COOKIE_NAME, signSession } from './session';
 
 // A handler that forgets to refuse must fail here, not reach a database.
@@ -31,9 +32,10 @@ const routes = readdirSync(ROOT, { recursive: true, encoding: 'utf8' })
     )
   );
 
-function request(method: string, page: string | null, session: string | null) {
+function request(method: string, page: string | null, session: string | null, browser: string | null = null) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (page) headers['x-nostr-user-id'] = page;
+  if (browser) headers['x-session-id'] = browser;
   if (session) headers.cookie = `${SESSION_COOKIE_NAME}=${signSession(session, true, SECRET, Date.now())}`;
   return new NextRequest('http://localhost/api/favorites', {
     method,
@@ -66,3 +68,25 @@ test('sync-items never answers a page without a session with an empty list', asy
     assert.equal(res.status, 401);
   }
 });
+
+test('a page that shows nobody signed in names the browser, and the request is for the browser', () => {
+  // Right after a sign-out, or when the sign-out request failed, the session cookie is still there.
+  process.env.SESSION_SECRET = SECRET;
+  for (const opts of [{}, { write: true }]) {
+    assert.equal(requireUser(request('GET', null, ONE, 'browser'), opts), null);
+    assert.equal(requireUser(request('GET', ONE, ONE, 'browser'), opts), ONE, 'a page that names its account too');
+    assert.equal(requireUser(request('GET', null, ONE), opts), ONE, 'a request that names neither');
+  }
+});
+
+for (const [file, model] of [['albums', 'favoriteAlbum'], ['tracks', 'favoriteTrack']] as const) {
+  test(`GET ${file} reads the favorites of the browser for such a page`, async () => {
+    const { prisma } = await import('../prisma');
+    const asked: unknown[] = [];
+    (prisma[model] as any).findMany = async ({ where }: { where: unknown }) => (asked.push(where), []);
+    (prisma.track as any).groupBy = async () => [];
+    const res = await call(`${file}/route.ts`, 'GET', request('GET', null, ONE, 'browser'));
+    assert.equal(res.status, 200);
+    assert.deepEqual(asked, [{ sessionId: 'browser' }]);
+  });
+}
