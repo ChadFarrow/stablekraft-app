@@ -22,7 +22,8 @@ after(() => { console.warn = warn; });
 /** A relay on this machine that does `behave` with each connection; its address. */
 async function relay(t: TestContext, behave: (socket: RelaySide) => void): Promise<string> {
   await installNodeWebSocket();
-  const server = new WebSocketServer({ port: 0, perMessageDeflate: true });
+  // With the host: without it the port can be one that another program has on 127.0.0.1, and that one answers.
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, perMessageDeflate: true });
   await new Promise((done) => server.once('listening', done));
   t.after(() => { for (const client of server.clients) client.terminate(); server.close(); });
   server.on('connection', (socket) => { socket.on('error', () => {}); behave(socket); });
