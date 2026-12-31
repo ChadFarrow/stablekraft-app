@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyEvent } from 'nostr-tools';
 import { Contacts } from 'nostr-tools/kinds';
-import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, relayRequestBody, withRelayLimit } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { requireUser } from '@/lib/auth/require-user';
@@ -12,9 +12,10 @@ import { requireUser } from '@/lib/auth/require-user';
  * Follow or unfollow a user using a signed kind-3 contact list event.
  */
 export async function POST(request: NextRequest) {
-  const limited = limitRelayRequest(request.headers, 'follow');
-  if (limited) return limited;
+  return withRelayLimit(request.headers, 'follow', () => post(request));
+}
 
+async function post(request: NextRequest) {
   try {
     const userId = requireUser(request, { write: true });
     if (!userId) {

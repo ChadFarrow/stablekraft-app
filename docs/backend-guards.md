@@ -37,13 +37,14 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   fan-out: one boost asks for one invoice per recipient paid over LNURL, and AutoBoost sends one burst per track.
   Production peaked at 5 a minute from one address (Railway HTTP logs, 2026-11-13 to 2026-12-09). Pinned by
   `lib/lnurl-invoice-rate-limit.test.ts` → `auth-and-security`.
-- **The routes that open relays share a ceiling of 60 a minute per IP, and it ONLY LOGS, in both modes** (2026-12-31;
-  `limitRelayRequest` in `lib/nostr/server-client.ts`, for `auth/me`, `auth/nip05-login`, `profile/update`, `follow`,
-  `share`, `boost` and a `global-favorites` that has to ask the relays). It refused for a few minutes after its first
-  deploy, when the count was still one for each edge node (next bullet). It may refuse again when a run on the live
-  site shows one count for each visitor. Counted in a browser with 200 saved albums and 1,200 saved songs: a page load sends one such
-  request at most (`auth/me`, only for an account with no name), the Community tab one, and only when nothing is
-  cached; a boost, a follow and a sign-in are one each. The size of the library changes nothing. Pinned by
+- **The routes that open relays share two limits per IP, and they REFUSE also in log mode** (2026-12-31;
+  `withRelayLimit` in `lib/nostr/server-client.ts`, for `auth/me`, `auth/nip05-login`, `profile/update`, `follow`,
+  `share`, `boost` and a `global-favorites` that has to ask the relays): 60 requests a minute, and 6 open at the same
+  time. One request is a connection to each relay of a list, for some seconds, so this is not left to the switch, as
+  `/api/fetch-rss` is not. Counted in a browser with 200 saved albums and 1,200 saved songs: a page load sends one such
+  request at most (`auth/me`, only for an account with no name), the Community tab one, and only when nothing is cached; a
+  boost, a follow and a sign-in are one each. The size of the library changes nothing. On its first day it refused by edge
+  node and not by visitor (next bullet), and was log only until that was right. Pinned by
   `lib/nostr/relay-limits.test.ts`.
 - **A limit per caller counts on `clientIp()`: `x-real-ip`, which Railway's edge writes** (2026-12-31). Until then it was
   the last entry of `x-forwarded-for`, "correct for one trusted hop". On the live site that chain is `<caller>, <edge
@@ -51,4 +52,5 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   tests and localhost were green, because there the test writes the chain. **After a change of `clientIp`, or of what
   stands in front of the app, measure on the live site:** more than one count's worth of quick GETs from one address give one
   count over all nodes (the answer's `x-hikari-trace` names the node), and an own `X-Real-IP` or `X-Forwarded-For` in the
-  request gives no new one. The `[rate-limit]` log line shows the address and the chain.
+  request gives no new one. The `[rate-limit]` log line shows the address and the chain. Measured so on 2026-12-31 with
+  three nodes: 180 requests, one count.

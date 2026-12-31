@@ -12,7 +12,7 @@ import { createFavoriteEventTemplate } from './events';
 import { PRIVATE_PLAINTEXT_MAX, buildSingleListTags, templateFromTags } from './favorites-single-list';
 import { COMMUNITY_RELAY_BYTES, MAX_MESSAGE_BYTES, RELAY_BYTES, installNodeWebSocket, relayBytes } from './node-websocket';
 import { itemId } from './pc20-identifiers';
-import { RELAY_REQUESTS_PER_MINUTE } from './server-client';
+import { RELAY_REQUESTS_AT_ONCE, RELAY_REQUESTS_PER_MINUTE, withRelayLimit } from './server-client';
 
 const warn = console.warn;
 const warnings: string[] = [];
@@ -22,7 +22,8 @@ after(() => { console.warn = warn; });
 /** A relay on this machine that does `behave` with each connection; its address. */
 async function relay(t: TestContext, behave: (socket: RelaySide) => void): Promise<string> {
   await installNodeWebSocket();
-  const server = new WebSocketServer({ port: 0, perMessageDeflate: true });
+  // With the host: without it the port can be one that another program has on 127.0.0.1, and that one answers.
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, perMessageDeflate: true });
   await new Promise((done) => server.once('listening', done));
   t.after(() => { for (const client of server.clients) client.terminate(); server.close(); });
   server.on('connection', (socket) => { socket.on('error', () => {}); behave(socket); });
@@ -141,9 +142,8 @@ test('the community read takes in more, and an endless relay takes nothing from 
   assert.match(warnings.join(), new RegExp(`\\[server-nostr\\] closed ${bad.slice(5)}: more than ${COMMUNITY_RELAY_BYTES} bytes`));
 });
 
-test('the routes that open relays share one count per address, and only log past it', async (t) => {
-  process.env.RATE_LIMIT_MODE = 'enforce'; // not even then: on the live site visitors can share a count
-  t.after(() => { delete process.env.RATE_LIMIT_MODE; });
+test('the routes that open relays share one count per address, and refuse past it', async () => {
+  delete process.env.RATE_LIMIT_MODE; // the default: the other limits only log
   (prisma.user as any).findMany = async () => [];
   const routes = [
     [(await import('../../app/api/nostr/boost/route')).POST, 'POST'],
@@ -159,15 +159,31 @@ test('the routes that open relays share one count per address, and only log past
     const init = { method, headers: { 'x-forwarded-for': ip }, ...(method === 'POST' ? { body: '{}' } : {}) };
     return (await handler(new NextRequest(`http://localhost/${query}`, init))).status;
   };
-  const over = () => warnings.filter((line) => line.startsWith('[rate-limit]'));
-  for (let i = 0; i < RELAY_REQUESTS_PER_MINUTE; i++) await call(i, '198.51.100.20');
-  assert.deepEqual(over(), []);
+  for (let i = 0; i < RELAY_REQUESTS_PER_MINUTE; i++) assert.notEqual(await call(i, '198.51.100.20'), 429, `request ${i + 1}`);
   for (let i = 0; i < routes.length; i++) {
-    assert.notEqual(await call(i, '198.51.100.20'), 429, `route ${i} past the limit`);
-    assert.equal(over().length, i + 1, `route ${i} logs one line past the limit`);
-    await call(i, '198.51.100.21');
-    assert.equal(over().length, i + 1, `route ${i} for another address`);
+    assert.equal(await call(i, '198.51.100.20'), 429, `route ${i} past the limit`);
+    assert.notEqual(await call(i, '198.51.100.21'), 429, `route ${i} for another address`);
   }
+});
+
+test('one address has a few relay requests open at the same time, and each gives its place back', async () => {
+  const from = (ip: string) => new Headers({ 'x-real-ip': ip });
+  const status = (answer: unknown) => (answer instanceof Response ? answer.status : answer);
+  const ends: Array<() => void> = [];
+  const open = Array.from({ length: RELAY_REQUESTS_AT_ONCE }, (_, i) =>
+    withRelayLimit(from('198.51.100.30'), 'test', () => new Promise((done, fail) => {
+      ends.push(() => (i % 2 ? done('ended') : fail(new Error('broke'))));
+    })).catch((e) => e.message));
+  assert.equal(status(await withRelayLimit(from('198.51.100.30'), 'test', async () => 'ran')), 429);
+  assert.equal(await withRelayLimit(from('198.51.100.31'), 'test', async () => 'ran'), 'ran', 'another address');
+
+  ends[0](); // one that breaks gives its place back too
+  assert.equal(await open[0], 'broke');
+  assert.equal(await withRelayLimit(from('198.51.100.30'), 'test', async () => 'ran'), 'ran');
+  ends.forEach((end) => end());
+  await Promise.all(open);
+  const again = await Promise.all(open.map(() => withRelayLimit(from('198.51.100.30'), 'test', async () => 'ran')));
+  assert.deepEqual(again, open.map(() => 'ran'));
 });
 
 test('a route that opens relays reads no request over what we send to a relay', async (t) => {

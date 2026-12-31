@@ -1,21 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { usableRelays } from '@/lib/nostr/relay-address';
-import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, relayRequestBody, withRelayLimit } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { publicKeyToNpub } from '@/lib/nostr/keys';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { fetchFeed } from '@/lib/feed-fetch';
-import { MAX_JSON_BYTES } from '@/lib/safe-fetch';
+import { MAX_JSON_BYTES, readCappedText } from '@/lib/safe-fetch';
 
 /**
  * POST /api/nostr/auth/nip05-login
  * Login using NIP-05 identifier (read-only mode, no signature required)
  */
 export async function POST(request: NextRequest) {
-  const limited = limitRelayRequest(request.headers, 'auth/nip05-login');
-  if (limited) return limited;
+  return withRelayLimit(request.headers, 'auth/nip05-login', () => post(request));
+}
 
+async function post(request: NextRequest) {
   try {
     const body = await relayRequestBody(request);
     if (body instanceof NextResponse) return body;
@@ -59,7 +60,10 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
-      nip05Data = await res.json();
+      // Not res.json(): this read must end, or the visitor's place in withRelayLimit never comes back.
+      const text = await readCappedText(res, MAX_JSON_BYTES, 10_000);
+      if (!text.ok) throw new Error(text.error);
+      nip05Data = JSON.parse(text.value);
     } catch {
       return NextResponse.json(
         { success: false, error: `Failed to fetch NIP-05 data for ${identifier}` },
