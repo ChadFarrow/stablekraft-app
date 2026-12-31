@@ -478,11 +478,13 @@ export async function fetchCommunityProfiles(
   const pool = new SimplePool();
 
   try {
-    const batches = await Promise.all(
-      chunkAuthors(pubkeys).map((authors) =>
-        pool
-          .querySync(relays, { kinds: [0], authors }, { maxWait: PROFILE_QUERY_TIMEOUT_MS })
-          .catch(() => [] as Event[])
+    const batches = await relayBytes.run(COMMUNITY_RELAY_BYTES, () =>
+      Promise.all(
+        chunkAuthors(pubkeys).map((authors) =>
+          pool
+            .querySync(relays, { kinds: [0], authors }, { maxWait: PROFILE_QUERY_TIMEOUT_MS })
+            .catch(() => [] as Event[])
+        )
       )
     );
     return pickLatestProfiles(batches.flat());

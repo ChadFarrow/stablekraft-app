@@ -55,7 +55,7 @@ test('the largest list that the app can write is far under the limits', async (t
   const tags = buildSingleListTags(Array.from({ length: 523 }, () => ({ id: itemId(guid()), feedRef: guid(), medium: 'music' })));
   const message = JSON.stringify(['EVENT', 'sub:1', finalizeEvent(templateFromTags(tags, 1, secret), sk)]);
   assert.ok(message.length > 120_000, 'the largest private half and the longest feed');
-  assert.ok(message.length * 3 < RELAY_BYTES && RELAY_BYTES < MAX_MESSAGE_BYTES);
+  assert.ok(message.length * 1.5 < RELAY_BYTES && RELAY_BYTES < MAX_MESSAGE_BYTES);
   assert.deepEqual(await receive(t, [message]), { count: 1, open: true, extensions: '' });
 });
 
@@ -76,15 +76,18 @@ const unfinished = (socket: RelaySide) => {
   raw(socket).write(frame(0x01, 60_000)); // a text message whose last part never comes
   for (let i = 0; i < 12; i++) raw(socket).write(frame(0x00, 60_000));
 };
-const relays: [string, (socket: RelaySide) => void, { close?: boolean; within?: number; quiet?: boolean }?][] = [
+const relays: [string, (socket: RelaySide) => void, { close?: boolean; within?: number; quiet?: boolean; send?: number }?][] = [
   ['sends messages without end', (s) => endless(s, frame(0x81, 60_000))],
   ['sends control frames without end', (s) => endless(s, Buffer.alloc(64_000, Buffer.from([0x8a, 0])))],
   ['never finishes a message', unfinished],
   ['sends without end after our close', (s) => { setTimeout(() => endless(s, frame(0x81, 60_000)), 200); }, { close: true }],
+  ['sends a message in very many parts', (s) => { raw(s).write(Buffer.concat([frame(0x01, 200), Buffer.alloc(2_400, Buffer.from([0, 0]))])); }, { quiet: true }],
+  ['sends a message byte by byte', (s) => { raw(s).setNoDelay(true); raw(s).write(Buffer.from([0x81, 127, 0, 0, 0, 0, 0, 3, 0, 0])); endless(s, Buffer.from('x')); }, { quiet: true, within: 6_000 }],
+  ['reads nothing and ends its side', (s) => { setTimeout(() => raw(s).end(), 200); }, { quiet: true, send: 60 }],
   ['sends a broken frame and then nothing', (s) => { raw(s).write(Buffer.from([0xf1, 0])); }, { quiet: true }],
   ['never answers our close', () => {}, { close: true, within: 3_500, quiet: true }],
 ];
-for (const [what, behave, { close = false, within = 1_500, quiet = false } = {}] of relays) {
+for (const [what, behave, { close = false, within = 1_500, quiet = false, send = 0 } = {}] of relays) {
   test(`a relay that ${what} is closed after its share`, { timeout: 10_000 }, async (t) => {
     const url = await relay(t, (socket) => { socket.pause(); behave(socket); }); // paused: it answers no close
     configure(t, [url]);
@@ -92,6 +95,7 @@ for (const [what, behave, { close = false, within = 1_500, quiet = false } = {}]
     const ws = new WebSocket(url);
     const ended = new Promise((done) => { ws.onclose = done; });
     const socket: any = await new Promise((done) => { ws.onopen = () => done((ws as any)._socket); });
+    for (let i = 0; i < send; i++) ws.send('x'.repeat(RELAY_BYTES));
     if (close) ws.close();
     await ended;
     assert.ok(Date.now() - start < within, `closed after ${Date.now() - start} ms`);
@@ -99,6 +103,21 @@ for (const [what, behave, { close = false, within = 1_500, quiet = false } = {}]
     assert.equal(warnings.length, quiet ? 0 : 1);
   });
 }
+
+test('a message of ours over the limit is not sent', { timeout: 5_000 }, async (t) => {
+  const got: number[] = [];
+  const url = await relay(t, (socket) => socket.on('message', (data) => got.push(String(data).length)));
+  configure(t, [url]);
+  const ws = new WebSocket(url);
+  await new Promise((done) => { ws.onopen = done; });
+  const ended = new Promise((done) => { ws.onclose = done; });
+  ws.send('x'.repeat(RELAY_BYTES));
+  while (got.length === 0) await new Promise((done) => setTimeout(done, 10));
+  ws.send('x'.repeat(RELAY_BYTES + 1));
+  await ended;
+  assert.deepEqual(got, [RELAY_BYTES]);
+  assert.match(warnings.join(), /a message of ours over 262144 bytes$/);
+});
 
 test('the community read takes in more, and an endless relay takes nothing from the others', async (t) => {
   const sk = generateSecretKey();
@@ -114,7 +133,7 @@ test('the community read takes in more, and an endless relay takes nothing from 
   const bad = await relay(t, (socket) => endless(socket, frame(0x81, 60_000)));
   configure(t, [bad, good]);
   // As fetchCommunityFavorites does it: that one leaves out a relay on this machine.
-  assert.match(readFileSync(new URL('./community-favorites.ts', import.meta.url), 'utf8'), /relayBytes\.run\(COMMUNITY_RELAY_BYTES, \(\) =>\s+Promise\.all\(\s+buildFavoriteFilters/);
+  assert.match(readFileSync(new URL('./community-favorites.ts', import.meta.url), 'utf8'), /relayBytes\.run\(COMMUNITY_RELAY_BYTES, \(\) =>\s+Promise\.all\(\s+buildFavoriteFilters[^]+relayBytes\.run\(COMMUNITY_RELAY_BYTES, \(\) =>\s+Promise\.all\(\s+chunkAuthors/);
   const pool = new SimplePool({ idleTimeout: 100 } as any); // else its timer holds the test open for 20 s
   const found = await relayBytes.run(COMMUNITY_RELAY_BYTES, () => pool.querySync([bad, good], { kinds: [30001] }, { maxWait: 4_000 }));
   pool.close([bad, good]);

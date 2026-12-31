@@ -96,11 +96,15 @@ export const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 /**
  * All that one relay sends on one connection, in bytes on the socket: a read takes in this for each relay at most, and
- * no relay can use the share of another. A route reads one profile and one relay list, a few KB.
+ * no relay can use the share of another. A route reads one profile and one relay list, a few KB. It is also the most
+ * that we send in one message: a list that somebody signed goes to each relay as a copy.
  */
-export const RELAY_BYTES = 512 * 1024;
+export const RELAY_BYTES = 256 * 1024;
 
-/** The same for the favorites of all users: 1,277 events of about 0.7 KB (2026-12-31), if one relay has them all. */
+/**
+ * The same for the favorites of all users (1,277 events of about 0.7 KB on 2026-12-31, if one relay has them all) and
+ * for their profiles.
+ */
 export const COMMUNITY_RELAY_BYTES = 3 * 1024 * 1024;
 
 /** Another limit than RELAY_BYTES for the connections that are opened inside `run()`. */
@@ -155,14 +159,14 @@ export async function installNodeWebSocket(): Promise<void> {
       super(url, protocols, {
         headers: { 'User-Agent': USER_AGENT },
         maxPayload: MAX_MESSAGE_BYTES,
-        ...{ closeTimeout: CLOSE_TIMEOUT_MS }, // not in @types/ws yet
+        // Not in @types/ws yet. `ws` keeps each piece of an unfinished message apart; 1 MiB is about 800 network packets.
+        ...{ closeTimeout: CLOSE_TIMEOUT_MS, maxBufferedChunks: 4_096, maxFragments: 1_024 },
         // The size on the wire is then the size of the message.
         perMessageDeflate: false,
         ...(isConfiguredLocalRelay(String(url)) ? {} : { lookup: publicLookup }),
       });
-      const tooMuch = (what: string) => console.warn(`[server-nostr] closed ${new URL(url).host}: ${what}`);
       this.on('error', (err: NodeJS.ErrnoException) => {
-        if (err.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') tooMuch(`a message over ${MAX_MESSAGE_BYTES} bytes`);
+        if (err.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') this.tooMuch(`a message over ${MAX_MESSAGE_BYTES} bytes`);
         this.terminate(); // `ws` would read on until the relay answers the close
       });
       // On the socket and not on 'message': that one leaves out pings and unfinished messages, and what comes during
@@ -174,13 +178,28 @@ export async function installNodeWebSocket(): Promise<void> {
           received += chunk.length;
           if (received <= most) return;
           socket.off('data', count);
-          tooMuch(`more than ${most} bytes`);
+          this.tooMuch(`more than ${most} bytes`);
           this.terminate();
         };
-        this.on('open', () => socket.on('data', count));
+        this.on('open', () => {
+          socket.on('data', count);
+          // `ws` would wait, with no timer, until the relay has read all that we sent.
+          socket.on('end', () => this.terminate());
+        });
       });
       const limit = setTimeout(() => this.terminate(), OPEN_TIMEOUT_MS);
       for (const end of ['open', 'close']) this.once(end, () => clearTimeout(limit));
+    }
+
+    private tooMuch(what: string) {
+      console.warn(`[server-nostr] closed ${new URL(this.url).host}: ${what}`);
+    }
+
+    send(data: string, ...rest: any[]) {
+      if (Buffer.byteLength(data) <= RELAY_BYTES) return super.send(data, ...(rest as []));
+      // Not a throw: nostr-tools sends in a promise that nobody waits for.
+      this.tooMuch(`a message of ours over ${RELAY_BYTES} bytes`);
+      this.terminate();
     }
   }
 
