@@ -88,7 +88,7 @@ test('a file over the size limit is refused', async () => {
 
 test('a file that never ends is given up after 10 s, and the visitor can sign in again', { timeout: 5_000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  // It takes no notice of an abort signal: Node can collect the one of fetchFeed while the body is open.
+  // It takes no notice of an abort signal.
   routes[`https://names.example${AT}`] = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([123])); } }));
   const open = Array.from({ length: RELAY_REQUESTS_AT_ONCE }, () => signIn('ann@names.example'));
   while (requested.length < open.length) await new Promise(setImmediate);

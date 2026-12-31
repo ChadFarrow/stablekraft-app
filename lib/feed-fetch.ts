@@ -78,9 +78,9 @@ export function loopbackEscapeAllowed(
   }
 }
 
-/** Pass the body through, erroring (and cancelling the upstream) past `maxBytes` or at the `deadline`. `ended`: all of it came. */
+/** Pass the body through, erroring (and cancelling the upstream) past `maxBytes` or at the `deadline`. */
 function capBody(
-  body: ReadableStream<Uint8Array>, maxBytes: number, url: string, deadline: AbortSignal, ended: () => void
+  body: ReadableStream<Uint8Array>, maxBytes: number, url: string, deadline: AbortSignal
 ): ReadableStream<Uint8Array> {
   let total = 0;
   return body.pipeThrough(
@@ -88,7 +88,6 @@ function capBody(
       start(controller) {
         deadline.addEventListener('abort', () => controller.error(deadline.reason), { once: true });
       },
-      flush: ended,
       transform(chunk, controller) {
         total += chunk.byteLength;
         if (total > maxBytes) {
@@ -124,13 +123,13 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
 
   // The timer holds the controller. `AbortSignal.timeout` did not hold: `AbortSignal.any` below keeps its sources
   // weakly, so Node could collect the signal while a body was open, and that read then had no end.
+  // It runs out also after a good read: it then closes what a redirect before it left open.
   const late = new AbortController();
   const deadline = late.signal;
-  const timer = setTimeout(
+  setTimeout(
     () => late.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), // the words of AbortSignal.timeout
     timeoutMs
-  );
-  timer.unref();
+  ).unref();
   // `cache: 'no-store'`: on a cacheable fetch Next tees the body and buffers one copy
   // in full to store it, outside the cap.
   const withDeadline = (u: string, init?: RequestInit) =>
@@ -175,7 +174,7 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
   }
 
   const body =
-    response.body && !NULL_BODY_STATUSES.has(response.status) ? capBody(response.body, maxBytes, url, deadline, () => clearTimeout(timer)) : null;
+    response.body && !NULL_BODY_STATUSES.has(response.status) ? capBody(response.body, maxBytes, url, deadline) : null;
   return Object.assign(
     new Response(body, {
       status: response.status,

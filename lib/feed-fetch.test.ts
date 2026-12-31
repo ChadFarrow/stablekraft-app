@@ -323,14 +323,16 @@ test('fetchFeed times out a slow-drip body (headers fast, then one byte at a tim
   timers.forEach(clearInterval);
 });
 
-test('the deadline holds after a run of the garbage collector, for a body that is read and one that is not', BOUNDED, async () => {
+test('the deadline holds after a run of the garbage collector, for a body that is read, one that is not, and a redirect', BOUNDED, async () => {
   v8.setFlagsFromString('--expose-gc');
   const gc: () => void = vm.runInNewContext('gc');
   let open = 0;
   await withServer((req, res) => {
     open++;
     res.on('close', () => { open--; });
-    res.writeHead(req.url === '/gone.xml' ? 404 : 200, { 'content-type': 'application/rss+xml' });
+    if (req.url === '/good.xml') return void res.end(rss);
+    const moved = req.url === '/moved.xml';
+    res.writeHead(moved ? 302 : req.url === '/gone.xml' ? 404 : 200, moved ? { location: '/good.xml' } : {});
     res.write('<rss>'); // and never the end
   }, async (impl) => {
     const get = (path: string) => fetchFeed(`http://slow.example/${path}`, { fetchImpl: impl, lookup: slowLookup, timeoutMs: 500 });
@@ -340,6 +342,7 @@ test('the deadline holds after a run of the garbage collector, for a body that i
       return { end: res.text().then(() => 'ended', (e: Error) => `${e.name}: ${e.message}`) };
     }));
     await Promise.all(Array.from({ length: 4 }, async () => assert.equal((await get('gone.xml')).status, 404)));
+    await Promise.all(Array.from({ length: 4 }, async () => assert.equal(await (await get('moved.xml')).text(), rss)));
     for (let i = 0; i < 3; i++) { await new Promise((r) => setTimeout(r, 20)); gc(); }
     // The words of AbortSignal.timeout, which callers log and `categorizeReparseError` files as TIMEOUT.
     const ends = await Promise.all(reads.map((r) => Promise.race([r.end, new Promise((done) => setTimeout(done, 3000, 'no answer'))])));
