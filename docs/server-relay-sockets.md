@@ -37,17 +37,21 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
     The client keeps the usable list. `server-client.test.ts` fails on a route that does.
   - **A relay on this machine opens only when `NEXT_PUBLIC_NOSTR_RELAYS` names exactly that one** (scheme, host, port),
     with no public relay beside it. A test that starts its own relay sets the variable.
-- **What a relay sends has a limit, in the socket too** (`node-websocket.ts`, 2026-12-31): 1 MiB for one message, 8 MiB
-  for one connection. All relays of one read share a limit as well: 8 MiB for a route's client
-  (`connectServerNostrClient`), 64 MiB for the community sweep (`limitedRead`). Over a limit that connection ends at
-  once, the log says `[server-nostr] closed <host>: …`, and the other relays still count.
+- **What a relay sends has a limit, in the socket too** (`node-websocket.ts`, 2026-12-31): 1 MiB for one message, and
+  for one connection 512 KiB (`RELAY_BYTES`) or, for the favorites of all users, 3 MiB (`COMMUNITY_RELAY_BYTES`, set
+  with `relayBytes.run()`). Over a limit that connection ends at once and the log says `[server-nostr] closed <host>: …`.
+  - **Each connection has its own share, and there is no common one.** So a read takes in the share times its relays at
+    most, and one relay cannot use up what the others need. The first form had one limit for all relays of a read:
+    relays that send much would have closed the good ones too, and left the community page empty.
+  - **It counts bytes on the socket, not messages**: pings, unfinished messages and what comes after our own close count
+    too. The count starts on `open`: a `data` listener that is there before the one of `ws` takes the first bytes away.
+  - **Every error ends the connection**, and a relay that does not answer our close is gone after 2 s. `ws` alone reads
+    on for up to 30 s in both cases.
   - **Measured, not guessed** (the copy of 2026-12-27 and the live sweep): the largest favorites list is 35 KB as a
     kind:10333 event (379 entries), the longest feed as one list 65 KB, the largest list that the app can write 120 KB
-    (`PRIVATE_PLAINTEXT_MAX`). The sweep reads 1,277 events of about 0.7 KB, so under 1 MB from a relay that has them all.
-    When the community is three times as large, look at the log and measure again.
+    (`PRIVATE_PLAINTEXT_MAX`). The sweep reads 1,277 events of about 0.7 KB: under 1 MB, also from a relay that has them
+    all. When the community is twice as large, look at the log and measure again.
   - **No compression** (`perMessageDeflate: false`), so the size on the wire is the size of the message.
-  - A client opens a relay a second time when it reads or publishes and the first try got no answer. That is the same
-    read, so `connectToRelays` runs inside the same limit.
 - **A route that opens relays starts with `limitRelayRequest()`** (`server-client.ts`, 2026-12-31): 60 requests a minute
   from one address, all these routes together, then a 429 → `docs/backend-guards.md`. `server-client.test.ts` fails on a
   route without it.

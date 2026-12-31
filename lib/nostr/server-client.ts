@@ -33,7 +33,7 @@
 import type { NextResponse } from 'next/server';
 import { createRouteLimiter, enforceRateLimit } from '../rate-limit-guard';
 import { NostrClient } from './client';
-import { MAX_CONNECTION_BYTES, installNodeWebSocket, limitedRead } from './node-websocket';
+import { installNodeWebSocket } from './node-websocket';
 import { usableRelays } from './relay-address';
 
 /**
@@ -67,12 +67,7 @@ export async function connectServerNostrClient(relays: string[], label: string):
   await installNodeWebSocket();
 
   const client = new NostrClient(usableRelays(relays));
-  // One person's profile, relay list or note: a few KB, so all its relays share the limit of one connection. The
-  // client tries a relay that did not answer once more when it reads or publishes: that is the same read.
-  const inRead = limitedRead(MAX_CONNECTION_BYTES);
-  const connectToRelays = client.connectToRelays.bind(client);
-  client.connectToRelays = (urls) => inRead(() => connectToRelays(urls));
-  await inRead(() => client.connect());
+  await client.connect();
 
   const reached = client.getConnectedRelays().length;
   if (reached === 0) {

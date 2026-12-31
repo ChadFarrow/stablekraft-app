@@ -85,6 +85,9 @@ let installed = false;
  */
 const OPEN_TIMEOUT_MS = 10_000;
 
+/** `ws` reads on after a close until the relay answers it, 30 s by default. */
+const CLOSE_TIMEOUT_MS = 2_000;
+
 /**
  * One message of a relay. Measured on 2026-12-31: the largest saved favorites list is 35 KB as an event, the longest
  * feed as one list 65 KB, and the largest list that the app can write (PRIVATE_PLAINTEXT_MAX) 120 KB.
@@ -92,21 +95,16 @@ const OPEN_TIMEOUT_MS = 10_000;
 export const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 /**
- * All that one relay sends on one connection, so a relay that sends too much loses only itself. The community page is
- * the largest read: 1,277 events of about 0.7 KB (2026-12-31), under 1 MB also from a relay that holds them all.
+ * All that one relay sends on one connection, in bytes on the socket: a read takes in this for each relay at most, and
+ * no relay can use the share of another. A route reads one profile and one relay list, a few KB.
  */
-export const MAX_CONNECTION_BYTES = 8 * MAX_MESSAGE_BYTES;
+export const RELAY_BYTES = 512 * 1024;
 
-/** All that the 20 relays of one community read send together. */
-export const MAX_COMMUNITY_READ_BYTES = 8 * MAX_CONNECTION_BYTES;
+/** The same for the favorites of all users: 1,277 events of about 0.7 KB (2026-12-31), if one relay has them all. */
+export const COMMUNITY_RELAY_BYTES = 3 * 1024 * 1024;
 
-const currentRead = new AsyncLocalStorage<{ left: number }>();
-
-/** One read: all connections that are opened inside the function it returns take in `bytes` together at most. */
-export function limitedRead(bytes: number): <T>(open: () => Promise<T>) => Promise<T> {
-  const read = { left: bytes };
-  return (open) => currentRead.run(read, open);
-}
+/** Another limit than RELAY_BYTES for the connections that are opened inside `run()`. */
+export const relayBytes = new AsyncLocalStorage<number>();
 
 /**
  * The DNS question of the connection itself: the socket gets only addresses that were checked here, so an answer
@@ -157,25 +155,29 @@ export async function installNodeWebSocket(): Promise<void> {
       super(url, protocols, {
         headers: { 'User-Agent': USER_AGENT },
         maxPayload: MAX_MESSAGE_BYTES,
+        ...{ closeTimeout: CLOSE_TIMEOUT_MS }, // not in @types/ws yet
         // The size on the wire is then the size of the message.
         perMessageDeflate: false,
         ...(isConfiguredLocalRelay(String(url)) ? {} : { lookup: publicLookup }),
       });
       const tooMuch = (what: string) => console.warn(`[server-nostr] closed ${new URL(url).host}: ${what}`);
       this.on('error', (err: NodeJS.ErrnoException) => {
-        if (err.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') return;
-        tooMuch(`a message over ${MAX_MESSAGE_BYTES} bytes`);
-        // `ws` would read on, and drop, until the relay answers the close.
-        this.terminate();
+        if (err.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') tooMuch(`a message over ${MAX_MESSAGE_BYTES} bytes`);
+        this.terminate(); // `ws` would read on until the relay answers the close
       });
-      const read = currentRead.getStore() ?? { left: Infinity };
-      let left = MAX_CONNECTION_BYTES;
-      this.on('message', (data: Buffer) => {
-        left -= data.length;
-        read.left -= data.length;
-        if ((left >= 0 && read.left >= 0) || this.readyState !== WS.OPEN) return;
-        tooMuch(left < 0 ? `more than ${MAX_CONNECTION_BYTES} bytes` : 'its read took in too much');
-        this.terminate();
+      // On the socket and not on 'message': that one leaves out pings and unfinished messages, and what comes during
+      // the close counts too. Not before 'open': the first bytes would go to this listener and not to `ws`.
+      const most = relayBytes.getStore() ?? RELAY_BYTES;
+      let received = 0;
+      this.on('upgrade', ({ socket }) => {
+        const count = (chunk: Buffer) => {
+          received += chunk.length;
+          if (received <= most) return;
+          socket.off('data', count);
+          tooMuch(`more than ${most} bytes`);
+          this.terminate();
+        };
+        this.on('open', () => socket.on('data', count));
       });
       const limit = setTimeout(() => this.terminate(), OPEN_TIMEOUT_MS);
       for (const end of ['open', 'close']) this.once(end, () => clearTimeout(limit));

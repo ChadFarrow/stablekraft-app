@@ -1,38 +1,46 @@
 /** npm run test:one -- lib/nostr/relay-limits.test.ts */
 import { after, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { NextRequest } from 'next/server';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, type WebSocket as RelaySide } from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { SimplePool } from 'nostr-tools/pool';
 import * as nip44 from 'nostr-tools/nip44';
 import { prisma } from '../prisma';
+import { createFavoriteEventTemplate } from './events';
 import { PRIVATE_PLAINTEXT_MAX, buildSingleListTags, templateFromTags } from './favorites-single-list';
-import { MAX_CONNECTION_BYTES, MAX_MESSAGE_BYTES, installNodeWebSocket, limitedRead } from './node-websocket';
+import { COMMUNITY_RELAY_BYTES, MAX_MESSAGE_BYTES, RELAY_BYTES, installNodeWebSocket, relayBytes } from './node-websocket';
 import { itemId } from './pc20-identifiers';
-import { RELAY_REQUESTS_PER_MINUTE, connectServerNostrClient } from './server-client';
+import { RELAY_REQUESTS_PER_MINUTE } from './server-client';
 
 const warn = console.warn;
 const warnings: string[] = [];
 console.warn = (line: string) => { warnings.push(String(line)); };
 after(() => { console.warn = warn; });
 
-/** Open a relay that sends these messages; how many arrive, and whether the connection is still open after them. */
-async function receive(t: TestContext, messages: string[]) {
+/** A relay on this machine that does `behave` with each connection; its address. */
+async function relay(t: TestContext, behave: (socket: RelaySide) => void): Promise<string> {
   await installNodeWebSocket();
   const server = new WebSocketServer({ port: 0, perMessageDeflate: true });
   await new Promise((done) => server.once('listening', done));
-  const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`;
-  process.env.NEXT_PUBLIC_NOSTR_RELAYS = url;
+  t.after(() => { for (const client of server.clients) client.terminate(); server.close(); });
+  server.on('connection', (socket) => { socket.on('error', () => {}); behave(socket); });
+  return `ws://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+function configure(t: TestContext, urls: string[]) {
+  process.env.NEXT_PUBLIC_NOSTR_RELAYS = urls.join(',');
+  (globalThis as any).window = {}; // getDefaultRelays reads the variable only with a window (server-client.test.ts)
+  t.after(() => { delete process.env.NEXT_PUBLIC_NOSTR_RELAYS; delete (globalThis as any).window; });
   warnings.length = 0;
-  t.after(() => { for (const client of server.clients) client.terminate(); server.close(); delete process.env.NEXT_PUBLIC_NOSTR_RELAYS; });
-  server.on('connection', (socket) => {
-    socket.on('error', () => {});
-    socket.pause(); // it answers no close, so only a connection that is ended at once ends in time
-    for (const message of messages) socket.send(message);
-    socket.send('last');
-  });
+}
+
+/** Open a relay that sends these messages; how many arrive, and whether the connection is still open after them. */
+async function receive(t: TestContext, messages: string[]) {
+  const url = await relay(t, (socket) => { for (const message of [...messages, 'last']) socket.send(message); });
+  configure(t, [url]);
   let count = 0;
-  const ws = new WebSocket(url);
+  const ws = relayBytes.run(COMMUNITY_RELAY_BYTES, () => new WebSocket(url));
   const open = await new Promise<boolean>((done) => {
     ws.onmessage = ({ data }) => { if (data === 'last') done(true); else count++; };
     ws.onclose = () => done(false);
@@ -40,76 +48,78 @@ async function receive(t: TestContext, messages: string[]) {
   return { count, open, extensions: ws.extensions };
 }
 
-test('the largest list that the app can write is far under the limit of one message', { timeout: 5_000 }, async (t) => {
+test('the largest list that the app can write is far under the limits', async (t) => {
   const sk = generateSecretKey();
   const secret = nip44.v2.encrypt('x'.repeat(PRIVATE_PLAINTEXT_MAX), nip44.v2.utils.getConversationKey(sk, getPublicKey(sk)));
   const guid = () => crypto.randomUUID();
   const tags = buildSingleListTags(Array.from({ length: 523 }, () => ({ id: itemId(guid()), feedRef: guid(), medium: 'music' })));
   const message = JSON.stringify(['EVENT', 'sub:1', finalizeEvent(templateFromTags(tags, 1, secret), sk)]);
   assert.ok(message.length > 120_000, 'the largest private half and the longest feed');
-  assert.ok(message.length * 4 < MAX_MESSAGE_BYTES);
+  assert.ok(message.length * 3 < RELAY_BYTES && RELAY_BYTES < MAX_MESSAGE_BYTES);
   assert.deepEqual(await receive(t, [message]), { count: 1, open: true, extensions: '' });
 });
 
-test('one message over the limit ends the connection', { timeout: 5_000 }, async (t) => {
+test('one message over the limit ends the connection', async (t) => {
   assert.deepEqual(await receive(t, ['x'.repeat(MAX_MESSAGE_BYTES)]), { count: 1, open: true, extensions: '' });
   assert.deepEqual(warnings, []);
   assert.deepEqual(await receive(t, ['x'.repeat(MAX_MESSAGE_BYTES + 1)]), { count: 0, open: false, extensions: '' });
   assert.match(warnings.join(), /^\[server-nostr\] closed 127\.0\.0\.1:\d+: a message over 1048576 bytes$/);
 });
 
-test('one connection takes in a limited amount', { timeout: 5_000 }, async (t) => {
-  const messages = Array.from({ length: 40 }, () => 'x'.repeat(MAX_MESSAGE_BYTES / 2));
-  const { count, open } = await receive(t, messages);
-  assert.equal(open, false);
-  assert.ok(count >= MAX_CONNECTION_BYTES / (MAX_MESSAGE_BYTES / 2) && count <= 18, `${count} messages`);
-  assert.equal(warnings.length, 1);
-});
-
-/** `n` relays that each send 5 messages of 1 MiB when a client connects, after refusing its first `late` connections. */
-async function floods(t: TestContext, n: number, late = 0) {
-  await installNodeWebSocket();
-  const relays = Array.from({ length: n }, () => {
-    let refuse = late;
-    const server = new WebSocketServer({ port: 0, verifyClient: () => refuse-- <= 0 });
-    server.on('connection', (socket) => {
-      socket.on('error', () => {});
-      for (let i = 0; i < 5; i++) socket.send('x'.repeat(MAX_MESSAGE_BYTES));
-    });
-    t.after(() => { for (const c of server.clients) c.terminate(); server.close(); });
-    return server;
+const raw = (socket: RelaySide) => (socket as any)._socket as import('node:net').Socket;
+const endless = (socket: RelaySide, block: Buffer) => {
+  const push = () => { if (!raw(socket).destroyed) raw(socket).write(block, () => setImmediate(push)); };
+  push();
+};
+const frame = (first: number, length: number) => Buffer.concat([Buffer.from([first, 126, length >> 8, length & 255]), Buffer.alloc(length, 'x')]);
+const unfinished = (socket: RelaySide) => {
+  raw(socket).write(frame(0x01, 60_000)); // a text message whose last part never comes
+  for (let i = 0; i < 12; i++) raw(socket).write(frame(0x00, 60_000));
+};
+const relays: [string, (socket: RelaySide) => void, { close?: boolean; within?: number; quiet?: boolean }?][] = [
+  ['sends messages without end', (s) => endless(s, frame(0x81, 60_000))],
+  ['sends control frames without end', (s) => endless(s, Buffer.alloc(64_000, Buffer.from([0x8a, 0])))],
+  ['never finishes a message', unfinished],
+  ['sends without end after our close', (s) => { setTimeout(() => endless(s, frame(0x81, 60_000)), 200); }, { close: true }],
+  ['sends a broken frame and then nothing', (s) => { raw(s).write(Buffer.from([0xf1, 0])); }, { quiet: true }],
+  ['never answers our close', () => {}, { close: true, within: 3_500, quiet: true }],
+];
+for (const [what, behave, { close = false, within = 1_500, quiet = false } = {}] of relays) {
+  test(`a relay that ${what} is closed after its share`, { timeout: 10_000 }, async (t) => {
+    const url = await relay(t, (socket) => { socket.pause(); behave(socket); }); // paused: it answers no close
+    configure(t, [url]);
+    const start = Date.now();
+    const ws = new WebSocket(url);
+    const ended = new Promise((done) => { ws.onclose = done; });
+    const socket: any = await new Promise((done) => { ws.onopen = () => done((ws as any)._socket); });
+    if (close) ws.close();
+    await ended;
+    assert.ok(Date.now() - start < within, `closed after ${Date.now() - start} ms`);
+    assert.ok(socket.bytesRead < RELAY_BYTES + 200_000, `${socket.bytesRead} bytes taken in`);
+    assert.equal(warnings.length, quiet ? 0 : 1);
   });
-  await Promise.all(relays.map((r) => new Promise((done) => r.once('listening', done))));
-  const urls = relays.map((r) => `ws://127.0.0.1:${(r.address() as { port: number }).port}`);
-  process.env.NEXT_PUBLIC_NOSTR_RELAYS = urls.join(',');
-  (globalThis as any).window = {}; // getDefaultRelays reads the variable only with a window (server-client.test.ts)
-  t.after(() => { delete process.env.NEXT_PUBLIC_NOSTR_RELAYS; delete (globalThis as any).window; });
-  warnings.length = 0;
-  return urls;
 }
-const settled = () => new Promise((done) => setTimeout(done, 400));
-const stopped = () => warnings.filter((w) => /its read took in too much/.test(w)).length;
 
-test('the connections of one read share a limit, and two reads do not', async (t) => {
-  const urls = await floods(t, 4);
-  const open = (url: string) => new Promise<WebSocket>((done) => { const ws = new WebSocket(url); ws.onopen = () => done(ws); });
-  await Promise.all(urls.map((url) => limitedRead(MAX_CONNECTION_BYTES)(() => open(url))));
-  await settled();
-  assert.equal(stopped(), 0, 'four reads of 5 MiB each');
-  await limitedRead(MAX_CONNECTION_BYTES)(() => Promise.all(urls.map(open)));
-  await settled();
-  assert.ok(stopped() >= 3, `one read of 20 MiB: ${stopped()} connections closed`);
-});
-
-test('a client of a route has one limit for all its relays, also for a second try', async (t) => {
-  for (const late of [0, 1]) {
-    const urls = await floods(t, 4, late);
-    const client = await connectServerNostrClient(urls, 'test');
-    if (late) await client.connectToRelays(urls);
-    await settled();
-    assert.ok(stopped() >= 3, `${stopped()} connections closed, first tries refused: ${late}`);
-    await client.disconnect();
-  }
+test('the community read takes in more, and an endless relay takes nothing from the others', async (t) => {
+  const sk = generateSecretKey();
+  const events = Array.from({ length: 500 }, (_, i) => finalizeEvent(createFavoriteEventTemplate('track', `track-${i}`, 'x'.repeat(1_000)), sk));
+  const size = JSON.stringify(events).length;
+  assert.ok(size > 2 * RELAY_BYTES && size < COMMUNITY_RELAY_BYTES, `${size} bytes`);
+  const good = await relay(t, (socket) => socket.on('message', (data) => {
+    const [type, id] = JSON.parse(String(data));
+    if (type !== 'REQ') return;
+    for (const event of events) socket.send(JSON.stringify(['EVENT', id, event]));
+    socket.send(JSON.stringify(['EOSE', id]));
+  }));
+  const bad = await relay(t, (socket) => endless(socket, frame(0x81, 60_000)));
+  configure(t, [bad, good]);
+  // As fetchCommunityFavorites does it: that one leaves out a relay on this machine.
+  assert.match(readFileSync(new URL('./community-favorites.ts', import.meta.url), 'utf8'), /relayBytes\.run\(COMMUNITY_RELAY_BYTES, \(\) =>\s+Promise\.all\(\s+buildFavoriteFilters/);
+  const pool = new SimplePool({ idleTimeout: 100 } as any); // else its timer holds the test open for 20 s
+  const found = await relayBytes.run(COMMUNITY_RELAY_BYTES, () => pool.querySync([bad, good], { kinds: [30001] }, { maxWait: 4_000 }));
+  pool.close([bad, good]);
+  assert.equal(found.length, 500);
+  assert.match(warnings.join(), new RegExp(`\\[server-nostr\\] closed ${bad.slice(5)}: more than ${COMMUNITY_RELAY_BYTES} bytes`));
 });
 
 test('the routes that open relays share one count per address, and refuse past it', async () => {
