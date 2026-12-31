@@ -120,10 +120,11 @@ and take effect on restart. Flip them **one at a time**, after reading the warni
   mode too (log mode has to know whether it would have refused in order to say so), so a blocking cache made
   every proxy request pay for a refresh in the mode that is supposed to change nothing. It now serves the
   stale set and refreshes behind the request.
-- **Before `RATE_LIMIT_MODE=enforce`, check the forwarded chain.** `clientIp` takes the **rightmost**
-  `x-forwarded-for` entry, correct for exactly one trusted hop — `stablekraft.app` answers
-  `server: railway-hikari` with nothing in front. Put a CDN there and every caller collapses into one
-  bucket and enforce refuses the world; the warn line prints the whole chain so that is visible.
+- **Before `RATE_LIMIT_MODE=enforce`, and after any change of `clientIp` or of what stands in front of the app, measure
+  on the live site.** `clientIp` takes `x-real-ip`, which Railway's edge writes. Until 2026-12-31 it took the
+  **rightmost** `x-forwarded-for` entry, and on the live site that is Railway's edge node, not the visitor: visitors on
+  one node shared a bucket. Unit tests and localhost cannot show this. How to measure: `docs/backend-guards.md`. The
+  warn line prints the address and the whole chain.
 - **Never fetch our own `/api/proxy-*` from the server.** The proxies exist for ONE reason — browsers
   enforce CORS and a page cannot read pixels off another origin — and a server-side fetch has no CORS to
   work around. `artwork-colors` did this, and the cost was not just double bytes and double latency on
