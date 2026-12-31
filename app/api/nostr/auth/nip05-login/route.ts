@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { usableRelays } from '@/lib/nostr/relay-address';
-import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, relayRequestBody, withRelayLimit } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { publicKeyToNpub } from '@/lib/nostr/keys';
 import { normalizePubkey } from '@/lib/nostr/normalize';
@@ -13,9 +13,10 @@ import { MAX_JSON_BYTES } from '@/lib/safe-fetch';
  * Login using NIP-05 identifier (read-only mode, no signature required)
  */
 export async function POST(request: NextRequest) {
-  const limited = limitRelayRequest(request.headers, 'auth/nip05-login');
-  if (limited) return limited;
+  return withRelayLimit(request.headers, 'auth/nip05-login', () => post(request));
+}
 
+async function post(request: NextRequest) {
   try {
     const body = await relayRequestBody(request);
     if (body instanceof NextResponse) return body;

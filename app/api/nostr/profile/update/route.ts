@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyEvent } from 'nostr-tools';
 import { Metadata } from 'nostr-tools/kinds';
-import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, relayRequestBody, withRelayLimit } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { requireUser } from '@/lib/auth/require-user';
@@ -13,9 +13,10 @@ import { requireUser } from '@/lib/auth/require-user';
  * Auto-normalizes pubkeys, fixes legacy DB entries, and ensures strict hex-only comparisons.
  */
 export async function POST(request: NextRequest) {
-  const limited = limitRelayRequest(request.headers, 'profile/update');
-  if (limited) return limited;
+  return withRelayLimit(request.headers, 'profile/update', () => post(request));
+}
 
+async function post(request: NextRequest) {
   try {
     const userId = requireUser(request, { write: true });
 

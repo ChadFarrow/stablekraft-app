@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, relayRequestBody, withRelayLimit } from '@/lib/nostr/server-client';
 import { noteRelays } from '@/lib/nostr/relay';
 import { verifyEvent } from 'nostr-tools';
 import { normalizePubkey } from '@/lib/nostr/normalize';
@@ -11,9 +11,10 @@ import { requireUser } from '@/lib/auth/require-user';
  * Share a track or album to Nostr using a signed kind-1 note.
  */
 export async function POST(request: NextRequest) {
-  const limited = limitRelayRequest(request.headers, 'share');
-  if (limited) return limited;
+  return withRelayLimit(request.headers, 'share', () => post(request));
+}
 
+async function post(request: NextRequest) {
   try {
     const userId = requireUser(request, { write: true });
     if (!userId) {

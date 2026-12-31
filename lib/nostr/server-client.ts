@@ -31,6 +31,7 @@
  */
 
 import { NextResponse } from 'next/server';
+import { clientIp } from '../rate-limit';
 import { createRouteLimiter, enforceRateLimit } from '../rate-limit-guard';
 import { NostrClient } from './client';
 import { readCappedText } from '../safe-fetch';
@@ -45,13 +46,36 @@ export const RELAY_REQUESTS_PER_MINUTE = 60;
 const relayRequests = createRouteLimiter(RELAY_REQUESTS_PER_MINUTE);
 
 /**
- * Before a route opens a relay: count the request, and log one past the limit.
- *
- * It refuses nothing, whatever `RATE_LIMIT_MODE` says, until a run on the live site has shown one count for each visitor
- * (`clientIp`).
+ * Requests of one address that may be open at the same time, all these routes together. Each one can hold a connection to
+ * 50 relays for some seconds. A page sends one.
  */
-export function limitRelayRequest(headers: Headers, label: string): NextResponse | null {
-  return enforceRateLimit(relayRequests, headers, label, 'log');
+export const RELAY_REQUESTS_AT_ONCE = 6;
+const openRequests = new Map<string, number>();
+
+/**
+ * Run the part of a route that opens relays, or give the 429 to return.
+ *
+ * It refuses also while `RATE_LIMIT_MODE` is `log`, as `/api/fetch-rss` does. That needs one count for each visitor
+ * (`clientIp`): measured on the live site on 2026-12-31, a change of that rule needs the same run again.
+ */
+export async function withRelayLimit<T>(headers: Headers, label: string, work: () => Promise<T>): Promise<T | NextResponse> {
+  const refused = enforceRateLimit(relayRequests, headers, label, 'enforce');
+  if (refused) return refused;
+
+  const ip = clientIp(headers);
+  const open = openRequests.get(ip) ?? 0;
+  if (open >= RELAY_REQUESTS_AT_ONCE) {
+    console.warn(`[rate-limit] refused ${label} ip=${ip}: ${open} requests are open`);
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: { 'Retry-After': '5' } });
+  }
+  openRequests.set(ip, open + 1);
+  try {
+    return await work();
+  } finally {
+    const left = openRequests.get(ip)! - 1;
+    if (left > 0) openRequests.set(ip, left);
+    else openRequests.delete(ip);
+  }
 }
 
 /**

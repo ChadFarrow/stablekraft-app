@@ -102,7 +102,7 @@ export const MAX_MESSAGE_BYTES = 1024 * 1024;
 export const RELAY_BYTES = 256 * 1024;
 
 /**
- * The same for the favorites of all users (1,277 events of about 0.7 KB on 2026-12-31, if one relay has them all) and
+ * The same for the favorites of all users (1,808 events of about 0.7 KB on 2026-12-31, if one relay has them all) and
  * for their profiles.
  */
 export const COMMUNITY_RELAY_BYTES = 3 * 1024 * 1024;
