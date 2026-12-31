@@ -11,8 +11,7 @@ import { withUserAgent } from './user-agent';
  * `response.text()` (PC20-Nostr survey, 2026-11-24). `safeFetch` checks the name and the
  * DNS answer of every hop; this adds ONE deadline over the whole fetch: the lookups, every
  * redirect hop and the body. `safeFetch`'s own timer stops when the headers arrive, so a
- * server that sends headers and then one byte a minute held the request for ever. Same
- * pattern as `withDeadline` in `app/api/admin/check-dead-feeds/route.ts`.
+ * server that sends headers and then one byte a minute held the request for ever.
  *
  * The returned Response is a drop-in for `fetch`'s: `ok`, `status`, `text()`,
  * `json()`. Its body is capped, so `text()` rejects past `maxBytes` instead of
@@ -79,11 +78,17 @@ export function loopbackEscapeAllowed(
   }
 }
 
-/** Pass the body through, erroring (and cancelling the upstream) past `maxBytes`. */
-function capBody(body: ReadableStream<Uint8Array>, maxBytes: number, url: string): ReadableStream<Uint8Array> {
+/** Pass the body through, erroring (and cancelling the upstream) past `maxBytes` or at the `deadline`. `ended`: all of it came. */
+function capBody(
+  body: ReadableStream<Uint8Array>, maxBytes: number, url: string, deadline: AbortSignal, ended: () => void
+): ReadableStream<Uint8Array> {
   let total = 0;
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
+      start(controller) {
+        deadline.addEventListener('abort', () => controller.error(deadline.reason), { once: true });
+      },
+      flush: ended,
       transform(chunk, controller) {
         total += chunk.byteLength;
         if (total > maxBytes) {
@@ -117,7 +122,15 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
     env = process.env,
   } = opts;
 
-  const deadline = AbortSignal.timeout(timeoutMs);
+  // The timer holds the controller. `AbortSignal.timeout` did not hold: `AbortSignal.any` below keeps its sources
+  // weakly, so Node could collect the signal while a body was open, and that read then had no end.
+  const late = new AbortController();
+  const deadline = late.signal;
+  const timer = setTimeout(
+    () => late.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), // the words of AbortSignal.timeout
+    timeoutMs
+  );
+  timer.unref();
   // `cache: 'no-store'`: on a cacheable fetch Next tees the body and buffers one copy
   // in full to store it, outside the cap.
   const withDeadline = (u: string, init?: RequestInit) =>
@@ -162,7 +175,7 @@ export async function fetchFeed(url: string, opts: FeedFetchOptions = {}): Promi
   }
 
   const body =
-    response.body && !NULL_BODY_STATUSES.has(response.status) ? capBody(response.body, maxBytes, url) : null;
+    response.body && !NULL_BODY_STATUSES.has(response.status) ? capBody(response.body, maxBytes, url, deadline, () => clearTimeout(timer)) : null;
   return Object.assign(
     new Response(body, {
       status: response.status,

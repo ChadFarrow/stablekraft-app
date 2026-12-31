@@ -33,7 +33,11 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   `POST /api/feeds`, `refresh-by-url`, `GET /api/music-tracks?feedUrl=` and `GET /api/generate-playlist-rss?feedUrl=`
   are open, and a feed names further URLs (`remoteItem`, `chapters`). `parseRSSFeed` used a bare `fetch` with an
   uncapped `text()` until 2026-11-24. `fetchFeed` is `safeFetch` (next bullet) plus ONE deadline over the lookups,
-  the hops and the body (`safeFetch`'s own timer stops at the headers) and a 12 MiB body cap. A refusal throws `FeedFetchError`, as a network failure makes `fetch` throw, so a
+  the hops and the body (`safeFetch`'s own timer stops at the headers) and a 12 MiB body cap. That deadline is
+  a `setTimeout` and ends the body stream itself: until 2026-12-31 it was `AbortSignal.timeout` inside `AbortSignal.any`,
+  which keeps its sources weakly, so after a run of the garbage collector a feed that never ended held its read for ever
+  (shown in Node alone; in the running server Next kept the signal, by luck). Do not use that pair for a body. On that day every good feed outside Wavlake (975) loaded in under 5 s; the limits are
+  10, 15 and 30 s. A refusal throws `FeedFetchError`, as a network failure makes `fetch` throw, so a
   swap is one line. `isSafePublicUrl` and the DNS check share one address list (`isPrivateIp`), which since the same
   day also refuses `[::ffff:7f00:1]`, `[::]`, `0/8`, `100.64/10` and `localhost.` for every route that uses the
   guard. It does not pin the checked address, so DNS rebinding still passes. About 25 older bare feed
@@ -53,7 +57,7 @@ Note: The rule that `isSafePublicUrl()` returns `{ ok, ... }` stayed in `CLAUDE.
   `readCappedArrayBuffer` add the size limit and a time limit for the body (30 s; 120 s for a catalogue GIF cover in
   `/api/gif-placeholder`). http stays allowed for feeds, covers and audio, because real ones still use it.
   A NIP-05 name (`/api/nostr/auth/nip05-login`) is looked up with `fetchFeed`: https only, 1 MiB, 10 s for all of it, and
-  10 s for the body with the timer of `readCappedText` (the deadline of `fetchFeed` can be lost while a body is open), redirects followed as before, and the name gives the host only, no path. `lib/open-route-fetch.test.ts` lists the
+  10 s for the body with the timer of `readCappedText`, redirects followed as before, and the name gives the host only, no path. `lib/open-route-fetch.test.ts` lists the
   open routes that may call `fetch` itself, with the fixed host of each: a new one fails it. A unit test needs no DNS:
   `scripts/loopback-only.cjs` answers the question of `safeFetch` with a public address and refuses the connection.
 - **Every server request to a Wavlake host goes through ONE gate, `lib/wavlake-gate.ts`** (2026-12-17).
