@@ -88,6 +88,28 @@ test('the socket connects to the addresses that were checked, with no second DNS
   }
 });
 
+test('a relay that never finishes the handshake is closed after 10 s, and the handshake names the app', async (t) => {
+  await installNodeWebSocket();
+  let asked = '';
+  const slow = net.createServer((socket) => {
+    t.after(() => socket.destroy());
+    socket.on('error', () => {});
+    socket.once('data', (data) => { asked = String(data); socket.write('HTTP/1.1 101 Switching'); });
+  });
+  await new Promise<void>((done) => slow.listen(0, '127.0.0.1', done));
+  t.after(() => slow.close());
+  const url = `ws://127.0.0.1:${(slow.address() as net.AddressInfo).port}`;
+  configure(url);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ws = new WebSocket(url);
+  while (!asked) await new Promise((next) => setImmediate(next));
+  assert.match(asked, /User-Agent: StableKraft\//i);
+  t.mock.timers.tick(9_999);
+  assert.equal(ws.readyState, WebSocket.CONNECTING);
+  t.mock.timers.tick(1);
+  assert.equal(ws.readyState, WebSocket.CLOSING);
+});
+
 test('every server socket asks the rule', async () => {
   await installNodeWebSocket();
   assert.throws(() => new WebSocket('ws://relay.example'), /Relay refused: not wss/);

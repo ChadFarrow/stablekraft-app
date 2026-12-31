@@ -73,12 +73,16 @@ import { useWebSocketImplementation as setCjsRelayWebSocket } from 'nostr-tools/
 import dns from 'node:dns';
 import type { LookupFunction } from 'node:net';
 import { isPrivateIp } from '../url-security';
+import { USER_AGENT } from '../user-agent';
 import { isConfiguredLocalRelay, relayRefusal } from './relay-address';
 
 let installed = false;
 
-/** A relay that does not finish the handshake in this time is closed, also when its caller gave up before. */
-const HANDSHAKE_TIMEOUT_MS = 10_000;
+/**
+ * A relay that is not open after this time is closed, also when its caller gave up before. Not `handshakeTimeout` of
+ * `ws`: that one counts silence, so a relay that sends a byte now and then never reaches it.
+ */
+const OPEN_TIMEOUT_MS = 10_000;
 
 /**
  * The DNS question of the connection itself: the socket gets only addresses that were checked here, so an answer
@@ -127,10 +131,12 @@ export async function installNodeWebSocket(): Promise<void> {
       const refusal = relayRefusal(String(url));
       if (refusal) throw new Error(`Relay refused: ${refusal}`);
       super(url, protocols, {
-        handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+        headers: { 'User-Agent': USER_AGENT },
         ...(isConfiguredLocalRelay(String(url)) ? {} : { lookup: publicLookup }),
       });
       this.on('error', () => {});
+      const limit = setTimeout(() => this.terminate(), OPEN_TIMEOUT_MS);
+      for (const end of ['open', 'close']) this.once(end, () => clearTimeout(limit));
     }
   }
 

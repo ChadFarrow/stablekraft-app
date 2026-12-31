@@ -26,7 +26,8 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
   only, a public host name (no IP address, no single label, no `.onion`), and no private address in the DNS answer.
   - **The socket itself asks the rule** (`SafeWebSocket` in `node-websocket.ts`), because every relay socket of the
     server goes through it: a new route or a new sweep has the rule without doing anything. Its `lookup` hands the
-    checked addresses to the connection, so there is no second DNS question whose answer nobody checked.
+    checked addresses to the connection, so there is no second DNS question whose answer nobody checked. A relay that is
+    not open after 10 s is closed (a timer: `handshakeTimeout` of `ws` counts silence only).
   - **A refused relay is left out, and the others still work.** The constructor throws, and nostr-tools counts that as a
     relay that did not connect. `usableRelays()` cleans a list before it is stored or opened: texts only, each once, 50
     at most. A NIP-05 file is free text from another host: before this, one entry that was not a text ended the sign-in
