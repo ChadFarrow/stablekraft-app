@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { verifyEvent } from 'nostr-tools';
 import { Metadata } from 'nostr-tools/kinds';
-import { connectServerNostrClient, limitRelayRequest } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { requireUser } from '@/lib/auth/require-user';
@@ -26,7 +26,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
+    const body = await relayRequestBody(request);
+    if (body instanceof NextResponse) return body;
     const {
       displayName,
       avatar,

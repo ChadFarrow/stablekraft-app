@@ -40,8 +40,15 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 - **The routes that open relays share a ceiling of 60 a minute per IP, and it ONLY LOGS, in both modes** (2026-12-31;
   `limitRelayRequest` in `lib/nostr/server-client.ts`, for `auth/me`, `auth/nip05-login`, `profile/update`, `follow`,
   `share`, `boost` and a `global-favorites` that has to ask the relays). It refused for a few minutes after its first
-  deploy: there one address had a count of its own on each edge node, so visitors who come in through the same node
-  share a count. It may refuse again when a run on the live site shows one count for each visitor; a run on localhost
-  cannot show that. Counted in a browser with 200 saved albums and 1,200 saved songs: a page load sends one such
+  deploy, when the count was still one for each edge node (next bullet). It may refuse again when a run on the live
+  site shows one count for each visitor. Counted in a browser with 200 saved albums and 1,200 saved songs: a page load sends one such
   request at most (`auth/me`, only for an account with no name), the Community tab one, and only when nothing is
-  cached; a boost, a follow and a sign-in are one each. The size of the library changes nothing. Pinned by `lib/nostr/relay-limits.test.ts`.
+  cached; a boost, a follow and a sign-in are one each. The size of the library changes nothing. Pinned by
+  `lib/nostr/relay-limits.test.ts`.
+- **A limit per caller counts on `clientIp()`: `x-real-ip`, which Railway's edge writes** (2026-12-31). Until then it was
+  the last entry of `x-forwarded-for`, "correct for one trusted hop". On the live site that chain is `<caller>, <edge
+  node>`, so the last entry is the node: callers on one node shared a count, and one caller had a count on each node. Unit
+  tests and localhost were green, because there the test writes the chain. **After a change of `clientIp`, or of what
+  stands in front of the app, measure on the live site:** more than one count's worth of quick GETs from one address give one
+  count over all nodes (the answer's `x-hikari-trace` names the node), and an own `X-Real-IP` or `X-Forwarded-For` in the
+  request gives no new one. The `[rate-limit]` log line shows the address and the chain.

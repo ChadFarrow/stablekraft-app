@@ -80,23 +80,28 @@ export class RateLimiter {
 /**
  * The caller's IP, as far as it can be trusted.
  *
- * `x-forwarded-for` is a comma-separated chain, appended to by each proxy:
- * `<client>, <proxy1>, <proxy2>`. The LEFTMOST entry is whatever the client
- * sent — it is client-controlled, so keying a limit on it lets one caller mint
- * unlimited buckets by varying the header. The RIGHTMOST entry is the one
- * written by the proxy closest to us, which the client cannot forge.
+ * Railway's edge writes the address it saw into `x-real-ip` (its docs name that
+ * header for this). It also writes `x-forwarded-for`, as `<caller>, <edge node>`:
+ * measured on the live site on 2026-12-31, the LAST entry is the edge node, so a
+ * limit on it counted per node and not per caller. A local run cannot show that.
  *
- * This assumes exactly one trusted proxy in front of the app (Railway's edge).
- * If a second is ever added, take the second-from-last instead.
+ * Without an edge (a local server) there is no `x-real-ip`. Then it is the LAST
+ * entry of the chain, which the nearest proxy wrote. The FIRST can be whatever the
+ * caller sent, and a limit on it gives a new count for each new value.
+ *
+ * With one more proxy in front of Railway, `x-real-ip` is that proxy. Then this
+ * rule must change, and be measured on the live site again.
  */
 export function clientIp(headers: Headers): string {
+  const real = headers.get('x-real-ip')?.trim();
+  if (real) return real;
   const forwarded = headers.get('x-forwarded-for');
   if (forwarded) {
     const parts = forwarded.split(',').map((p) => p.trim()).filter(Boolean);
     const last = parts[parts.length - 1];
     if (last) return last;
   }
-  return headers.get('x-real-ip')?.trim() || 'unknown';
+  return 'unknown';
 }
 
 /** Headers describing a refusal, for a 429 response. */

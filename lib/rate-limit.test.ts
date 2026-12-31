@@ -51,7 +51,15 @@ test('isLimited is check() as a boolean', () => {
 });
 
 // The reason clientIp exists.
-test('clientIp takes the LAST x-forwarded-for entry, not the spoofable first', () => {
+// On the live site x-forwarded-for is `<caller>, <edge node>` (measured 2026-12-31).
+test('one caller has one count on every edge node, and two callers on one node have two', () => {
+  const via = (caller: string, node: string) =>
+    clientIp(new Headers({ 'x-real-ip': caller, 'x-forwarded-for': `${caller}, ${node}` }));
+  assert.equal(via('203.0.113.9', '198.51.100.1'), via('203.0.113.9', '198.51.100.2'));
+  assert.notEqual(via('203.0.113.9', '198.51.100.1'), via('203.0.113.10', '198.51.100.1'));
+});
+
+test('with no x-real-ip, clientIp takes the LAST x-forwarded-for entry, not the spoofable first', () => {
   const headers = new Headers({ 'x-forwarded-for': '1.2.3.4, 203.0.113.9' });
   assert.equal(clientIp(headers), '203.0.113.9');
 });
