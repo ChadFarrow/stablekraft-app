@@ -198,6 +198,7 @@ async function main() {
   // and the local relay is where a publish can be tested at all. See
   // scripts/local-relay.mjs.
   const relays = relayAt === -1 ? getDefaultRelays() : [args[relayAt + 1]];
+  if (relayAt !== -1) process.env.NEXT_PUBLIC_NOSTR_RELAYS = relays[0]; // else relay-address.ts refuses a local one
 
   console.log('Favorites (kind 10333) — read-only smoke check (never publishes)');
   console.log(`relays: ${relays.join(', ')}`);

@@ -140,7 +140,6 @@ export async function POST(request: NextRequest) {
     try {
       const client = await connectServerNostrClient(sanitizedRelays, 'share');
       const results = await client.publish(event, {
-        relays: sanitizedRelays,
         waitForRelay: true,
       });
       await client.disconnect();

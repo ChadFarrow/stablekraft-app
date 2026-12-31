@@ -1,6 +1,6 @@
 # Server relay sockets: `ws`, Node 24 and a sweep that reached nobody
 
-Read before you edit `lib/nostr/server-client.ts` (`connectServerNostrClient()`), `lib/nostr/node-websocket.ts` (`installNodeWebSocket()`), `lib/nostr/community-favorites.ts` or `/api/nostr/global-favorites`, add a route under `app/api` that opens a relay, or change the `ws` dependency, `serverExternalPackages` in `next.config.js`, the Node version in the `Dockerfile` or `nostr-tools`.
+Read before you edit `lib/nostr/relay-address.ts` (which relay the server may open), `lib/nostr/server-client.ts` (`connectServerNostrClient()`), `lib/nostr/node-websocket.ts` (`installNodeWebSocket()`), `lib/nostr/community-favorites.ts` or `/api/nostr/global-favorites`, add a route under `app/api` that opens a relay, or change the `ws` dependency, `serverExternalPackages` in `next.config.js`, the Node version in the `Dockerfile` or `nostr-tools`.
 
 Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-12-05. An "above", "below" or "this file" here can name a paragraph that is now in `CLAUDE.md` or in another doc; the table in `CLAUDE.md` names every doc.
 
@@ -21,6 +21,22 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
   helpers do not survive the bundle, and every frame then throws `TypeError: b.mask is not a function` as an
   `uncaughtException`. Marking it external is also what traces it into `.next/standalone/node_modules` →
   `favorites`, `nostr-signer`.
+- **One rule says which relay the server may open: `lib/nostr/relay-address.ts`** (2026-12-31). The addresses come from
+  a request, a profile, a NIP-05 file or a saved list, so they get the host check that an outbound fetch has: `wss:`
+  only, a public host name (no IP address, no single label, no `.onion`), and no private address in the DNS answer.
+  - **The socket itself asks the rule** (`SafeWebSocket` in `node-websocket.ts`), because every relay socket of the
+    server goes through it: a new route or a new sweep has the rule without doing anything. Its `lookup` hands the
+    checked addresses to the connection, so there is no second DNS question whose answer nobody checked. A relay that is
+    not open after 10 s is closed (a timer: `handshakeTimeout` of `ws` counts silence only).
+  - **A refused relay is left out, and the others still work.** The constructor throws, and nostr-tools counts that as a
+    relay that did not connect. `usableRelays()` cleans a list before it is stored or opened: texts only, each once, 50
+    at most. A NIP-05 file is free text from another host: before this, one entry that was not a text ended the sign-in
+    with a 500, because Prisma refused the row. The rule refuses 8 of 160 saved entries (the copy of 2026-12-27), and no
+    account loses its whole list.
+  - **A route gives `publish()` no `relays` of its own**: `client.publish` connects to that list again, past the limit.
+    The client keeps the usable list. `server-client.test.ts` fails on a route that does.
+  - **A relay on this machine opens only when `NEXT_PUBLIC_NOSTR_RELAYS` names exactly that one** (scheme, host, port),
+    with no public relay beside it. A test that starts its own relay sets the variable.
 - **A relay sweep that reached nobody looks EXACTLY like one that found nothing.** `querySync` swallows a connect
   failure inside nostr-tools and resolves to `[]`, so a per-filter `catch` never fires and **nothing is logged** —
   the route answered `success: true`, `status: 'empty'`, zero people, in silence. Connectivity is a separate
@@ -37,9 +53,10 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
   (undici 7.30.1) fires one `error` and one `close` and stops. That is no reason to drop `ws` — nostr-tools still
   calls `close()` from `onerror`, so the fix lives in whichever undici the runtime ships, and `ws` is what makes
   every server socket behave the same on any Node. Node 24 is end-of-life 2028-04-30 → `nostr-signer`.
-- **A boost or share note goes to `noteRelays()` (`lib/nostr/relay.ts`), not to `getDefaultRelays()`** (2026-12-19): the
-  signer's own relays, the four default relays of all of Chad's apps, and Chad's own relay. Before that, a listener with
-  a relay list sent the note only there, and no other app could find it. The two lists stay apart: the app keeps the
-  favorites list and the wallet backup on `getDefaultRelays()` and reads them back. Fountain answers `CLOSED` for those
-  kinds, which `readReplaceableEvent` counts as silent: 2 s more per read, and an empty list that is never trusted. And
-  a relay that leaves that list keeps an old public favorites list that a later Private or Remove no longer reaches.
+- **A boost or share note goes to `noteRelays()` (`lib/nostr/relay.ts`), not to `getDefaultRelays()`** (2026-12-19):
+  the four default relays of all of Chad's apps, Chad's own relay, and then the signer's own relays (last, so the
+  limit of 50 cuts only the end of a very long own list). Before that, a listener with a relay list sent the note only
+  there, and no other app could find it. The two lists stay apart: the app keeps the favorites list and the wallet
+  backup on `getDefaultRelays()` and reads them back. Fountain answers `CLOSED` for those kinds, which
+  `readReplaceableEvent` counts as silent: 2 s more per read, and an empty list that is never trusted. And a relay
+  that leaves that list keeps an old public favorites list that a later Private or Remove no longer reaches.

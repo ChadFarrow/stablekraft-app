@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { usableRelays } from '@/lib/nostr/relay-address';
 import { connectServerNostrClient } from '@/lib/nostr/server-client';
 import { getDefaultRelays } from '@/lib/nostr/relay';
 import { publicKeyToNpub } from '@/lib/nostr/keys';
@@ -111,8 +112,8 @@ export async function POST(request: NextRequest) {
     const bio = profile?.about ?? null;
     const lightningAddress = profile?.lud16 ?? profile?.lud06 ?? null;
 
-    const nip05Relays = nip05Data.relays?.[hexPubkey] || [];
-    const relays = relayList.length > 0 ? relayList : nip05Relays;
+    // Whatever the file holds: an odd entry is left out, and never stops the sign-in.
+    const relays = usableRelays(relayList.length > 0 ? relayList : nip05Data.relays?.[hexPubkey]);
 
     // Look up or create the User row for this pubkey. Deliberately no UPDATE
     // path for an existing row — see the no-cookie note below. This handler

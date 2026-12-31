@@ -12,6 +12,7 @@ import {
   type FavoriteMatch,
 } from '@/lib/nostr/favorite-item-lookup';
 import { normalizePubkey } from '@/lib/nostr/normalize';
+import { usableRelays } from '@/lib/nostr/relay-address';
 import {
   isBlacklistedFeedId,
   isBlacklistedFeedUrl,
@@ -177,9 +178,8 @@ async function buildPeople(): Promise<{
   // Site users declare ~97 distinct relays between them, far more than we can query.
   // Rank by how many users publish to each so the cap keeps the well-shared ones;
   // buildCommunityRelays puts the defaults ahead of these regardless.
-  const userRelays = rankRelaysByPopularity(knownUsers.map((u) => u.relays)).filter(
-    (r) => !r.includes('.onion')
-  );
+  // A relay that the server may not open takes no place of the 20.
+  const userRelays = usableRelays(rankRelaysByPopularity(knownUsers.map((u) => u.relays)));
 
   // THE fix: scope the query to our users. Without `authors` this asked relays for the
   // newest kind-30001 events network-wide and our users never made the window.

@@ -126,7 +126,6 @@ export async function POST(request: NextRequest) {
       const client = await connectServerNostrClient(sanitizedRelays, 'boost');
 
       const results = await client.publish(noteEvent, {
-        relays: sanitizedRelays,
         waitForRelay: true,
       });
 

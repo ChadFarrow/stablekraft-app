@@ -110,7 +110,6 @@ export async function POST(request: NextRequest) {
 
       try {
         const publishResults = await client.publish(signedEvent, {
-          relays: relayUrls,
           waitForRelay: true,
         });
         published = publishResults.some((r) => r.status === 'fulfilled');

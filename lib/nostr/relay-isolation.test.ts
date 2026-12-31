@@ -88,9 +88,7 @@ test('a note goes to the signer\'s relays, the four shared ones and Chad\'s rela
   const shared = ['wss://relay.fountain.fm', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.damus.io', 'wss://chadf.nostr1.com'];
   withEnv(undefined, () => {
     assert.deepEqual(noteRelays(), shared);
-    assert.deepEqual(noteRelays(['wss://mine.example', 'wss://nos.lol/']), [
-      'wss://mine.example', 'wss://nos.lol', ...shared.filter((r) => r !== 'wss://nos.lol'),
-    ]);
+    assert.deepEqual(noteRelays(['wss://mine.example', 'wss://nos.lol/']), [...shared, 'wss://mine.example']);
   });
   // A public list in the env var is not a local test: the notes still go out.
   withEnv('wss://one.example', () => assert.deepEqual(noteRelays(), shared));

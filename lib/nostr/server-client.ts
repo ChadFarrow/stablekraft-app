@@ -32,9 +32,11 @@
 
 import { NostrClient } from './client';
 import { installNodeWebSocket } from './node-websocket';
+import { usableRelays } from './relay-address';
 
 /**
- * Install `ws`, construct a client for `relays`, and connect.
+ * Install `ws`, construct a client for the usable ones of `relays` (relay-address.ts), and connect.
+ * They are the client's own list: a route publishes with no `relays` option, so the limit holds there too.
  *
  * `label` names the caller in the warning when no relay answered. The caller
  * still owns the client: always `disconnect()` it when done.
@@ -45,7 +47,7 @@ export async function connectServerNostrClient(relays: string[], label: string):
   // Node 22 — unless `useWebSocketImplementation` has replaced it, which this does.
   await installNodeWebSocket();
 
-  const client = new NostrClient(relays);
+  const client = new NostrClient(usableRelays(relays));
   await client.connect();
 
   const reached = client.getConnectedRelays().length;

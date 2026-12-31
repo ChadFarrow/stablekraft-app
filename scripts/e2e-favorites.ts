@@ -103,6 +103,7 @@ async function main() {
   // Node 20 has no WebSocket global, Node 22's is undici's (which recurses on a
   // failed connect), and nostr-tools captures it at module load.
   await installNodeWebSocket();
+  process.env.NEXT_PUBLIC_NOSTR_RELAYS = RELAY; // a relay on this machine opens only when it is the configured one
 
   const sk = generateSecretKey();
   const pubkey = getPublicKey(sk);
