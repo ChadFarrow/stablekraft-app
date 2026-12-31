@@ -54,9 +54,9 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
     (`PRIVATE_PLAINTEXT_MAX`). The sweep reads 1,277 events of about 0.7 KB: under 1 MB, also from a relay that has them
     all. When the community is twice as large, look at the log and measure again.
   - **No compression** (`perMessageDeflate: false`), so the size on the wire is the size of the message.
-- **A route that opens relays starts with `limitRelayRequest()`** (`server-client.ts`, 2026-12-31): 60 requests a minute
-  from one address, all these routes together, then a 429 → `docs/backend-guards.md`. `server-client.test.ts` fails on a
-  route without it.
+- **A route that opens relays starts with `limitRelayRequest()`** (`server-client.ts`, 2026-12-31): it counts 60 requests a
+  minute from one address, all these routes together, and only logs past that → `docs/backend-guards.md`.
+  `server-client.test.ts` fails on a route without it.
 - **A relay sweep that reached nobody looks EXACTLY like one that found nothing.** `querySync` swallows a connect
   failure inside nostr-tools and resolves to `[]`, so a per-filter `catch` never fires and **nothing is logged** —
   the route answered `success: true`, `status: 'empty'`, zero people, in silence. Connectivity is a separate

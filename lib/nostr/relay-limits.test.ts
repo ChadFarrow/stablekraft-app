@@ -141,8 +141,9 @@ test('the community read takes in more, and an endless relay takes nothing from 
   assert.match(warnings.join(), new RegExp(`\\[server-nostr\\] closed ${bad.slice(5)}: more than ${COMMUNITY_RELAY_BYTES} bytes`));
 });
 
-test('the routes that open relays share one count per address, and refuse past it', async () => {
-  delete process.env.RATE_LIMIT_MODE; // the default: the other limits only log
+test('the routes that open relays share one count per address, and only log past it', async (t) => {
+  process.env.RATE_LIMIT_MODE = 'enforce'; // not even then: on the live site visitors can share a count
+  t.after(() => { delete process.env.RATE_LIMIT_MODE; });
   (prisma.user as any).findMany = async () => [];
   const routes = [
     [(await import('../../app/api/nostr/boost/route')).POST, 'POST'],
@@ -158,10 +159,14 @@ test('the routes that open relays share one count per address, and refuse past i
     const init = { method, headers: { 'x-forwarded-for': ip }, ...(method === 'POST' ? { body: '{}' } : {}) };
     return (await handler(new NextRequest(`http://localhost/${query}`, init))).status;
   };
-  for (let i = 0; i < RELAY_REQUESTS_PER_MINUTE; i++) assert.notEqual(await call(i, '198.51.100.20'), 429, `request ${i + 1}`);
+  const over = () => warnings.filter((line) => line.startsWith('[rate-limit]'));
+  for (let i = 0; i < RELAY_REQUESTS_PER_MINUTE; i++) await call(i, '198.51.100.20');
+  assert.deepEqual(over(), []);
   for (let i = 0; i < routes.length; i++) {
-    assert.equal(await call(i, '198.51.100.20'), 429, `route ${i} past the limit`);
-    assert.notEqual(await call(i, '198.51.100.21'), 429, `route ${i} for another address`);
+    assert.notEqual(await call(i, '198.51.100.20'), 429, `route ${i} past the limit`);
+    assert.equal(over().length, i + 1, `route ${i} logs one line past the limit`);
+    await call(i, '198.51.100.21');
+    assert.equal(over().length, i + 1, `route ${i} for another address`);
   }
 });
 
@@ -169,8 +174,10 @@ test('the community page from the cache opens no relay, so it does not count', a
   const { GET } = await import('../../app/api/nostr/global-favorites/route');
   const { setCommunityCacheEntry } = await import('../caches/community-favorites-cache');
   setCommunityCacheEntry({ status: 'empty', people: [], totals: {} }, Date.now());
+  warnings.length = 0;
   for (let i = 0; i < RELAY_REQUESTS_PER_MINUTE + 5; i++) {
     const res = await GET(new NextRequest('http://localhost/', { headers: { 'x-forwarded-for': '198.51.100.22' } }));
     assert.equal(res.status, 200);
   }
+  assert.equal(warnings.some((line) => line.startsWith('[rate-limit]')), false);
 });

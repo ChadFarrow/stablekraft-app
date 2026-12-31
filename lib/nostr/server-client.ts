@@ -44,13 +44,13 @@ export const RELAY_REQUESTS_PER_MINUTE = 60;
 const relayRequests = createRouteLimiter(RELAY_REQUESTS_PER_MINUTE);
 
 /**
- * Before a route opens a relay: the 429 to return, or null to carry on.
+ * Before a route opens a relay: count the request, and log one past the limit.
  *
- * It refuses also while `RATE_LIMIT_MODE` is `log`, as `/api/fetch-rss` does: one request is a connection to each relay
- * of a list, and no page comes near the number.
+ * It refuses nothing, whatever `RATE_LIMIT_MODE` says: on the live site several visitors can share one count (measured
+ * 2026-12-31). It may refuse again when the live site has one count for each visitor.
  */
 export function limitRelayRequest(headers: Headers, label: string): NextResponse | null {
-  return enforceRateLimit(relayRequests, headers, label, 'enforce');
+  return enforceRateLimit(relayRequests, headers, label, 'log');
 }
 
 /**
