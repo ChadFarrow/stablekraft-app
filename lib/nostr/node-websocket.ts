@@ -70,6 +70,7 @@
 // `next lint` in CI.
 import { useWebSocketImplementation as setCjsPoolWebSocket } from 'nostr-tools/pool';
 import { useWebSocketImplementation as setCjsRelayWebSocket } from 'nostr-tools/relay';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import dns from 'node:dns';
 import type { LookupFunction } from 'node:net';
 import { isPrivateIp } from '../url-security';
@@ -83,6 +84,31 @@ let installed = false;
  * `ws`: that one counts silence, so a relay that sends a byte now and then never reaches it.
  */
 const OPEN_TIMEOUT_MS = 10_000;
+
+/** `ws` reads on after a close until the relay answers it, 30 s by default. */
+const CLOSE_TIMEOUT_MS = 2_000;
+
+/**
+ * One message of a relay. Measured on 2026-12-31: the largest saved favorites list is 35 KB as an event, the longest
+ * feed as one list 65 KB, and the largest list that the app can write (PRIVATE_PLAINTEXT_MAX) 120 KB.
+ */
+export const MAX_MESSAGE_BYTES = 1024 * 1024;
+
+/**
+ * All that one relay sends on one connection, in bytes on the socket: a read takes in this for each relay at most, and
+ * no relay can use the share of another. A route reads one profile and one relay list, a few KB. It is also the most
+ * that we send in one message: a list that somebody signed goes to each relay as a copy.
+ */
+export const RELAY_BYTES = 256 * 1024;
+
+/**
+ * The same for the favorites of all users (1,277 events of about 0.7 KB on 2026-12-31, if one relay has them all) and
+ * for their profiles.
+ */
+export const COMMUNITY_RELAY_BYTES = 3 * 1024 * 1024;
+
+/** Another limit than RELAY_BYTES for the connections that are opened inside `run()`. */
+export const relayBytes = new AsyncLocalStorage<number>();
 
 /**
  * The DNS question of the connection itself: the socket gets only addresses that were checked here, so an answer
@@ -132,11 +158,48 @@ export async function installNodeWebSocket(): Promise<void> {
       if (refusal) throw new Error(`Relay refused: ${refusal}`);
       super(url, protocols, {
         headers: { 'User-Agent': USER_AGENT },
+        maxPayload: MAX_MESSAGE_BYTES,
+        // Not in @types/ws yet. `ws` keeps each piece of an unfinished message apart; 1 MiB is about 800 network packets.
+        ...{ closeTimeout: CLOSE_TIMEOUT_MS, maxBufferedChunks: 4_096, maxFragments: 1_024 },
+        // The size on the wire is then the size of the message.
+        perMessageDeflate: false,
         ...(isConfiguredLocalRelay(String(url)) ? {} : { lookup: publicLookup }),
       });
-      this.on('error', () => {});
+      this.on('error', (err: NodeJS.ErrnoException) => {
+        if (err.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') this.tooMuch(`a message over ${MAX_MESSAGE_BYTES} bytes`);
+        this.terminate(); // `ws` would read on until the relay answers the close
+      });
+      // On the socket and not on 'message': that one leaves out pings and unfinished messages, and what comes during
+      // the close counts too. Not before 'open': the first bytes would go to this listener and not to `ws`.
+      const most = relayBytes.getStore() ?? RELAY_BYTES;
+      let received = 0;
+      this.on('upgrade', ({ socket }) => {
+        const count = (chunk: Buffer) => {
+          received += chunk.length;
+          if (received <= most) return;
+          socket.off('data', count);
+          this.tooMuch(`more than ${most} bytes`);
+          this.terminate();
+        };
+        this.on('open', () => {
+          socket.on('data', count);
+          // `ws` would wait, with no timer, until the relay has read all that we sent.
+          socket.on('end', () => this.terminate());
+        });
+      });
       const limit = setTimeout(() => this.terminate(), OPEN_TIMEOUT_MS);
       for (const end of ['open', 'close']) this.once(end, () => clearTimeout(limit));
+    }
+
+    private tooMuch(what: string) {
+      console.warn(`[server-nostr] closed ${new URL(this.url).host}: ${what}`);
+    }
+
+    send(data: string, ...rest: any[]) {
+      if (Buffer.byteLength(data) <= RELAY_BYTES) return super.send(data, ...(rest as []));
+      // Not a throw: nostr-tools sends in a promise that nobody waits for.
+      this.tooMuch(`a message of ours over ${RELAY_BYTES} bytes`);
+      this.terminate();
     }
   }
 

@@ -30,9 +30,28 @@
  * looks exactly like one that found nothing.
  */
 
+import type { NextResponse } from 'next/server';
+import { createRouteLimiter, enforceRateLimit } from '../rate-limit-guard';
 import { NostrClient } from './client';
 import { installNodeWebSocket } from './node-websocket';
 import { usableRelays } from './relay-address';
+
+/**
+ * Requests that open relays, per address and minute, all routes together. A page load sends one at most (the profile of
+ * an account with no name), the Community tab one more, and each boost, share, follow or sign-in is one.
+ */
+export const RELAY_REQUESTS_PER_MINUTE = 60;
+const relayRequests = createRouteLimiter(RELAY_REQUESTS_PER_MINUTE);
+
+/**
+ * Before a route opens a relay: the 429 to return, or null to carry on.
+ *
+ * It refuses also while `RATE_LIMIT_MODE` is `log`, as `/api/fetch-rss` does: one request is a connection to each relay
+ * of a list, and no page comes near the number.
+ */
+export function limitRelayRequest(headers: Headers, label: string): NextResponse | null {
+  return enforceRateLimit(relayRequests, headers, label, 'enforce');
+}
 
 /**
  * Install `ws`, construct a client for the usable ones of `relays` (relay-address.ts), and connect.

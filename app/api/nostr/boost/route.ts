@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { connectServerNostrClient } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, limitRelayRequest } from '@/lib/nostr/server-client';
 import { noteRelays } from '@/lib/nostr/relay';
 import { verifyEvent } from 'nostr-tools';
 import { normalizePubkey } from '@/lib/nostr/normalize';
@@ -11,6 +11,9 @@ import { requireUser } from '@/lib/auth/require-user';
  * Post a boost to Nostr as a kind 1 note.
  */
 export async function POST(request: NextRequest) {
+  const limited = limitRelayRequest(request.headers, 'boost');
+  if (limited) return limited;
+
   try {
     const userId = requireUser(request, { write: true });
     if (!userId) {

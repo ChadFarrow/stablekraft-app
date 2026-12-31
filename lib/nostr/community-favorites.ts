@@ -1,6 +1,6 @@
 import type { Event, Filter } from 'nostr-tools';
 
-import { installNodeWebSocket } from './node-websocket';
+import { COMMUNITY_RELAY_BYTES, installNodeWebSocket, relayBytes } from './node-websocket';
 import { getDefaultRelays, filterReachableRelays } from './relay';
 import { publicKeyToNpub } from './keys';
 
@@ -393,12 +393,14 @@ export async function fetchCommunityFavorites(options: {
   try {
     // One querySync per filter, run concurrently. A filter that fails outright resolves
     // to [] rather than taking the others down with it.
-    const batches = await Promise.all(
-      buildFavoriteFilters(pubkeys).map((filter) =>
-        pool.querySync(relays, filter, { maxWait: timeout }).catch((error) => {
-          console.warn('⚠️ community-favorites: one filter failed:', error);
-          return [] as Event[];
-        })
+    const batches = await relayBytes.run(COMMUNITY_RELAY_BYTES, () =>
+      Promise.all(
+        buildFavoriteFilters(pubkeys).map((filter) =>
+          pool.querySync(relays, filter, { maxWait: timeout }).catch((error) => {
+            console.warn('⚠️ community-favorites: one filter failed:', error);
+            return [] as Event[];
+          })
+        )
       )
     );
     const events = batches.flat();
@@ -476,11 +478,13 @@ export async function fetchCommunityProfiles(
   const pool = new SimplePool();
 
   try {
-    const batches = await Promise.all(
-      chunkAuthors(pubkeys).map((authors) =>
-        pool
-          .querySync(relays, { kinds: [0], authors }, { maxWait: PROFILE_QUERY_TIMEOUT_MS })
-          .catch(() => [] as Event[])
+    const batches = await relayBytes.run(COMMUNITY_RELAY_BYTES, () =>
+      Promise.all(
+        chunkAuthors(pubkeys).map((authors) =>
+          pool
+            .querySync(relays, { kinds: [0], authors }, { maxWait: PROFILE_QUERY_TIMEOUT_MS })
+            .catch(() => [] as Event[])
+        )
       )
     );
     return pickLatestProfiles(batches.flat());

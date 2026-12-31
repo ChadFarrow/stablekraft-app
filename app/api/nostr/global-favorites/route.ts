@@ -13,6 +13,7 @@ import {
 } from '@/lib/nostr/favorite-item-lookup';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { usableRelays } from '@/lib/nostr/relay-address';
+import { limitRelayRequest } from '@/lib/nostr/server-client';
 import {
   isBlacklistedFeedId,
   isBlacklistedFeedUrl,
@@ -306,6 +307,8 @@ export async function GET(request: NextRequest) {
         console.warn('community-favorites: background refresh failed:', e)
       );
     } else {
+      const limited = limitRelayRequest(request.headers, 'global-favorites');
+      if (limited) return limited;
       payload = await refreshCommunityCache(buildPeople, storeIfUsable);
       served = 'fetched';
     }
