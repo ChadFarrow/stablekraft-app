@@ -115,7 +115,7 @@ npm run e2e:hydration            # no page is drawn twice because the script fil
                                  # build in .next-build
 npm run e2e:account-picture      # the account picture and the menu button stay in every frame while a signed-in person goes
                                  # through the pages, a loading page and a playlist that fails too; a dead picture, a new
-                                 # one, the sign-out, also while /favorites loads (the old account's list never shows) — LOCAL database, a production build in .next-build
+                                 # one, the sign-out, also while /favorites loads (NIP-05: its late answer is dropped) — LOCAL database, a production build in .next-build
 npm run e2e:keyboard             # the app by keys only and as a screen reader gets it (docs/accessibility.md): play a track, seek
                                  # in every player, open and close the full player and the wallet picker; names, landmarks,
                                  # zoom, contrast of the teal and of /library; Share floats over nothing and is whole on the album page;
