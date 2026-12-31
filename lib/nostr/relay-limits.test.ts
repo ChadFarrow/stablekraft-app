@@ -170,6 +170,31 @@ test('the routes that open relays share one count per address, and only log past
   }
 });
 
+test('a route that opens relays reads no request over what we send to a relay', async (t) => {
+  process.env.SESSION_SECRET = 'a-secret-for-this-test-only-0123456789';
+  t.after(() => { delete process.env.SESSION_SECRET; });
+  const { sessionCookie } = await import('../auth/require-user');
+  const cookie = sessionCookie('a'.repeat(64), true).split(';')[0];
+  for (const name of ['boost', 'share', 'follow', 'profile/update', 'auth/nip05-login']) {
+    const { POST } = await import(`../../app/api/nostr/${name}/route`);
+    let read = 0;
+    const post = async (bytes: number, headers = {}) => {
+      // In pieces, with no content-length, unless the caller names one.
+      const body = new ReadableStream({
+        pull(c) { if (read >= bytes) return c.close(); read += 65_536; c.enqueue(new Uint8Array(65_536).fill(32)); },
+      }, { highWaterMark: 0 });
+      return (await POST(new NextRequest('http://localhost/', { method: 'POST', headers: { cookie, ...headers }, body, duplex: 'half' } as any))).status;
+    };
+    assert.equal(await post(64 * RELAY_BYTES), 413, name);
+    assert.ok(read <= RELAY_BYTES + 2 * 65_536, `${name} read ${read} bytes`);
+    read = 0;
+    assert.equal(await post(64 * RELAY_BYTES, { 'content-length': String(64 * RELAY_BYTES) }), 413, name);
+    assert.ok(read <= 65_536, `${name} read ${read} bytes of a request that names its size`);
+    read = 0;
+    assert.notEqual(await post(RELAY_BYTES), 413, name);
+  }
+});
+
 test('the community page from the cache opens no relay, so it does not count', async () => {
   const { GET } = await import('../../app/api/nostr/global-favorites/route');
   const { setCommunityCacheEntry } = await import('../caches/community-favorites-cache');

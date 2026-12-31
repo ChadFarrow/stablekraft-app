@@ -30,10 +30,11 @@
  * looks exactly like one that found nothing.
  */
 
-import type { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { createRouteLimiter, enforceRateLimit } from '../rate-limit-guard';
 import { NostrClient } from './client';
-import { installNodeWebSocket } from './node-websocket';
+import { readCappedText } from '../safe-fetch';
+import { installNodeWebSocket, RELAY_BYTES } from './node-websocket';
 import { usableRelays } from './relay-address';
 
 /**
@@ -46,11 +47,21 @@ const relayRequests = createRouteLimiter(RELAY_REQUESTS_PER_MINUTE);
 /**
  * Before a route opens a relay: count the request, and log one past the limit.
  *
- * It refuses nothing, whatever `RATE_LIMIT_MODE` says: on the live site several visitors can share one count (measured
- * 2026-12-31). It may refuse again when the live site has one count for each visitor.
+ * It refuses nothing, whatever `RATE_LIMIT_MODE` says, until a run on the live site has shown one count for each visitor
+ * (`clientIp`).
  */
 export function limitRelayRequest(headers: Headers, label: string): NextResponse | null {
   return enforceRateLimit(relayRequests, headers, label, 'log');
+}
+
+/**
+ * The JSON body of a route that opens relays, or a 413 to return. An event goes to each relay as a copy of its own, so
+ * one over what we send to a relay stops here, before it is parsed.
+ */
+export async function relayRequestBody(request: Request): Promise<any> {
+  const text = await readCappedText(new Response(request.body, { headers: request.headers }), RELAY_BYTES);
+  if (text.ok) return JSON.parse(text.value);
+  return NextResponse.json({ success: false, error: 'Request too large' }, { status: 413 });
 }
 
 /**

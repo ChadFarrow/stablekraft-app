@@ -213,6 +213,7 @@ test('app/api opens relays only through connectServerNostrClient', () => {
     const source = readFileSync(new URL(file, root), 'utf8');
     if (/connectServerNostrClient\(|fetchCommunityFavorites\(/.test(source)) {
       assert.match(source, /= limitRelayRequest\(/, `${file} opens relays without the request limit`);
+      assert.doesNotMatch(source, /\b(request|req)\.json\(\)/, `${file} reads a body of any size — use relayRequestBody`);
     }
     assert.doesNotMatch(source, /\.publish\([^;]*\brelays\s*:/, `${file} gives publish() a list of its own — the client has the usable one`);
     assert.doesNotMatch(

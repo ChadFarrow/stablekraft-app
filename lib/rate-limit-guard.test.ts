@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { parseRateLimitMode, createRouteLimiter, enforceRateLimit } from './rate-limit-guard';
 
 function headersFor(ip: string): Headers {
-  // The RIGHTMOST x-forwarded-for entry is the one Railway's edge writes, which
-  // is what lib/rate-limit.ts keys on. The leftmost is client-controlled.
+  // With no x-real-ip (no edge in front), lib/rate-limit.ts keys on the RIGHTMOST
+  // x-forwarded-for entry. The leftmost is client-controlled.
   return new Headers({ 'x-forwarded-for': `1.2.3.4, ${ip}` });
 }
 

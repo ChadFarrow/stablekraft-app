@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { connectServerNostrClient, limitRelayRequest } from '@/lib/nostr/server-client';
+import { connectServerNostrClient, limitRelayRequest, relayRequestBody } from '@/lib/nostr/server-client';
 import { noteRelays } from '@/lib/nostr/relay';
 import { verifyEvent } from 'nostr-tools';
 import { normalizePubkey } from '@/lib/nostr/normalize';
@@ -23,7 +23,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
+    const body = await relayRequestBody(request);
+    if (body instanceof NextResponse) return body;
     const { trackId, feedId, amount, message, paymentHash, signedEvent } = body;
 
     if ((!trackId && !feedId) || !amount || typeof amount !== 'number' || amount <= 0) {

@@ -57,6 +57,9 @@ Note: "This file used to say" names `CLAUDE.md`. "The six routes above" are in t
 - **A route that opens relays starts with `limitRelayRequest()`** (`server-client.ts`, 2026-12-31): it counts 60 requests a
   minute from one address, all these routes together, and only logs past that → `docs/backend-guards.md`.
   `server-client.test.ts` fails on a route without it.
+- **It reads its body with `relayRequestBody()`**, never `request.json()`: a 413 past 256 KiB (`RELAY_BYTES`, what we send
+  to a relay), before the parse. An event goes to each relay as a copy of its own, so the limit in the socket acts too late
+  for a large one. The same test fails on a route that reads its body itself.
 - **A relay sweep that reached nobody looks EXACTLY like one that found nothing.** `querySync` swallows a connect
   failure inside nostr-tools and resolves to `[]`, so a per-filter `catch` never fires and **nothing is logged** —
   the route answered `success: true`, `status: 'empty'`, zero people, in silence. Connectivity is a separate
