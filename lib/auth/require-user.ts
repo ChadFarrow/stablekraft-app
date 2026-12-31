@@ -7,6 +7,7 @@ import {
   signSession,
   verifySession,
 } from './session';
+import { SIGNED_OUT_COOKIE } from './signed-out';
 
 let warnedNoSecret = false;
 
@@ -49,12 +50,14 @@ export function resolveUserId(
  * A page that shows nobody signed in names the browser (`x-session-id`) and no account.
  * Its request is for the browser, also while a session cookie is still there: the sign-out
  * request is on its way then, or it failed. The headers authorize nothing, they only refuse.
+ * A browser that signed out has no session at all until the next sign-in (signed-out.ts).
  */
 export function requireUser(
   request: NextRequest,
   opts: { write?: boolean } = {}
 ): string | null {
   if (request.headers.get('x-session-id') && !request.headers.get('x-nostr-user-id')) return null;
+  if (request.cookies.has(SIGNED_OUT_COOKIE)) return null;
 
   const secret = process.env.SESSION_SECRET;
 
@@ -122,9 +125,10 @@ export function sessionCookie(userId: string, proven: boolean): string {
   return attrs.join('; ');
 }
 
-export function clearSessionCookie(): string {
+/** A Set-Cookie value that deletes one of this app's cookies. */
+export function clearCookie(name: string): string {
   const attrs = [
-    `${SESSION_COOKIE_NAME}=`,
+    `${name}=`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -132,6 +136,16 @@ export function clearSessionCookie(): string {
   ];
   if (process.env.NODE_ENV === 'production') attrs.push('Secure');
   return attrs.join('; ');
+}
+
+/**
+ * A 403 when a page of another site sent this request, else null. For the sign-in and the
+ * sign-out: they read no cookie, so SameSite does not stop them, and their answer sets cookies.
+ * A browser without Sec-Fetch-Site (Safari before 16.4) is not judged.
+ */
+export function otherSiteResponse(request: NextRequest): NextResponse | null {
+  if (request.headers.get('sec-fetch-site') !== 'cross-site') return null;
+  return NextResponse.json({ success: false, error: 'Not allowed from another site' }, { status: 403 });
 }
 
 /** The 401 body the client recognises as "log in again". */

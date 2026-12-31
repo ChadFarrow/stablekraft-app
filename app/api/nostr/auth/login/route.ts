@@ -4,7 +4,9 @@ import { verifyEvent, getEventHash } from 'nostr-tools';
 import { getSessionIdFromRequest } from '@/lib/session-utils';
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { publicKeyToNpub } from '@/lib/nostr/keys';
-import { sessionCookie } from '@/lib/auth/require-user';
+import { ADMIN_COOKIE_NAME } from '@/lib/admin-session';
+import { clearCookie, otherSiteResponse, sessionCookie } from '@/lib/auth/require-user';
+import { SIGNED_OUT_COOKIE } from '@/lib/auth/signed-out';
 import {
   verifyChallenge,
   isCreatedAtAcceptable,
@@ -16,6 +18,9 @@ import {
  * Verifies a Nostr login event + syncs profile + ensures DB stores hex pubkeys.
  */
 export async function POST(request: NextRequest) {
+  const refused = otherSiteResponse(request);
+  if (refused) return refused;
+
   try {
     const body = await request.json();
 
@@ -272,7 +277,10 @@ export async function POST(request: NextRequest) {
     // This route verified a signed Nostr event above (getEventHash
     // reconstruction + verifyEvent), so the session is proven and may write.
     const cookie = sessionCookie(user.id, true);
-    if (cookie) response.headers.set('Set-Cookie', cookie);
+    if (cookie) response.headers.append('Set-Cookie', cookie);
+    // The sign-out before this may have failed: its mark goes now. An admin session that is
+    // still there goes with it: each sign-in starts without one.
+    for (const name of [SIGNED_OUT_COOKIE, ADMIN_COOKIE_NAME]) response.headers.append('Set-Cookie', clearCookie(name));
 
     return response;
   } catch (err: any) {
