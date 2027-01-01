@@ -143,7 +143,7 @@ async function restoreNIP46Connection(
       if (!signer.isAvailable()) {
         return {
           success: false,
-          error: `Signer not available after reconnection. Try "Reconnect signer" in the settings once more, or log out and sign in with your signer again. ${LOG_OUT_COST}`
+          error: `Signer not available after reconnection. Use "Reconnect signer" in the settings, or log out and sign in with your signer again. ${LOG_OUT_COST}`
         };
       }
     }
@@ -159,7 +159,7 @@ async function restoreNIP46Connection(
       console.warn('⚠️ NIP-46: Signer ping failed after restore:', pingMsg);
       return {
         success: false,
-        error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up, then try again.'
+        error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up.'
       };
     }
 
@@ -322,7 +322,7 @@ export async function verifyNIP46Connection(
     const detail = lastReauthError ? ` (${lastReauthError})` : '';
     return {
       success: false,
-      error: `Signer connection could not be re-established${detail}. The Nostr relay may be unreachable. Try "Reconnect signer" in the settings once more, or log out and sign in with your signer again. ${LOG_OUT_COST}`
+      error: `Signer connection could not be re-established${detail}. The Nostr relay may be unreachable. Use "Reconnect signer" in the settings, or log out and sign in with your signer again. ${LOG_OUT_COST}`
     };
   }
 
@@ -352,7 +352,7 @@ export async function verifyNIP46Connection(
     console.warn('⚠️ NIP-46: Signer ping failed during verify:', pingMsg);
     return {
       success: false,
-      error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up, then try again.'
+      error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up.'
     };
   }
 

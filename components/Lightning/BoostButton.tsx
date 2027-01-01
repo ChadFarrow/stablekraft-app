@@ -866,7 +866,7 @@ export function BoostButton({
                   } catch (pingErr) {
                     const pingMsg = pingErr instanceof Error ? pingErr.message : String(pingErr);
                     console.warn('⚠️ Boost: Signer ping failed, skipping signEvent:', pingMsg);
-                    throw new Error('Signer unreachable. Open your signer app (Primal/Amber) and try again.');
+                    throw new Error('Signer unreachable. Open your signer app (Primal/Amber) before your next boost');
                   }
                 }
               }
@@ -912,7 +912,7 @@ export function BoostButton({
               }
               setNostrStatus('failed');
 
-              // The boost is paid here, so no text may ask for it again.
+              // The boost is paid here: speak of the next one.
               // For NIP-46, surface a one-tap Reconnect action so the user doesn't
               // have to walk to Settings → Reconnect signer themselves.
               if (signerType === 'nip46' || signerType === 'nsecbunker') {
@@ -927,9 +927,9 @@ export function BoostButton({
                         const result = await reconnectSignerManually();
                         toast.dismiss(reconnectToastId);
                         if (result.success) {
-                          toast.success('Signer reconnected for your next boost. This one is already sent.');
+                          toast.success('Signer reconnected for your next boost. This one is already paid.');
                         } else {
-                          toast.error(result.error || `Reconnect failed. Try "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
+                          toast.error(result.error || `Reconnect failed. Use "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
                         }
                       } catch (err) {
                         toast.dismiss(reconnectToastId);
@@ -1826,7 +1826,8 @@ export function BoostButton({
                   )}
                   {nostrStatus === 'failed' && nostrError && (
                     <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
-                      <div className="font-semibold mb-1">⚠️ Boost payment succeeded, but Nostr posting failed:</div>
+                      {/* The error can come from a signer or a relay and say "try again": this line is why nobody pays twice. */}
+                      <div className="font-semibold mb-1">⚠️ Your boost is paid, but the Nostr note failed. Do not send the boost again.</div>
                       <div>{nostrError}</div>
                       {/* An error that asks for a log-out says all that is needed. */}
                       {!nostrError.includes(LOG_OUT_COST) && (

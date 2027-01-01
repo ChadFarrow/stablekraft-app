@@ -159,9 +159,13 @@ test('each text that sends a person to the log-out says that it disconnects the 
   assert.ok(found.length >= 9, `the scan finds the texts: ${found.join(', ')}`);
 });
 
-test('after a paid boost whose note failed, no text asks for the boost again', () => {
+test('after a paid boost whose note failed, the box says not to send it again, and our own texts do not ask for it', () => {
   const source = readFileSync('components/Lightning/BoostButton.tsx', 'utf8');
+  assert.match(source, /nostrStatus === 'failed' && nostrError && \([\s\S]{0,400}Do not send the boost again\.<\/div>\s*<div>\{nostrError\}/);
   const afterThePayment = source.slice(source.indexOf("setNostrStatus('connecting')"), source.lastIndexOf("setNostrStatus('failed')"));
   assert.ok(afterThePayment.length > 5_000, 'the part that posts the note is found');
-  assert.doesNotMatch(afterThePayment, /(set\w+Error|toast\.\w+)\([^\n]*try (the boost |it |that )?again/i);
+  // `ensureSignerAvailable` answers with the texts of the second file.
+  for (const text of [afterThePayment, readFileSync('lib/nostr/signer-reconnect.ts', 'utf8')]) {
+    assert.doesNotMatch(text, /(Error\(|toast\.\w+\(|error: )[^\n]*try (the boost |it |that )?again/i);
+  }
 });
