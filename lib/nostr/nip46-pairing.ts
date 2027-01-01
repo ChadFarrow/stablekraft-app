@@ -16,6 +16,7 @@
  */
 
 import { nip44, type Event } from 'nostr-tools';
+import { LOG_OUT_COST } from '../auth/browser-account';
 import { hexToBytes } from './keys';
 import type { NIP46Connection } from './nip46-storage';
 import { SIGN_IN_AGAIN } from './signer-sign-in';
@@ -97,7 +98,7 @@ export class SignerKeyError extends WrongSignerError {
 /** The signer of a saved sign-in now holds another account than the one that is signed in. */
 export class SignerAccountError extends WrongSignerError {
   constructor() {
-    super('Your signer app now uses another account. Choose the account of this sign-in there, or sign out and sign in again.');
+    super(`Your signer app now uses another account. Choose the account of this sign-in there, or log out and sign in again. ${LOG_OUT_COST}`);
   }
 }
 

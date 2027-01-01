@@ -2555,7 +2555,7 @@ async function usedSigner(browser: Browser, nak?: string) {
   await p.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
   await p.pass(3000);
   await p.evaluate(`__sk.click('${RECONNECT}')`);
-  const message = `document.body.innerText.includes(${JSON.stringify(`${ENDED} Log out, then sign in with your signer again. That also disconnects your wallet`)})`;
+  const message = `document.body.innerText.includes(${JSON.stringify(`${ENDED} Log out, then sign in with your signer again. A log-out also disconnects your wallet`)})`;
   const said = await p.waitFor(message, 40000, 'the message').then(() => true, () => false);
   // How long it stays, in the page's own time: a skip takes real time too, and five parts share this machine.
   await p.evaluate(`(() => { const from = Date.now(); const look = setInterval(() => { if (${message}) return; clearInterval(look); window.__stayed = Date.now() - from; }, 100); })()`);

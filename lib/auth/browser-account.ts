@@ -33,6 +33,9 @@ const OF_THE_ACCOUNT = [...OF_THE_WALLET, 'wallet_manually_disconnected', 'user_
 /** The answer of a payment that a tab did not start, because of a sign-out or another account in another tab. */
 export const ACCOUNT_CHANGED_ERROR = 'Not sent: somebody signed out, or another account signed in, on this browser.';
 
+/** Ends each text that sends a person to the log-out. First name what helps without one: a retry, or "Reconnect signer". */
+export const LOG_OUT_COST = 'A log-out also disconnects your wallet, so connect it again if it does not come back.';
+
 /** The account of this page load, and the sign-out before it. */
 let ours: string | null = null;
 let signOut: string | null = null;

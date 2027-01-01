@@ -3,6 +3,7 @@
  * Handles restoring NIP-46/NIP-55 connections when signer becomes unavailable
  */
 
+import { LOG_OUT_COST } from '../auth/browser-account';
 import { WrongSignerError } from './nip46-pairing';
 import { normalizePubkey } from './normalize';
 import { getUnifiedSigner } from './signer';
@@ -18,7 +19,7 @@ export interface ReconnectResult {
 }
 
 const CONNECTION_ENDED =
-  'Your signer is no longer connected. A connection ends after 7 days without use. Log out, then sign in with your signer again. That also disconnects your wallet, so connect it again if it does not come back.';
+  `Your signer is no longer connected. A connection ends after 7 days without use. Log out, then sign in with your signer again. ${LOG_OUT_COST}`;
 
 /**
  * Get current user's pubkey from localStorage
@@ -87,7 +88,7 @@ async function restoreNIP46Connection(
       console.warn('⚠️ Stored connection is for different user. Cannot restore.');
       return {
         success: false,
-        error: 'Connection mismatch: Please log out and reconnect your signer.'
+        error: `The saved signer belongs to another account. Log out, then sign in with your signer again. ${LOG_OUT_COST}`
       };
     }
 
@@ -142,7 +143,7 @@ async function restoreNIP46Connection(
       if (!signer.isAvailable()) {
         return {
           success: false,
-          error: 'Signer not available after reconnection. Please try logging out and reconnecting your signer.'
+          error: `Signer not available after reconnection. Use "Reconnect signer" in the settings, or log out and sign in with your signer again. ${LOG_OUT_COST}`
         };
       }
     }
@@ -158,7 +159,7 @@ async function restoreNIP46Connection(
       console.warn('⚠️ NIP-46: Signer ping failed after restore:', pingMsg);
       return {
         success: false,
-        error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up, then try again.'
+        error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up.'
       };
     }
 
@@ -229,7 +230,7 @@ async function restoreNIP55Connection(
       console.warn('⚠️ NIP-55 is not supported on iOS Safari.');
       return {
         success: false,
-        error: 'NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect).'
+        error: `NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect). ${LOG_OUT_COST}`
       };
     }
 
@@ -247,7 +248,7 @@ async function restoreNIP55Connection(
     if (errorMessage.includes('iOS') || errorMessage.includes('not supported')) {
       return {
         success: false,
-        error: 'NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect).'
+        error: `NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect). ${LOG_OUT_COST}`
       };
     }
 
@@ -321,7 +322,7 @@ export async function verifyNIP46Connection(
     const detail = lastReauthError ? ` (${lastReauthError})` : '';
     return {
       success: false,
-      error: `Signer connection could not be re-established${detail}. The Nostr relay may be unreachable — please try again, or log out and reconnect your signer.`
+      error: `Signer connection could not be re-established${detail}. The Nostr relay may be unreachable. Use "Reconnect signer" in the settings, or log out and sign in with your signer again. ${LOG_OUT_COST}`
     };
   }
 
@@ -351,7 +352,7 @@ export async function verifyNIP46Connection(
     console.warn('⚠️ NIP-46: Signer ping failed during verify:', pingMsg);
     return {
       success: false,
-      error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up, then try again.'
+      error: 'Signer not responding. Open your signer app (Primal/Amber) to wake it up.'
     };
   }
 
