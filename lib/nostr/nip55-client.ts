@@ -190,7 +190,7 @@ export class NIP55Client {
         clearTimeout(warningTimeout);
         this.pendingSignatures.delete(requestId);
         sessionStorage.removeItem(`nip55_pending_${requestId}`);
-        reject(new Error('NIP-55 signature request timed out after 90 seconds. Please ensure your Android signer app is open and try again.'));
+        reject(new Error('NIP-55 signature request timed out after 90 seconds. Check that your Android signer app is open.'));
       }, 90000); // Increased to 90 seconds to match NIP-46
 
       // Store timeouts for cleanup
@@ -306,7 +306,7 @@ export class NIP55Client {
       const timeout = setTimeout(() => {
         clearTimeout(warningTimeout);
         this.pendingSignatures.delete(requestId);
-        reject(new Error('NIP-55 signature request timed out after 90 seconds. Please ensure your Android signer app is open and try again.'));
+        reject(new Error('NIP-55 signature request timed out after 90 seconds. Check that your Android signer app is open.'));
       }, 90000); // Increased to 90 seconds to match NIP-46
 
       // Store timeouts for cleanup

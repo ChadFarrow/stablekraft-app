@@ -14,6 +14,7 @@
  */
 
 import { nip44 } from 'nostr-tools';
+import { LOG_OUT_COST } from '../auth/browser-account';
 
 /** strfry's default `maxEventSize`. */
 export const DEFAULT_RELAY_MAX_EVENT = 65536;
@@ -100,7 +101,7 @@ export function refusedRequestError(reasons: string[], signerRelays: number): Si
   if (tooLarge.length > 0 && tooLarge.length >= signerRelays) {
     return new SignerRequestError(
       'too-large',
-      `The request is too large for the relay your signer uses (${tooLarge[0]}). Sign in again with your signer to use a relay that takes it.`,
+      `The request is too large for the relay your signer uses (${tooLarge[0]}). Log out and sign in again with your signer to use a relay that takes it. ${LOG_OUT_COST}`,
     );
   }
   return new SignerRequestError(

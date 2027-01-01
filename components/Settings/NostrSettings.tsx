@@ -10,6 +10,7 @@ import FavoritesPrivacyControl from '@/components/favorites/FavoritesPrivacyCont
 import { useRouter } from 'next/navigation';
 import { toast } from '@/components/Toast';
 import { LOG_OUT_COST } from '@/lib/auth/browser-account';
+import { canReconnectSigner } from '@/lib/nostr/note-failure';
 
 // Lazy load LoginModal
 const LoginModal = dynamic(() => import('@/components/Nostr/LoginModal'), {
@@ -32,7 +33,7 @@ export default function NostrSettings() {
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [isReconnecting, setIsReconnecting] = useState(false);
 
-  const canReconnect = user?.loginType === 'nip46' || user?.loginType === 'nsecbunker';
+  const canReconnect = canReconnectSigner(user?.loginType);
 
   const handleNip38Toggle = () => {
     updateSettings({ nip38AutoStatus: !settings.nip38AutoStatus });

@@ -1666,7 +1666,7 @@ export class NIP46Client {
       // Better to fail fast with a clear error so the user sees it immediately.
       const errorMsg = err instanceof Error ? err.message : String(err);
       console.error('❌ NIP-46: Relay reconnection failed in ensureSubscription:', errorMsg);
-      throw new Error(`Relay connection lost and reconnection failed: ${errorMsg}. Please try again.`);
+      throw new Error(`Relay connection lost and reconnection failed: ${errorMsg}`);
     }
   }
 

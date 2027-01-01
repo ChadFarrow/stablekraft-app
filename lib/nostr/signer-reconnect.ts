@@ -460,7 +460,7 @@ export async function ensureSignerAvailable(): Promise<ReconnectResult> {
           // Return error for NIP-05 users without NIP-07 extension
           return {
             success: false,
-            error: 'No NIP-07 extension found. Install a Nostr browser extension (Primal, Alby, nos2x) to post to Nostr, or log in with NIP-46 (Amber).'
+            error: `No NIP-07 extension found. Install a Nostr browser extension (Primal, Alby, nos2x) to post to Nostr, or log out and sign in with a signer app (Amber). ${LOG_OUT_COST}`
           };
         }
       } catch (error) {

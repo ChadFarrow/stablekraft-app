@@ -15,6 +15,7 @@ import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { hasUnknownPaymentOutcome, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { payPlatformFee, type FeeOutcome } from '@/lib/lightning/platform-fee';
 import { isStillOurAccount, LOG_OUT_COST } from '@/lib/auth/browser-account';
+import { canReconnectSigner, noteFailureText, PAID_NOTE_PROBLEM } from '@/lib/nostr/note-failure';
 import { withTimeLimit } from '@/lib/time-limit';
 import { boostResultLine, type BoostResultLine } from '@/lib/lightning/boost-result-line';
 import { fundingFromJson } from '@/lib/podcast-funding';
@@ -431,9 +432,10 @@ export function BoostButton({
     const attempt = ++attemptRef.current;
     const isCurrent = () => attemptRef.current === attempt;
     // The note's result, for this send only. With the sheet gone, a note that failed gets a toast.
-    const setNostrError = (text: string | null) => {
+    const setNostrError = (reason: string | null) => {
+      const text = reason === null ? null : noteFailureText(reason);
       if (isCurrent()) applyNostrError(text);
-      if (text && !(isCurrent() && sheetOpenRef.current)) toast.warning(`Boost sent, but not posted to Nostr: ${text}`);
+      if (text && !(isCurrent() && sheetOpenRef.current)) toast.warning(`${PAID_NOTE_PROBLEM} ${text}`, { duration: 20_000 });
     };
     const setNostrStatus: typeof applyNostrStatus = (status) => {
       if (isCurrent()) applyNostrStatus(status);
@@ -625,7 +627,7 @@ export function BoostButton({
 
             if (!reconnectResult.success) {
               console.error('❌ Boost: Signer not available:', reconnectResult.error);
-              setNostrError(reconnectResult.error || 'Signer not available. Please try reconnecting.');
+              setNostrError(reconnectResult.error || 'Signer not available.');
               setNostrStatus('failed');
               // Don't return - let execution continue to auto-close the modal
               // Payment already succeeded, Nostr posting is secondary
@@ -906,9 +908,9 @@ export function BoostButton({
               if (errorMessage.includes('timeout')) {
                 setNostrError('Your signer did not answer in time. Open your signer app before your next boost.');
               } else if (errorMessage.includes('not available') || errorMessage.includes('disconnected')) {
-                setNostrError('Connection lost. Please try reconnecting your signer.');
+                setNostrError('The connection to your signer is lost.');
               } else {
-                setNostrError(`Signing failed: ${errorMessage}. Please try reconnecting your signer.`);
+                setNostrError(`Signing failed: ${errorMessage}`);
               }
               setNostrStatus('failed');
 
@@ -929,12 +931,12 @@ export function BoostButton({
                         if (result.success) {
                           toast.success('Signer reconnected for your next boost. This one is already paid.');
                         } else {
-                          toast.error(result.error || `Reconnect failed. Use "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
+                          toast.error(noteFailureText(result.error || `Reconnect failed. Use "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`), { duration: 15_000 });
                         }
                       } catch (err) {
                         toast.dismiss(reconnectToastId);
                         const msg = err instanceof Error ? err.message : String(err);
-                        toast.error(`Reconnect failed: ${msg}`);
+                        toast.error(noteFailureText(`Reconnect failed: ${msg}`));
                       }
                     },
                   },
@@ -1009,7 +1011,7 @@ export function BoostButton({
                 error: errorData.error || 'Unknown error',
                 errorData,
               });
-              setNostrError(errorData.error || `API error: ${zapResponse.statusText}`);
+              setNostrError(errorData.error || `The server answered ${zapResponse.status}.`);
               setNostrStatus('failed');
             }
             } // end if (signedEvent)
@@ -1030,7 +1032,7 @@ export function BoostButton({
             } else if (errorMessage.includes('No signer available')) {
               setNostrError('No Nostr signer available. Please connect a Nostr wallet (NIP-07 extension, NIP-46, or NIP-55).');
             } else {
-              setNostrError(`Failed to post to Nostr: ${errorMessage}. Please try reconnecting your signer.`);
+              setNostrError(errorMessage);
             }
             setNostrStatus('failed');
 
@@ -1810,8 +1812,9 @@ export function BoostButton({
               )}
 
               {/* Nostr Status */}
-              {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && (
-                <>
+              {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && nostrStatus !== 'idle' && (
+                // One live region from the first step on: a screen reader reads what changes in it, not one that comes with its text.
+                <div role="status">
                   {(nostrStatus === 'connecting' || nostrStatus === 'signing') && (
                     <div className="p-3 bg-blue-900/50 border border-blue-700 rounded-lg text-blue-200 text-sm flex items-center gap-2">
                       <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
@@ -1826,18 +1829,17 @@ export function BoostButton({
                   )}
                   {nostrStatus === 'failed' && nostrError && (
                     <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
-                      {/* The error can come from a signer or a relay and say "try again": this line is why nobody pays twice. */}
-                      <div className="font-semibold mb-1">⚠️ Your boost is paid, but the Nostr note failed. Do not send the boost again.</div>
+                      <div className="font-semibold mb-1">⚠️ {PAID_NOTE_PROBLEM}</div>
                       <div>{nostrError}</div>
                       {/* An error that asks for a log-out says all that is needed. */}
-                      {!nostrError.includes(LOG_OUT_COST) && (
+                      {canReconnectSigner(nostrUser?.loginType) && !nostrError.includes(LOG_OUT_COST) && (
                         <div className="mt-2 text-xs text-yellow-300/80">
-                          Tip: If you use a remote signer, &quot;Reconnect signer&quot; in the settings can restore the connection.
+                          Tip: &quot;Reconnect signer&quot; in the settings can restore the connection.
                         </div>
                       )}
                     </div>
                   )}
-                </>
+                </div>
               )}
 
               {/* Keysend Warning - show when wallet is connected but doesn't support keysend */}

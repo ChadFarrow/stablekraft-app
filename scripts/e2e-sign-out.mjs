@@ -28,12 +28,14 @@
  *   older    a browser from before it kept whose wallet it holds: the same, by the signer that signed in there last
  *   remote   the other person signs in with a remote signer (bunker://): the same
  *   nip05    the other person signs in with a NIP-05 address, which has no signer: the same
+ *   note     a paid boost whose Nostr note fails, with a remote signer that sleeps or refuses: the sheet, and the message of a
+ *            closed sheet, say first that the boost is paid; "Reconnect" speaks of the next boost; nothing is paid twice
  *
  * The browser is Chrome, on a PRODUCTION build and with nothing beyond this machine. Every key is made here.
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
  * Needs a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none answers), Chrome
  * (CHROME_PATH), openssl, and the ports E2E_PORT (4060) to E2E_PORT + 2. The wallets and the remote signer are stand-ins on
- * the last one: nothing is paid. E2E_LANES=list,next runs only those.
+ * the last one: nothing is paid. E2E_LANES=list,next runs only those; E2E_SCREENS=<folder> keeps pictures of `note`.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -119,12 +121,13 @@ function makeWallet() {
   wallets.set(getPublicKey(sk), me);
   return me;
 }
-/** A remote signer that holds the key of an account. */
+/** A remote signer that holds the key of an account. `mood`: 'sleeps' answers nothing, 'refuses' signs nothing; `hold` keeps that answer back. */
 const signers = new Map();
 function makeSigner(userSk) {
   const [sk, secret] = [generateSecretKey(), crypto.randomBytes(8).toString('hex')];
-  signers.set(getPublicKey(sk), { sk, userSk });
-  return `bunker://${getPublicKey(sk)}?relay=${encodeURIComponent(SIGNER)}&secret=${secret}`;
+  const me = { sk, userSk, mood: '', hold: null, heard: [], link: `bunker://${getPublicKey(sk)}?relay=${encodeURIComponent(SIGNER)}&secret=${secret}` };
+  signers.set(getPublicKey(sk), me);
+  return me;
 }
 /** The relay of both: it answers each request as the wallet or the signer that it is for. */
 function serveRelay(ws) {
@@ -146,10 +149,13 @@ function serveRelay(ws) {
     send('OK', a.id, true, '');
     const to = a.tags.find((t) => t[0] === 'p')?.[1];
     const signer = a.kind === 24133 && signers.get(to);
+    if (signer?.mood === 'sleeps') return;
     if (signer) {
       const key = nip44.getConversationKey(signer.sk, a.pubkey);
       const { id, method, params } = JSON.parse(nip44.decrypt(a.content, key));
-      const result = { connect: () => 'ack', ping: () => 'pong', get_public_key: () => getPublicKey(signer.userSk), sign_event: () => JSON.stringify(finalizeEvent(JSON.parse(params[0]), signer.userSk)) }[method]?.();
+      signer.heard.push(method);
+      if (method === 'sign_event') await signer.hold;
+      const result = { connect: () => 'ack', ping: () => 'pong', get_public_key: () => getPublicKey(signer.userSk), sign_event: () => signer.mood !== 'refuses' && JSON.stringify(finalizeEvent(JSON.parse(params[0]), signer.userSk)) }[method]?.();
       const content = nip44.encrypt(JSON.stringify(result ? { id, result } : { id, error: `unsupported: ${method}` }), key);
       const event = finalizeEvent({ kind: 24133, created_at: now(), tags: [['p', a.pubkey]], content }, signer.sk);
       for (const sub of subs.get(a.pubkey) ?? []) send('EVENT', sub, event);
@@ -573,7 +579,67 @@ const LANES = {
     const asked = await hear(t, wallet, 0);
     t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
   },
-  remote: (t) => otherWay(t, 'Bunker URI', makeSigner(t.two.sk)),
+  remote: (t) => otherWay(t, 'Bunker URI', makeSigner(t.two.sk).link),
+  note: async (t) => {
+    const PAID = 'Your boost is paid. Do not send it again. Problem with the Nostr note:';
+    const signer = makeSigner(t.two.sk);
+    await t.open('/about');
+    await t.signOut();
+    await signsIn(t, t.two, 'Person Two', 'Bunker URI', signer.link);
+    const wallet = await withWallet(t);
+    const SHEET = '[role="dialog"][aria-labelledby="sk-boost-title"]';
+    const said = (sel = 'body') => t.page.evaluate((s) => (document.querySelector(s)?.innerText ?? '').replace(/\s+/g, ' '), sel);
+    const hears = (text, sel, ms = 30_000) => until(async () => (await said(sel)).includes(text), ms);
+    const picture = async (name) => { if (process.env.E2E_SCREENS) await t.page.screenshot({ path: path.join(process.env.E2E_SCREENS, `${name}.png`) }); };
+    /** 77 sats by hand: 3 payments. */
+    const boost = async (mood) => {
+      const before = wallet.asked.length;
+      signer.mood = mood;
+      await until(() => t.page.evaluate(() => { const b = [...document.querySelectorAll('button[title="Send a boost"]')].find((e) => e.getClientRects().length); b?.click(); return !!b; }), 10_000);
+      await until(async () => (await said(SHEET)).includes('Send 77 sats'), 10_000);
+      await t.press(`${SHEET} button`, 'Send 77 sats');
+      t.check((await hears('Boost sent.', SHEET)) && wallet.asked.length === before + 3, 'the boost is paid: 3 payments', [wallet.asked.length - before, (await said(SHEET)).slice(-400)]);
+    };
+    const done = async () => { await t.press(`${SHEET} button`, 'Done'); await until(async () => !(await t.page.$(SHEET)), 5_000); };
+    const quiet = async (what, sel) => { const now = await said(sel); t.check(!/try (the boost |it |that )?again/i.test(now), `${what}: nothing asks for a retry`, now.slice(-500)); };
+    const REFUSED = `${PAID} Signing failed: NIP-46 error: unsupported: sign_event (code: unknown).`;
+    const TIP = 'Tip: "Reconnect signer" in the settings can restore the connection.';
+    await t.open(`/album/${slug(PAYS)}`);
+    await connected(t);
+
+    await boost('refuses');
+    t.check(await hears(`${REFUSED} ${TIP}`, SHEET), 'the signer refuses: the sheet says that the boost is paid, why there is no note, and what helps', (await said(SHEET)).slice(-500));
+    await quiet('the sheet', SHEET);
+    await picture('note-refused');
+    t.check(await until(() => t.press('button', 'Reconnect'), 5_000), 'a message offers "Reconnect"');
+    t.check(await hears('Signer reconnected for your next boost. This one is already paid.'), 'after a press on it, it speaks of the next boost', (await said()).slice(0, 500));
+    await done();
+
+    // The app asks for a sign of life first and gives up after 5 s. After a page load it takes its whole limit of 45 s.
+    await boost('sleeps');
+    const region = await t.page.evaluateHandle((s) => [...document.querySelectorAll(`${s} [role="status"]`)].at(-1), SHEET);
+    t.check((await region.evaluate((e) => e?.textContent ?? '')).startsWith('Posting to Nostr'), 'the sheet says that it posts the note');
+    t.check(await hears(`${PAID} Signer not responding. Open your signer app (Primal/Amber) to wake it up. ${TIP}`, SHEET), 'the signer app fell asleep: the sheet says so', (await said(SHEET)).slice(-500));
+    t.check(await region.evaluate((e) => e.isConnected && e.textContent.includes('Your boost is paid')), 'in the same live region, so a screen reader reads it');
+    await quiet('the sheet', SHEET);
+    await picture('note-sleeps');
+    await done();
+
+    let answer;
+    signer.hold = new Promise((go) => { answer = go; });
+    signer.heard.length = 0;
+    await boost('refuses');
+    await until(() => signer.heard.includes('sign_event'), 15_000);
+    await done();
+    answer();
+    t.check(await hears(REFUSED), 'the sheet is closed before the note fails: a message says the same', (await said()).slice(0, 500));
+    await quiet('the message');
+    await sleep(400);
+    await picture('note-closed-sheet');
+    await sleep(12_000);
+    t.check((await said()).includes(PAID), 'and it stays long enough to read it');
+    t.check(wallet.asked.length === 9, 'three boosts: 9 payments, and none after them', wallet.asked.length);
+  },
   nip05: (t) => { net.nip05.nip05 = t.two.user; return otherWay(t, 'NIP-05 Address', 'two@example.com'); },
   list: async (t) => {
     await t.open('/favorites');
