@@ -617,7 +617,10 @@ const LANES = {
 
     // The app asks for a sign of life first and gives up after 5 s. After a page load it takes its whole limit of 45 s.
     await boost('sleeps');
+    const region = await t.page.evaluateHandle((s) => [...document.querySelectorAll(`${s} [role="status"]`)].at(-1), SHEET);
+    t.check((await region.evaluate((e) => e?.textContent ?? '')).startsWith('Posting to Nostr'), 'the sheet says that it posts the note');
     t.check(await hears(`${PAID} Signer not responding. Open your signer app (Primal/Amber) to wake it up. ${TIP}`, SHEET), 'the signer app fell asleep: the sheet says so', (await said(SHEET)).slice(-500));
+    t.check(await region.evaluate((e) => e.isConnected && e.textContent.includes('Your boost is paid')), 'in the same live region, so a screen reader reads it');
     await quiet('the sheet', SHEET);
     await picture('note-sleeps');
     await done();

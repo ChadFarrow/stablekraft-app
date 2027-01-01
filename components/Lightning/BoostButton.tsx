@@ -432,7 +432,8 @@ export function BoostButton({
     const attempt = ++attemptRef.current;
     const isCurrent = () => attemptRef.current === attempt;
     // The note's result, for this send only. With the sheet gone, a note that failed gets a toast.
-    const setNostrError = (text: string | null) => {
+    const setNostrError = (reason: string | null) => {
+      const text = reason && noteFailureText(reason);
       if (isCurrent()) applyNostrError(text);
       if (text && !(isCurrent() && sheetOpenRef.current)) toast.warning(`${PAID_NOTE_PROBLEM} ${text}`, { duration: 20_000 });
     };
@@ -626,7 +627,7 @@ export function BoostButton({
 
             if (!reconnectResult.success) {
               console.error('❌ Boost: Signer not available:', reconnectResult.error);
-              setNostrError(reconnectResult.error || 'Signer not available. Please try reconnecting.');
+              setNostrError(reconnectResult.error || 'Signer not available.');
               setNostrStatus('failed');
               // Don't return - let execution continue to auto-close the modal
               // Payment already succeeded, Nostr posting is secondary
@@ -907,9 +908,9 @@ export function BoostButton({
               if (errorMessage.includes('timeout')) {
                 setNostrError('Your signer did not answer in time. Open your signer app before your next boost.');
               } else if (errorMessage.includes('not available') || errorMessage.includes('disconnected')) {
-                setNostrError('Connection lost. Please try reconnecting your signer.');
+                setNostrError('The connection to your signer is lost.');
               } else {
-                setNostrError(noteFailureText(`Signing failed: ${errorMessage}`));
+                setNostrError(`Signing failed: ${errorMessage}`);
               }
               setNostrStatus('failed');
 
@@ -1031,7 +1032,7 @@ export function BoostButton({
             } else if (errorMessage.includes('No signer available')) {
               setNostrError('No Nostr signer available. Please connect a Nostr wallet (NIP-07 extension, NIP-46, or NIP-55).');
             } else {
-              setNostrError(noteFailureText(errorMessage));
+              setNostrError(errorMessage);
             }
             setNostrStatus('failed');
 
@@ -1811,8 +1812,9 @@ export function BoostButton({
               )}
 
               {/* Nostr Status */}
-              {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && (
-                <>
+              {LIGHTNING_CONFIG.features.nostrIntegration && isNostrSignedIn && (trackId || feedId) && nostrStatus !== 'idle' && (
+                // One live region from the first step on: a screen reader reads what changes in it, not one that comes with its text.
+                <div role="status">
                   {(nostrStatus === 'connecting' || nostrStatus === 'signing') && (
                     <div className="p-3 bg-blue-900/50 border border-blue-700 rounded-lg text-blue-200 text-sm flex items-center gap-2">
                       <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
@@ -1826,7 +1828,7 @@ export function BoostButton({
                     </div>
                   )}
                   {nostrStatus === 'failed' && nostrError && (
-                    <div role="status" className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
+                    <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
                       <div className="font-semibold mb-1">⚠️ {PAID_NOTE_PROBLEM}</div>
                       <div>{nostrError}</div>
                       {/* An error that asks for a log-out says all that is needed. */}
@@ -1837,7 +1839,7 @@ export function BoostButton({
                       )}
                     </div>
                   )}
-                </>
+                </div>
               )}
 
               {/* Keysend Warning - show when wallet is connected but doesn't support keysend */}

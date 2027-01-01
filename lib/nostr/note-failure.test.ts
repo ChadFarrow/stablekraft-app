@@ -10,23 +10,36 @@ const button = readFileSync('components/Lightning/BoostButton.tsx', 'utf8');
 test('the sheet and the message of a closed sheet both say first that the boost is paid', () => {
   assert.match(PAID_NOTE_PROBLEM, /^Your boost is paid\. Do not send it again\./);
   assert.match(button, /\{PAID_NOTE_PROBLEM\}<\/div>\s*<div>\{nostrError\}/);
+  assert.match(button, /const text = reason && noteFailureText\(reason\);\s*if \(isCurrent\(\)\) applyNostrError\(text\);/);
   assert.match(button, /toast\.warning\(`\$\{PAID_NOTE_PROBLEM\} \$\{text\}`/);
 });
 
-test('no text that can stand under a paid boost asks for a retry', () => {
+test('no text of ours that can stand under a paid boost asks for a retry', () => {
   const afterThePayment = button.slice(button.indexOf("setNostrStatus('connecting')"), button.lastIndexOf("setNostrStatus('failed')"));
   assert.ok(afterThePayment.length > 5_000, 'the part that posts the note is found');
-  const nip46 = readFileSync('lib/nostr/nip46-client.ts', 'utf8');
-  const beforeSigning = nip46.slice(nip46.indexOf('async pingSigner('));
-  assert.ok(beforeSigning.includes('Relay connection lost'), 'the part that brings the relay back before a signature is found');
-  const files = ['signer-reconnect', 'nip55-client', 'signer-nudge'].map((name) => readFileSync(`lib/nostr/${name}.ts`, 'utf8'));
-  for (const text of [afterThePayment, beforeSigning, ...files]) {
-    assert.doesNotMatch(text, /(Error\(|toast\.\w+\(|error: )[^\n]*try (the boost |it |that )?again/i);
+  const files = ['nip46-client', 'nip46-relays', 'nip46-pairing', 'signer-reconnect', 'nip55-client', 'signer-nudge'].map((name) => readFileSync(`lib/nostr/${name}.ts`, 'utf8'));
+  let found = 0;
+  for (const text of [afterThePayment, ...files]) {
+    for (const [, , reason] of text.matchAll(/(['"`])((?:(?!\1)[^\n\\]|\\.)*? .*?)\1/g)) {
+      if (!/\btry\b/i.test(reason)) continue;
+      found++;
+      assert.doesNotMatch(noteFailureText(reason), /\btry (the boost |it |that )?(again|(re)?connecting)/i, reason);
+    }
   }
+  assert.ok(found >= 8, `the texts of the sign-in are read too: ${found}`);
 });
 
-test('a reason ends with one full stop, and the sentence about a log-out stays its last one', () => {
-  for (const [reason, text] of [['Load failed', 'Load failed.'], ['Check your signer app.', 'Check your signer app.'], ['Wait...', 'Wait.']]) assert.equal(noteFailureText(reason), text);
+test('a reason is whole sentences, with one full stop each and none that says "try ..."', () => {
+  for (const [reason, text] of [
+    ['Load failed', 'Load failed.'],
+    ['Wait...', 'Wait.'],
+    ['Failed to connect to relay. Please try again.', 'Failed to connect to relay.'],
+    ['Reconnection failed: No relay at wss://a.example, wss://b.example.. Please try reconnecting your signer.', 'Reconnection failed: No relay at wss://a.example, wss://b.example.'],
+    ['It may be offline. Try a link with wss://a.example. Please try reconnecting your signer.', 'It may be offline.'],
+    ['Is your signer open? Open it', 'Is your signer open? Open it.'],
+    ['Please try again.', 'Unknown error.'],
+    ['', 'Unknown error.'],
+  ]) assert.equal(noteFailureText(reason), text);
   const other = noteFailureText(new SignerAccountError().message);
   assert.ok(other.endsWith(` ${LOG_OUT_COST}`), other);
 });
