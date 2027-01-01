@@ -1109,8 +1109,9 @@ export function BoostButton({
 
             // Add keysend fallback info if available AND wallet supports keysend
             // Keysend enables Helipad metadata support, which is preferred for podcast apps
-            // Skip for wallets that don't support keysend (e.g., Cashu) to avoid unnecessary attempts
-            if (supportsKeysend && details.keysend?.status === 'OK' && details.keysend.pubkey) {
+            // Skip for wallets that don't support keysend (e.g., Cashu) to avoid unnecessary attempts,
+            // and for a plain NWC link: its invoice is paid, because an unclear keysend error ends the row unpaid
+            if (supportsKeysend && walletProviderType !== 'nwc' && details.keysend?.status === 'OK' && details.keysend.pubkey) {
               recipient.keysendFallback = {
                 pubkey: details.keysend.pubkey,
                 customKey: details.keysend.customData?.[0]?.customKey,

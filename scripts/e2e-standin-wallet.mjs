@@ -43,7 +43,9 @@ export async function walletRelay(port = 0) {
         const records = Object.fromEntries((params.tlv_records ?? []).map((r) => [r.type, text(r.value)]));
         const says = JSON.parse(records[BOOST_RECORD] ?? '{}');
         delete records[BOOST_RECORD];
-        wallet.asked.push({ to: params.pubkey ?? 'an invoice', sats: params.amount / 1000, records, says });
+        // `lnbc4000n1…` is an invoice for 400 sats.
+        const sats = params.invoice ? Number(/^lnbc(\d+)n1/.exec(params.invoice)?.[1]) / 10 : params.amount / 1000;
+        wallet.asked.push({ to: params.pubkey ?? 'an invoice', sats, records, says });
       }
       const answer = !offered ? { error: { code: 'NOT_IMPLEMENTED', message: `${method} is not offered` } }
         : { result: { get_info: { alias: 'probe-wallet', methods: wallet.methods }, get_balance: { balance: 1_000_000_000 } }[method] ?? { preimage: 'aa'.repeat(32) } };

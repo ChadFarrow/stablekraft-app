@@ -83,10 +83,11 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   app looked for the NIP-47 names, so a generic wallet with keysend was refused for every node payee; only the types
   that `BitcoinConnectProvider` trusts by name (Alby, Alby Hub, Coinos, an extension) could pay one.
   `advertisesKeysend` (`lib/lightning/keysend-support.ts`) is the one place that reads the names. `multiKeysend` does
-  not count: `keysend()` sends `pay_keysend`, which a wallet with only `multi_pay_keysend` refuses. Such a wallet then
-  pays like every other wallet with keysend, so a boost by hand also tries keysend first for a Lightning Address that
-  publishes a node. Pinned by `lib/lightning/keysend-support.test.ts`, which runs the library's own code against a
-  stand-in wallet, and by the lanes `nwc` and `refused` of `npm run e2e:library-boost`.
+  not count: `keysend()` sends `pay_keysend`, which a wallet with only `multi_pay_keysend` refuses. A Lightning Address
+  that also publishes a node stays on its invoice for a plain link (`walletProviderType === 'nwc'` in `BoostButton`): a
+  boost by hand tries the node first only with the trusted types, because an unclear keysend error ends the row as "may
+  have been paid", with no invoice after it. Pinned by `lib/lightning/keysend-support.test.ts`, which runs the library's
+  own code against a stand-in wallet, and by the lanes `nwc`, `address` and `refused` of `npm run e2e:library-boost`.
 - **Nothing that follows a paid boost may hold up its result** (2026-12-18). A real 50 sat boost stayed on
   "Sending..." for minutes with every payment made. The fee was the first suspect, and it was wrong: the production HTTP
   log shows `POST /api/lightning/log-boost` 1.3 s after the fee invoice, then no `/api/feeds` and no `/api/nostr/boost`.

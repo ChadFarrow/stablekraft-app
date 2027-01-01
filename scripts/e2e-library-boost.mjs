@@ -25,6 +25,8 @@
  *   skip     a song that is left before its end pays nobody
  *   nwc      a wallet over Nostr Wallet Connect that offers keysend, pasted as a plain link: it is asked for
  *            the same as an Alby Hub, by hand and at the end
+ *   address  a payee with a Lightning Address that also publishes a node: a plain link pays its invoice, an
+ *            Alby Hub tries the node first in a boost by hand, and an auto boost pays the invoice
  *   refused  a wallet over Nostr Wallet Connect that offers no keysend (Primal), or only multi_pay_keysend:
  *            the sheet says so, and the wallet is asked for nothing
  *   segments /music-tracks hands over names only: no Send button, and no auto boost
@@ -56,6 +58,7 @@ const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-library-boost-'));
 const require = createRequire(path.join(ROOT, 'package.json'));
 const puppeteer = require('puppeteer-core');
 const { PrismaClient } = require('@prisma/client');
+const { bech32 } = require('bech32');
 
 const PORT = Number(process.env.E2E_PORT || 4060);
 const DB = `sk_library_boost_e2e_${PORT}`;
@@ -114,7 +117,7 @@ function serveSong(req, res) {
 // --- the catalog -----------------------------------------------------------------------------------
 /** Each payee is a node of its own, so that no two can be mixed up. */
 const node = (name) => `02${crypto.createHash('sha256').update(name).digest('hex')}`;
-const NAMES = Object.fromEntries(['band', 'guest', 'own label', 'album band', 'album label', 'first song', 'host', 'part'].map((n) => [node(n), n]));
+const NAMES = Object.fromEntries(['band', 'guest', 'own label', 'album band', 'album label', 'first song', 'host', 'part', 'artist'].map((n) => [node(n), n]));
 const pays = (...rows) => ({ type: 'lightning', method: 'keysend', recipients: rows.map(([name, split, account]) => ({ name, type: 'node', address: node(name), split, ...(account && { customKey: '696969', customValue: account }) })) });
 const part = (startTime, duration, remotePercentage, feed, song) => ({ startTime, duration, remotePercentage, remoteItem: { feedGuid: `guid-${feed}`, itemGuid: `item-${song}` } });
 const CHAPTERS = (...at) => ['Own Song by Own Band', 'Album Song by Album Band', 'Talk'].map((title, i) => ({ title, startTime: at[i], ...(i < 2 && { endTime: at[i + 1] }) }));
@@ -140,6 +143,7 @@ const FEEDS = {
     ['Show Six', 60, undefined, { valueTimeSplits: [part(3, 8, 90, 'own', 'Own Song'), part(14, 26, 100, 'album', 'Album Song'), part(40, 10, 100, 'part', 'Part Song')] }],
   ]],
   choice: ['Choice Album', 'Choice Band', pays(['band', 60], ['guest', 40, 'acct-guest']), [['Choice Song', 90]]],
+  address: ['Address Album', 'Address Band', { ...pays(['band', 60]), recipients: [...pays(['band', 60]).recipients, { name: 'artist', type: 'lnaddress', address: 'artist@pay.example.com', split: 40 }] }, [['Address Song', 14]]],
   part: ['Part Album', 'Part Band', pays(['part', 100]), [['Part First', 30], ['Part Song', 24, undefined, { startTime: 3, endTime: 9 }]]],
 };
 
@@ -447,12 +451,23 @@ const lanes = {
     t.check(got[0][0].some((r) => r.includes('acct-guest') && r.includes('"item-Own Song"')), 'the account of a shared node and the name of the song go along', got[0]);
     t.check(JSON.stringify(got[0]) === JSON.stringify(got[1]), 'both wallets are asked for the same, with the same records', got);
   },
+  async address(t) {
+    await t.lightningAddresses();
+    for (const [type, hand] of [['nwc.albyhub', 'an invoice 2, artist 400, band 600'], ['nwc.generic', 'an invoice 2, an invoice 400, band 600']]) {
+      await t.connect(type, 'pay_keysend');
+      await t.start('/album/address', 'Address Song');
+      const byHand = await t.boost();
+      t.check(sum(byHand) === hand, `${type}, by hand, with the fee of 2: ${hand}`, sum(byHand));
+      const atEnd = await t.toTheEnd('Address Song');
+      t.check(sum(atEnd) === 'an invoice 400, band 600', `${type}, at the end of the song: the invoice and the node`, sum(atEnd));
+    }
+  },
   async refused(t) {
     for (const [type, ...more] of [['nwc.primal'], ['nwc.generic', 'multi_pay_keysend']]) {
       const what = `${type} with ${more[0] ?? 'no keysend'}`;
       await t.connect(type, ...more);
       await t.start('/album/own', 'Own Song');
-      await until(() => t.wallet.heard.includes('get_info'), 10_000);
+      t.check(await until(() => t.wallet.heard.includes('get_info'), 10_000), `${what}: the wallet says what it offers`, t.wallet.heard);
       await t.sheet();
       const says = () => t.page.evaluate((m) => document.body.innerText.split(m).length - 1, 'Keysend is not supported by your wallet. Try Alby via NWC.');
       t.check((await says()) === 1, `${what}: the sheet says that the wallet has no keysend`, await says());
@@ -529,15 +544,15 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. The long ones first, so that the last page does not wait for them. */
-const SIZES = { own: ['phone', 'desktop'], nwc: ['phone'], refused: ['desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], nostr: ['phone'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
+const SIZES = { own: ['phone', 'desktop'], nwc: ['phone'], address: ['desktop'], refused: ['desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], nostr: ['phone'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
   await page.evaluateOnNewDocument(seed, { auto: name !== 'off' });
-  const outside = [];
-  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1' && r.resourceType() !== 'image') outside.push(r.url()); });
+  const [outside, answered] = [[], []];
+  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1' && r.resourceType() !== 'image' && !answered.some((a) => r.url().startsWith(a))) outside.push(r.url()); });
   const [boostbox, nostrPosts] = [[], []];
   page.on('request', (r) => {
     const { pathname } = new URL(r.url());
@@ -639,6 +654,19 @@ async function openLane(browser, name, size) {
       await sleep(2_500);
       check((await t.asked()).length === 0, `${what} pays nobody`, sum(await t.asked()));
       await t.clear();
+    },
+    /** Answer for Lightning Addresses, so that nothing leaves this machine: each publishes a node, and has an invoice for each amount. */
+    async lightningAddresses() {
+      answered.push('https://api.getalby.com/');
+      await page.setRequestInterception(true);
+      page.on('request', (r) => {
+        const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+        const json = (body) => r.respond({ status: 200, contentType: 'application/json', headers, body: JSON.stringify(body) });
+        if (r.url().startsWith(answered[0])) return json({ keysend: { status: 'OK', tag: 'keysend', pubkey: node('artist') } });
+        if (r.url() === `${APP}/api/lightning/lnurl/resolve`) return json({ tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e11, metadata: '[["text/plain","probe"]]' });
+        if (r.url() === `${APP}/api/lightning/lnurl/invoice`) return json({ pr: bech32.encode(`lnbc${JSON.parse(r.postData()).amount / 100}n`, Array.from({ length: 300 }, (_, i) => (i * 5) % 32), 2000) });
+        return r.continue();
+      });
     },
     async media(action, details) {
       await page.evaluate((a, d) => window.__media[a]({ action: a, ...d }), action, details);
