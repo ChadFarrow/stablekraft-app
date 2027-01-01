@@ -26,13 +26,14 @@
  * connect triggers a decrypt.
  */
 
+import { LOG_OUT_COST } from '../auth/browser-account';
 import { getDefaultRelays } from './relay';
 import { getUserWriteRelays } from './nip65';
 import { NIP44_TIMEOUT_MS, nip44Decrypt, nip44Encrypt, signerSupportsNip44 } from './nip44';
 import { mayHoldWalletBackup } from './nip46-pairing';
 
 export const BACKUP_SIGN_IN_AGAIN =
-  'To use the wallet backup, sign out and sign in again with your signer app. A sign-out disconnects your wallet, so connect it again after that.';
+  `To use the wallet backup, log out and sign in again with your signer app. ${LOG_OUT_COST}`;
 
 /** The sign-ins in which a signer signed for the account. A NIP-05 name proves no account, also beside an extension. */
 const SIGNED_LOGINS = ['extension', 'nip46', 'nsecbunker', 'nip55'];

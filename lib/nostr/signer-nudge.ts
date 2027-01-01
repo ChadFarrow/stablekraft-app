@@ -92,7 +92,7 @@ export async function withSignerNudge<T>(
 
   const timeoutPromise = new Promise<T>((_, reject) => {
     hardTimer = setTimeout(() => {
-      reject(new Error('Signer request timed out. Please try again.'));
+      reject(new Error('Signer request timed out. Check that your signer app is open.'));
     }, HARD_TIMEOUT_MS);
   });
 

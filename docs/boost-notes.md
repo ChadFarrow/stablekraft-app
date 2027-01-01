@@ -105,6 +105,11 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
   offered a fresh Send beside the running payment (the review gate found it; the first test used the album page only,
   where the button stays mounted). Pinned by `lib/lightning/platform-fee.test.ts` and
   `npm run e2e:autoboost` cases K to Q.
+- **Under a paid boost, nothing may read as "send it again"** (2026-12-31). The note can fail after the payment, and the
+  reason comes from a signer, a relay or the server: some said "try again", and our own message said "try the boost
+  again". `PAID_NOTE_PROBLEM` (`lib/nostr/note-failure.ts`) stands before every reason, in the sheet and in the message of
+  a closed sheet. A new signer error names what helps (open the app, "Reconnect signer"), never a bare retry: the unit
+  test reads the files. Lane `note` of `npm run e2e:sign-out` has a signer that refuses and one that sleeps.
 - **A routing record from a feed is checked before it goes into a keysend** (2026-12-09). `buildKeysendCustomRecords`
   (`lib/lightning/routing-record.ts`) is the one place that writes keysend TLV records. A routing record needs a
   numeric key from 65536 to 2^64 - 1 that is not a record the wallet or the app writes itself (5482373484, 34349334,
