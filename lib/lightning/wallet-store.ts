@@ -12,8 +12,8 @@
  *   2. imports, `init({ persistConnection: false })`, and connects from
  *      `loadSavedWallet()` itself;
  *   3. saves in `onConnected` (`rememberConnectedWallet`) and clears in its Disconnect
- *      (`forgetWallet`). The one other place that clears is lib/auth/browser-account.ts, when
- *      another account signs in. Never clear in `onDisconnected`: the library calls
+ *      (`forgetWallet`). The one other place that clears is lib/auth/browser-account.ts, at a
+ *      sign-out and when another account signs in. Never clear in `onDisconnected`: the library calls
  *      its own `disconnect()` when a connect fails, so one dead relay at page load would
  *      delete the wallet.
  *
@@ -200,7 +200,7 @@ export function rememberConnectedWallet(config: WalletConnectorConfig): Promise<
   return enqueue(() => saveWalletConfig(config, browserDeps()));
 }
 
-/** Delete every local copy: the user's Disconnect, or another account signed in (lib/auth/browser-account.ts). */
+/** Delete every local copy: the user's Disconnect, a sign-out, or another account signed in (lib/auth/browser-account.ts). */
 export function forgetWallet(): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
   current = null;

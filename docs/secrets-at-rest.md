@@ -23,7 +23,7 @@ Before 2026-12-15 both were plain text in localStorage: `bc:config` (written by
 2026-12-15, H1 and M1). They migrate on the first load after the change; nobody reconnects.
 
 The non-secret localStorage keys beside them: `sk_wallet_meta` (`{connectorType, connectorName}`:
-"a wallet is saved", read synchronously by Data Saver), `sk_last_account` (whose wallet it is) and `sk_nip46_keys_encrypted` ("the app keys
+"a wallet is saved", read synchronously by Data Saver), `sk_last_account` (whose wallet it is), `sk_last_sign_out` (when somebody last signed out) and `sk_nip46_keys_encrypted` ("the app keys
 are in the encrypted store", so "not loaded yet" is never taken for "absent").
 
 ## What the encryption buys, and what it does not
@@ -68,16 +68,27 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
   store (outside a secure context: `crypto.subtle` does not exist on `http://<lan-ip>`; no IndexedDB),
   a plain copy that is already there stays and keeps working, and a NEW secret stays in memory only.
   Nothing writes a new plain copy.
-- **Save in `onConnected`, clear in the user's Disconnect and when another account signs in.** Never clear in
+- **Save in `onConnected`, clear in the user's Disconnect, at a sign-out and when another account signs in.** Never clear in
   `onDisconnected`: the library calls its own `disconnect()` when a connect fails, so one dead relay at page
   load would delete the wallet. A clear deletes the record and the meta key, and never the Nostr backup. The
   meta key goes first, in one synchronous step, and a record without it is deleted and never used: a page that
   closes in the middle of a clear leaves no wallet.
 - **The wallet and the boost settings go with the account** (`lib/auth/browser-account.ts`; Chad, 2026-12-31).
   When another account than the last one signs in, no wallet is connected and the settings are the defaults. The
-  same account finds all of it again, and a sign-out alone changes nothing. Only the last account is kept: after
-  A, then B, then A again, A starts with the defaults too, and gets its wallet back from its Nostr backup or by hand.
-  - It is decided in one place, at the start of a page load (`settleAccount`, called while `NostrContext.tsx`
+  same account finds its settings again. Only the last account is kept: after A, then B, then A again, A starts with
+  the defaults too.
+- **A sign-out disconnects the wallet, in every tab** (`endWallet` in the same file; Chad, 2026-12-31). The person gets it
+  back from its Nostr backup at the next sign-in, or by hand. Before that date a sign-out left it connected,
+  because people signed out to reseat a broken signer; "Reconnect" in the settings does that without a sign-out.
+  - Only the person's own sign-out (`logout` in `NostrContext.tsx`). A sign-in that the app ends itself (the session is
+    over, an old sign-in with no proof) calls `endSignIn`, and the wallet stays: nobody left the browser.
+  - The keys go first, in one synchronous step. Then the page lets go of the wallet in use (`WALLET_ENDED_EVENT`), and of
+    one that is still connecting: the library's `disconnect()` drops that connect, and it runs only after the page has begun
+    to reconnect the saved wallet, or that connect would come back after the sign-out.
+  - A boost that runs in the tab of the sign-out ends with its wallet, as after Disconnect. Another tab stops before its next
+    payment (`sk_last_sign_out`) and loads again.
+- **How both of these are done:**
+  - Another account: in one place, at the start of a page load (`settleAccount`, called while `NostrContext.tsx`
     loads, before the first render), because every sign-in ends in a page load. A sign-in without one needs its own call.
   - `sk_last_account` holds the last account. On a browser from before it, the account that is signed in counts, else
     the last signer (`nostr_preferred_signer`; a NIP-05 sign-in writes none).
@@ -87,8 +98,8 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
   - Another tab loads again (`NostrContext.tsx`), but not at the first sign-in of the browser. Until then `isStillOurAccount()` stands right before each wallet
     call, with no `await` between, so a boost that runs ends with the old wallet or stops. The settings, the boost name
     and a new connection of such a tab are not saved.
-  - A new boost setting or wallet flag in localStorage belongs in `OF_THE_ACCOUNT`. Pins:
-    `lib/auth/browser-account.test.ts`, and the lanes wallet, tabs, frozen, first, older, remote and nip05 of `npm run e2e:sign-out`.
+  - A new boost setting in localStorage belongs in `OF_THE_ACCOUNT`, and a key that says which wallet is connected in
+    `OF_THE_WALLET`. Pins: `lib/auth/browser-account.test.ts`, and the lanes wallet to nip05 of `npm run e2e:sign-out`.
 - **No `requestProvider()` to restore a wallet.** It opens the library's modal when no provider exists,
   and while the saved wallet reconnects there is none.
 - **Readers of the saved wallet are asynchronous** (`getConnectedNwcUri()`, `getSavedWalletConfig()`).

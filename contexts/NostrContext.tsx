@@ -6,7 +6,7 @@ import { fetchAndStoreUserRelays, clearStoredUserRelays } from '@/lib/nostr/nip6
 import { normalizePubkey } from '@/lib/nostr/normalize';
 import { SESSION_EXPIRED_EVENT, notifySessionExpired, isSessionExpiredResponse } from '@/lib/auth/session-expired';
 import { isMarkedSignedOut, markSignedOut } from '@/lib/auth/signed-out';
-import { isStillOurAccount, settleAccount } from '@/lib/auth/browser-account';
+import { endWallet, isStillOurAccount, settleAccount } from '@/lib/auth/browser-account';
 import { PROVE_LIMIT_MS, SIGN_IN_AGAIN, clearSignIn, clearUnusedConnections, savedSignIn } from '@/lib/nostr/signer-sign-in';
 import { toast } from '@/components/Toast';
 
@@ -130,7 +130,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [user?.loginType, user?.nostrPubkey]);
 
-  // Another account signed in, in another tab: load again, so that this tab has its wallet and its settings.
+  // Somebody signed out, or another account signed in, in another tab: load again, so that this tab has the same wallet and settings.
   // The last two are for a tab that was frozen meanwhile.
   useEffect(() => {
     const check = () => { if (!isStillOurAccount()) window.location.reload(); };
@@ -217,7 +217,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
   // Logout
   const shownAccount = useRef<string | undefined>(undefined);
   shownAccount.current = user?.nostrPubkey;
-  const logout = useCallback(() => {
+  const endSignIn = useCallback(() => {
     document.dispatchEvent(new Event('nlLogout')); // nostr-login ends its own signer first, when it is loaded
     markSignedOut(); // From here on the server takes no session of this browser, also when the request below fails
     clearSignIn(shownAccount.current); // The user, the login type and the saved signer connection
@@ -235,6 +235,12 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
 
     void endSession();
   }, []);
+
+  // The person signs out: the wallet goes too. Where the app ends a sign-in itself, it calls endSignIn().
+  const logout = useCallback(() => {
+    endSignIn();
+    endWallet();
+  }, [endSignIn]);
 
   // A sign-out whose request failed: ask once more, once per page load.
   useEffect(() => {
@@ -256,11 +262,11 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     const { clearNIP46ConnectionForUser } = await import('@/lib/nostr/nip46-storage');
     const ended = await endSession();
     if (!ended?.ok) return true;
-    logout();
+    endSignIn();
     clearNIP46ConnectionForUser(account);
     toast.info(SIGN_IN_AGAIN, { duration: 15_000 });
     return false;
-  }, [logout]);
+  }, [endSignIn]);
 
   // Load user from localStorage on mount
   const settling = useRef(false);
@@ -418,7 +424,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
         const body = await res.json().catch(() => null);
         if (isSessionExpiredResponse(res.status, body)) {
           notifySessionExpired();
-          logout();
+          endSignIn();
         }
       } catch {
         // Offline or a transient failure is not an expired session. Leave the
@@ -427,7 +433,7 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     })();
 
     return () => { cancelled = true; };
-  }, [user, logout]);
+  }, [user, endSignIn]);
 
   useEffect(() => {
     const onExpired = () => {

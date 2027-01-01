@@ -1776,6 +1776,10 @@ async function removedSong(ctx: Ctx, browser: Browser) {
   await p.close();
 }
 
+/** For a tab that the browser froze: it learns of no sign-out and no sign-in in another tab (lib/auth/browser-account.ts), or it loads again. */
+const FROZEN_TAB = `(() => { const get = Storage.prototype.getItem;
+  Storage.prototype.getItem = function (key) { return key === 'sk_last_account' || key === 'sk_last_sign_out' ? null : get.call(this, key); }; })();`;
+
 async function twoAccounts(ctx: Ctx, browser: Browser) {
   const [A, B] = ctx.albums;
   const [song, later] = A.tracks;
@@ -1789,11 +1793,8 @@ async function twoAccounts(ctx: Ctx, browser: Browser) {
   ctx.diag = async () => first.consoleLines.slice(-25).join('\n');
   // The request for the favorites of this account waits while `__hold` is set. And `next dev`
   // may not reload this tab when the other one opens a new page: the tab must stay as it is.
-  // As a frozen tab, it also does not learn that another account signed in (lib/auth/browser-account.ts), or it loads again.
   await first.s('Page.addScriptToEvaluateOnNewDocument', {
-    source: `(() => { const get = Storage.prototype.getItem;
-      Storage.prototype.getItem = function (key) { return key === 'sk_last_account' ? null : get.call(this, key); };
-      window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, args) => String(args[0]).includes('webpack-hmr')
+    source: `${FROZEN_TAB} (() => { window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, args) => String(args[0]).includes('webpack-hmr')
       ? Object.assign(new EventTarget(), { readyState: 0, send() {}, close() {} }) : new Real(...args) });
       const real = window.fetch; window.__waiting = 0; window.fetch = async (...args) => {
       if (window.__hold && String(args[0]).includes('/api/favorites/sync-items')) { window.__waiting++; while (window.__hold) await new Promise((go) => setTimeout(go, 50)); }
@@ -2430,6 +2431,7 @@ async function bunkerAccount(browser: Browser) {
   await other.waitFor(`!!__sk.find('^Logout$')`, 60000, 'the Logout button');
   await other.waitFor(`window.__held.length > 0`, 60000, 'the profile of the other tab');
   await other.pass(3000); // Its own renewal
+  const frozen = await q.s('Page.addScriptToEvaluateOnNewDocument', { source: FROZEN_TAB });
   await makeOld(q);
   const before = await q.evaluate<Record<string, string>>(`({ ...localStorage })`);
   holder.answerAfterMs = 6000;
@@ -2450,6 +2452,7 @@ async function bunkerAccount(browser: Browser) {
   const changed = Object.keys(theirs).filter((k) => kept[k] !== theirs[k]);
   check(!!theirs.nostr_user && !changed.length && quiet, `a late proof of an old sign-in, and a late profile, leave the sign-in that was made meanwhile as it is (changed: ${changed.join(', ') || 'nothing'}${quiet ? '' : '; it asks to sign in again'})`);
   await other.close();
+  await q.s('Page.removeScriptToEvaluateOnNewDocument', { identifier: frozen.identifier });
   holder.answerAfterMs = 0;
   await q.evaluate(`localStorage.clear()`);
   await startSignIn(q, 'bunker', link);
@@ -2532,11 +2535,13 @@ async function usedSigner(browser: Browser, nak?: string) {
     amber.wait = p.clock.hold;
     const asked = amber.heard.length;
     await p.s('Page.bringToFront'); // Chrome slows the timers of a hidden tab
+    const frozen = await p.s('Page.addScriptToEvaluateOnNewDocument', { source: FROZEN_TAB });
     await load(13);
     await until(() => amber.heard.length > asked, 40000, 'the question to the signer', 100);
     await other.evaluate(`__sk.click('^Logout$')`);
     await p.pass(answerAfterMs + 3000);
     await other.close();
+    await p.s('Page.removeScriptToEvaluateOnNewDocument', { identifier: frozen.identifier });
     const after = await saved();
     check(before.list.length > 0 && !after.user && after.current === null && after.list.length === 0, 'Amber: a sign-out in another tab clears the saved connection, and it stays a sign-out when the answer comes after it');
     amber.answerAfterMs = 0;

@@ -20,7 +20,7 @@ import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightni
 import { advertisesKeysend } from '@/lib/lightning/keysend-support';
 import { buildKeysendCustomRecords, ROUTING_RECORD_REFUSED_ERROR } from '@/lib/lightning/routing-record';
 import { walletCallStopped, WALLET_CALL_STOPPED_ERROR, type WalletCallOptions } from '@/lib/lightning/wallet-call';
-import { ACCOUNT_CHANGED_ERROR, isStillOurAccount } from '@/lib/auth/browser-account';
+import { ACCOUNT_CHANGED_ERROR, WALLET_ENDED_EVENT, isStillOurAccount } from '@/lib/auth/browser-account';
 import {
   forgetWallet,
   hasSavedWalletHint,
@@ -122,7 +122,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
    *   2. init with `persistConnection: false`, so no new plain copy is written;
    *   3. reconnect from the encrypted copy ourselves.
    * The connection is saved in onConnected and deleted by the user's Disconnect
-   * (disconnectWallet) and when another account signs in (lib/auth/browser-account.ts)
+   * (disconnectWallet), by a sign-out and when another account signs in (lib/auth/browser-account.ts)
    * — never in onDisconnected, which the library also fires when a connect fails.
    */
   const bitcoinConnectReadyRef = useRef<Promise<void> | null>(null);
@@ -146,7 +146,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         const config = getConnectorConfig();
         if (config && isStillOurAccount()) {
           void rememberConnectedWallet(config).then((saved) => {
-            if (!isStillOurAccount()) void forgetWallet(); // another account signed in during the save
+            if (!isStillOurAccount()) void forgetWallet(); // a sign-out, or another account, in another tab during the save
             else if (!saved) console.warn('⚠️ Wallet store unavailable: this connection is kept for this session only.');
           });
         }
@@ -813,6 +813,22 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
       throw error;
     }
   };
+
+  // A sign-out deleted the saved wallet already (lib/auth/browser-account.ts). Let go of the one in use, and of one that
+  // is still connecting: the library drops it, also when the page had just begun to reconnect the saved one. A boost
+  // that runs has its wallet and ends with it, as after Disconnect.
+  useEffect(() => {
+    const letGo = () => {
+      setProvider(null);
+      setIsConnected(false);
+      void bitcoinConnectReadyRef.current
+        ?.then(loadBitcoinConnect)
+        .then(({ bc }) => bc.disconnect())
+        .catch((err) => console.warn('⚠️ Could not disconnect the wallet at the sign-out:', err));
+    };
+    window.addEventListener(WALLET_ENDED_EVENT, letGo);
+    return () => window.removeEventListener(WALLET_ENDED_EVENT, letGo);
+  }, []);
 
   /**
    * `options.signal` is the split row's stop (lib/lightning/wallet-call.ts): once the row timer fired,
