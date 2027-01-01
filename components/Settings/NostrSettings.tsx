@@ -9,6 +9,7 @@ import PersonAvatar from '@/components/PersonAvatar';
 import FavoritesPrivacyControl from '@/components/favorites/FavoritesPrivacyControl';
 import { useRouter } from 'next/navigation';
 import { toast } from '@/components/Toast';
+import { LOG_OUT_COST } from '@/lib/auth/browser-account';
 
 // Lazy load LoginModal
 const LoginModal = dynamic(() => import('@/components/Nostr/LoginModal'), {
@@ -57,7 +58,7 @@ export default function NostrSettings() {
       if (result.success) {
         toast.success('Signer reconnected');
       } else {
-        toast.error(result.error || 'Reconnect failed. Please log out and back in.', { duration: 15_000 });
+        toast.error(result.error || `Reconnect failed. Please try again. If that does not help, log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

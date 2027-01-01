@@ -14,7 +14,7 @@ import { BoostBoxService } from '@/lib/lightning/boostbox';
 import { ValueSplitsService } from '@/lib/lightning/value-splits';
 import { hasUnknownPaymentOutcome, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
 import { payPlatformFee, type FeeOutcome } from '@/lib/lightning/platform-fee';
-import { isStillOurAccount } from '@/lib/auth/browser-account';
+import { isStillOurAccount, LOG_OUT_COST } from '@/lib/auth/browser-account';
 import { withTimeLimit } from '@/lib/time-limit';
 import { boostResultLine, type BoostResultLine } from '@/lib/lightning/boost-result-line';
 import { fundingFromJson } from '@/lib/podcast-funding';
@@ -928,7 +928,7 @@ export function BoostButton({
                         if (result.success) {
                           toast.success('Signer reconnected — try the boost again.');
                         } else {
-                          toast.error(result.error || 'Reconnect failed. Please log out and back in.', { duration: 15_000 });
+                          toast.error(result.error || `Reconnect failed. Please try again. If that does not help, log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
                         }
                       } catch (err) {
                         toast.dismiss(reconnectToastId);
@@ -1025,7 +1025,7 @@ export function BoostButton({
             if (errorMessage === 'NOTE_RESULT_UNKNOWN') {
               setNostrError('The server did not answer in time, so the note may be on Nostr already.');
             } else if (errorMessage.includes('iOS') || errorMessage.includes('not supported')) {
-              setNostrError('NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect).');
+              setNostrError(`NIP-55 is not supported on iOS. Please log out and reconnect using NIP-46 (Nostr Connect). ${LOG_OUT_COST}`);
             } else if (errorMessage.includes('No signer available')) {
               setNostrError('No Nostr signer available. Please connect a Nostr wallet (NIP-07 extension, NIP-46, or NIP-55).');
             } else {
@@ -1827,9 +1827,12 @@ export function BoostButton({
                     <div className="p-3 bg-yellow-900/50 border border-yellow-700 rounded-lg text-yellow-200 text-sm">
                       <div className="font-semibold mb-1">⚠️ Boost payment succeeded, but Nostr posting failed:</div>
                       <div>{nostrError}</div>
-                      <div className="mt-2 text-xs text-yellow-300/80">
-                        Tip: Try logging out and reconnecting your signer to restore the connection.
-                      </div>
+                      {/* An error that asks for a log-out says all that is needed. */}
+                      {!nostrError.includes(LOG_OUT_COST) && (
+                        <div className="mt-2 text-xs text-yellow-300/80">
+                          Tip: If you use a remote signer, &quot;Reconnect signer&quot; in the settings can restore the connection.
+                        </div>
+                      )}
                     </div>
                   )}
                 </>

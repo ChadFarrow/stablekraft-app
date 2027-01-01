@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { nip19 } from 'nostr-tools';
 import { LAST_ACCOUNT_KEY, LAST_SIGN_OUT_KEY, WALLET_ENDED_EVENT, endWallet, isStillOurAccount, settleAccount } from './browser-account';
 
@@ -141,4 +141,20 @@ test('the page settles it before it renders, and each payment asks right before 
     const asked = wallet.slice(0, wallet.indexOf(call)).split('if (!isStillOurAccount()) return');
     assert.ok(asked.length > 1 && !asked.at(-1)!.includes('await '), call);
   }
+});
+
+test('each text that sends a person to the log-out says that it disconnects the wallet', () => {
+  const sends = /\b(log|sign)(ging|ing)? out(,| and\b)/i;
+  const found: string[] = [];
+  for (const dir of ['app', 'components', 'contexts', 'hooks', 'lib']) {
+    for (const name of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.tsx?$/.test(name) || /\.test\.tsx?$/.test(name)) continue;
+      readFileSync(`${dir}/${name}`, 'utf8').split('\n').forEach((line, i) => {
+        if (/^\s*(\/\/|\*|\{?\/\*)/.test(line) || !sends.test(line)) return;
+        found.push(`${dir}/${name}:${i + 1}`);
+        assert.match(line, /LOG_OUT_COST|disconnects your wallet/, `${dir}/${name}:${i + 1}`);
+      });
+    }
+  }
+  assert.ok(found.length >= 9, `the scan finds the texts: ${found.join(', ')}`);
 });

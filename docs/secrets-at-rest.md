@@ -89,6 +89,8 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
     payment (`sk_last_sign_out`) and loads again.
   - The wallet picker stays mounted, so it lets go too: of a pasted connection string, and of a restore from the backup that
     still waits for the signer (`WalletConnectModal.tsx`; part 6 of `lib/nostr/nwc-backup.browser-probe.mjs`).
+  - A text that sends a person to the log-out ends with `LOG_OUT_COST`, and names first what helps without one (a retry, or
+    "Reconnect signer" in the settings). The unit test finds one that leaves it out.
 - **How both of these are done:**
   - Another account: in one place, at the start of a page load (`settleAccount`, called while `NostrContext.tsx`
     loads, before the first render), because every sign-in ends in a page load. A sign-in without one needs its own call.
