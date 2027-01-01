@@ -17,6 +17,7 @@ import { WalletConnectModal } from './WalletConnectModal';
 
 import { isDataSaverOn } from '@/lib/data-saver';
 import { keysendFailureKind, PAYMENT_OUTCOME_UNKNOWN_ERROR } from '@/lib/lightning/keysend-outcome';
+import { advertisesKeysend } from '@/lib/lightning/keysend-support';
 import { buildKeysendCustomRecords, ROUTING_RECORD_REFUSED_ERROR } from '@/lib/lightning/routing-record';
 import { walletCallStopped, WALLET_CALL_STOPPED_ERROR, type WalletCallOptions } from '@/lib/lightning/wallet-call';
 import {
@@ -396,17 +397,13 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         const supportsBalance = !!provider.getBalance;
 
         // Phase 2: combine both signals. Either a wallet's own capability advertisement
-        // (WebLN GetInfoResponse.methods — NWC uses 'pay_keysend'/'multi_pay_keysend',
-        // extensions use 'keysend') OR the conservative type whitelist is enough to allow
+        // (the methods of getInfo(), see advertisesKeysend) OR the conservative type whitelist is enough to allow
         // keysend. Using OR instead of "methods overrides" avoids a false negative when a
         // known-good wallet's methods array is partial/stale (the original methods-first
         // version in 2a927a60 flipped Alby Hub users to unsupported when get_info omitted
         // pay_keysend). Primal stays rejected because both signals fail for it (type is
-        // 'nwc', not in whitelist, and its methods array lacks pay_keysend).
-        const methodsAdvertiseKeysend =
-          advertisedMethods.includes('pay_keysend') ||
-          advertisedMethods.includes('multi_pay_keysend') ||
-          advertisedMethods.includes('keysend');
+        // 'nwc', not in whitelist, and its wallet does not offer pay_keysend).
+        const methodsAdvertiseKeysend = advertisesKeysend(advertisedMethods);
         const keysendActuallySupported =
           hasKeysendMethod && (methodsAdvertiseKeysend || fallbackTypeAllowsKeysend);
         console.log('🔌 Wallet capabilities:', {
