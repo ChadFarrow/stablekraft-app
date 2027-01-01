@@ -108,7 +108,7 @@ Moved word for word from the *Cross-cutting invariants* of `CLAUDE.md` on 2026-1
 - **Under a paid boost, nothing may read as "send it again"** (2026-12-31). The note can fail after the payment, and the
   reason comes from a signer, a relay or the server: some said "try again", and our own message said "try the boost
   again". `PAID_NOTE_PROBLEM` (`lib/nostr/note-failure.ts`) stands before every reason, in the sheet and in the message of
-  a closed sheet. `noteFailureText` prepares every reason there, and drops a sentence that starts with "(Please) try":
+  a closed sheet. `noteFailureText` prepares every reason there and after a "Reconnect" that failed, and drops a sentence that starts with "(Please) try":
   the first version cleaned the texts one by one at their source and missed some (the review gate found them). A signer
   error must not end a sentence in "... and try again", and the unit test reads the files for that. Lane `note` of
   `npm run e2e:sign-out` has a signer that refuses and one that sleeps.

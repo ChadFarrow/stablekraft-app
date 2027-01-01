@@ -433,7 +433,7 @@ export function BoostButton({
     const isCurrent = () => attemptRef.current === attempt;
     // The note's result, for this send only. With the sheet gone, a note that failed gets a toast.
     const setNostrError = (reason: string | null) => {
-      const text = reason && noteFailureText(reason);
+      const text = reason === null ? null : noteFailureText(reason);
       if (isCurrent()) applyNostrError(text);
       if (text && !(isCurrent() && sheetOpenRef.current)) toast.warning(`${PAID_NOTE_PROBLEM} ${text}`, { duration: 20_000 });
     };
@@ -931,12 +931,12 @@ export function BoostButton({
                         if (result.success) {
                           toast.success('Signer reconnected for your next boost. This one is already paid.');
                         } else {
-                          toast.error(result.error || `Reconnect failed. Use "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
+                          toast.error(noteFailureText(result.error || `Reconnect failed. Use "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`), { duration: 15_000 });
                         }
                       } catch (err) {
                         toast.dismiss(reconnectToastId);
                         const msg = err instanceof Error ? err.message : String(err);
-                        toast.error(`Reconnect failed: ${msg}`);
+                        toast.error(noteFailureText(`Reconnect failed: ${msg}`));
                       }
                     },
                   },
@@ -1011,7 +1011,7 @@ export function BoostButton({
                 error: errorData.error || 'Unknown error',
                 errorData,
               });
-              setNostrError(errorData.error || `API error: ${zapResponse.statusText}`);
+              setNostrError(errorData.error || `The server answered ${zapResponse.status}.`);
               setNostrStatus('failed');
             }
             } // end if (signedEvent)

@@ -12,10 +12,10 @@ export const PAID_NOTE_PROBLEM = 'Your boost is paid. Do not send it again. Prob
 
 /**
  * A reason in whole sentences, without one that says "(Please) try ...": that is advice for a sign-in. What helps after a
- * boost stands in the tip under it.
+ * boost stands in the tip under it. 600 characters at most: a signer app can send any text.
  */
 export function noteFailureText(reason: string): string {
-  const sentences = reason.replace(/\s+/g, ' ').match(/\S.*?(?:[.!?]+(?= |$)|$)/g) ?? [];
+  const sentences = reason.slice(0, 600).replace(/\s+/g, ' ').trim().match(/\S.*?(?:[.!?]+(?= |$)|$)/g) ?? [];
   const kept = sentences.filter((s) => !/^(please )?try\b/i.test(s)).map((s) => (/[!?]$/.test(s) ? s : s.replace(/\.*$/, '.')));
   return kept.join(' ') || 'Unknown error.';
 }
