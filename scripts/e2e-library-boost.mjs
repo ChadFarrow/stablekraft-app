@@ -23,17 +23,24 @@
  *   part     a song that is a part of a longer file: one auto boost at the end of the part
  *   off      auto boost is not turned on: the end of a song pays nobody
  *   skip     a song that is left before its end pays nobody
+ *   nwc      a wallet over Nostr Wallet Connect that offers keysend, pasted as a plain link: it is asked for
+ *            the same as an Alby Hub, by hand and at the end
+ *   address  a payee with a Lightning Address that also publishes a node: a plain link pays its invoice, an
+ *            Alby Hub tries the node first in a boost by hand, and an auto boost pays the invoice
+ *   refused  a wallet over Nostr Wallet Connect that offers no keysend (Primal), or only multi_pay_keysend:
+ *            the sheet says so, and the wallet is asked for nothing
  *   segments /music-tracks hands over names only: no Send button, and no auto boost
  *   nostr    the payment record says what the box "Post this boost to Nostr" showed at the press, and an
  *            empty box sends nothing to Nostr: no signature, no request, no event. An auto boost says nothing
  *
  * The wallet is a stub that writes down what it is asked for, and pays nothing. Everything is on
- * loopback: a throwaway database, the standalone server of a PRODUCTION build, the songs over TLS:
+ * loopback: a throwaway database, the standalone server of a PRODUCTION build, the songs over TLS, and
+ * the relay of the Nostr Wallet Connect wallets (e2e-standin-wallet.mjs):
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
  * About 110 s. E2E_LANES=own,show runs only those. E2E_SHOTS=<folder> saves each Boost sheet.
  *
  * Needs: a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none
- * answers), Chrome (CHROME_PATH), openssl, and the ports E2E_PORT (4060) and E2E_PORT + 1.
+ * answers), Chrome (CHROME_PATH), openssl, and the ports E2E_PORT (4060) to E2E_PORT + 2.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -44,12 +51,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { findChrome } from '../lib/probe-chrome.mjs';
 import { SESSION_COOKIE_NAME, signSession } from '../lib/auth/session.ts';
+import { walletRelay } from './e2e-standin-wallet.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-library-boost-'));
 const require = createRequire(path.join(ROOT, 'package.json'));
 const puppeteer = require('puppeteer-core');
 const { PrismaClient } = require('@prisma/client');
+const { bech32 } = require('bech32');
 
 const PORT = Number(process.env.E2E_PORT || 4060);
 const DB = `sk_library_boost_e2e_${PORT}`;
@@ -72,6 +81,7 @@ const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: fals
 
 const cleanups = [];
 let failures = 0;
+let wallets; // the relay of the wallets over Nostr Wallet Connect
 const run = (cmd, args, env = {}) => {
   const r = spawnSync(cmd, args, { cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8' });
   return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || '') };
@@ -107,7 +117,7 @@ function serveSong(req, res) {
 // --- the catalog -----------------------------------------------------------------------------------
 /** Each payee is a node of its own, so that no two can be mixed up. */
 const node = (name) => `02${crypto.createHash('sha256').update(name).digest('hex')}`;
-const NAMES = Object.fromEntries(['band', 'guest', 'own label', 'album band', 'album label', 'first song', 'host', 'part'].map((n) => [node(n), n]));
+const NAMES = Object.fromEntries(['band', 'guest', 'own label', 'album band', 'album label', 'first song', 'host', 'part', 'artist'].map((n) => [node(n), n]));
 const pays = (...rows) => ({ type: 'lightning', method: 'keysend', recipients: rows.map(([name, split, account]) => ({ name, type: 'node', address: node(name), split, ...(account && { customKey: '696969', customValue: account }) })) });
 const part = (startTime, duration, remotePercentage, feed, song) => ({ startTime, duration, remotePercentage, remoteItem: { feedGuid: `guid-${feed}`, itemGuid: `item-${song}` } });
 const CHAPTERS = (...at) => ['Own Song by Own Band', 'Album Song by Album Band', 'Talk'].map((title, i) => ({ title, startTime: at[i], ...(i < 2 && { endTime: at[i + 1] }) }));
@@ -133,6 +143,7 @@ const FEEDS = {
     ['Show Six', 60, undefined, { valueTimeSplits: [part(3, 8, 90, 'own', 'Own Song'), part(14, 26, 100, 'album', 'Album Song'), part(40, 10, 100, 'part', 'Part Song')] }],
   ]],
   choice: ['Choice Album', 'Choice Band', pays(['band', 60], ['guest', 40, 'acct-guest']), [['Choice Song', 90]]],
+  address: ['Address Album', 'Address Band', { ...pays(['band', 60]), recipients: [...pays(['band', 60]).recipients, { name: 'artist', type: 'lnaddress', address: 'artist@pay.example.com', split: 40 }] }, [['Address Song', 14]]],
   part: ['Part Album', 'Part Band', pays(['part', 100]), [['Part First', 30], ['Part Song', 24, undefined, { startTime: 3, endTime: 9 }]]],
 };
 
@@ -151,6 +162,7 @@ function seed({ auto }) {
       signEvent: async (event) => { window.__nostr.push(`signature of kind ${event.kind}`); return { ...event, pubkey, id: 'cd'.repeat(32), sig: 'ef'.repeat(64) }; },
     };
   }
+  window.__Socket = window.WebSocket;
   window.WebSocket = class extends EventTarget {
     constructor(url) { super(); this.url = url; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.tell('open', {}); }, 5); }
     tell(type, more) { const e = Object.assign(new Event(type), more); this[`on${type}`]?.(e); this.dispatchEvent(e); }
@@ -425,6 +437,46 @@ const lanes = {
     await sleep(2_500);
     t.check((await t.asked()).length === 0, 'two songs that were left before their end pay nobody', sum(await t.asked()));
   },
+  async nwc(t) {
+    const got = [];
+    for (const type of ['nwc.albyhub', 'nwc.generic']) {
+      await t.connect(type, 'pay_keysend');
+      await t.start('/album/own', 'Own Song');
+      const byHand = await t.boost();
+      t.check(sum(byHand) === 'guest 600, own label 400', `${type}, by hand: both nodes are paid`, { rows: sum(byHand), heard: t.wallet.heard });
+      const atEnd = await t.toTheEnd('Own Song');
+      t.check(sum(atEnd) === 'guest 600, own label 400', `${type}, at the end of the song: the same`, { rows: sum(atEnd), heard: t.wallet.heard });
+      got.push([whole(byHand), whole(atEnd)]);
+    }
+    t.check(got[0][0].some((r) => r.includes('acct-guest') && r.includes('"item-Own Song"')), 'the account of a shared node and the name of the song go along', got[0]);
+    t.check(JSON.stringify(got[0]) === JSON.stringify(got[1]), 'both wallets are asked for the same, with the same records', got);
+  },
+  async address(t) {
+    await t.lightningAddresses();
+    for (const [type, hand] of [['nwc.albyhub', 'an invoice 2, artist 400, band 600'], ['nwc.generic', 'an invoice 2, an invoice 400, band 600']]) {
+      await t.connect(type, 'pay_keysend');
+      await t.start('/album/address', 'Address Song');
+      const byHand = await t.boost();
+      t.check(sum(byHand) === hand, `${type}, by hand, with the fee of 2: ${hand}`, sum(byHand));
+      const atEnd = await t.toTheEnd('Address Song');
+      t.check(sum(atEnd) === 'an invoice 400, band 600', `${type}, at the end of the song: the invoice and the node`, sum(atEnd));
+    }
+  },
+  async refused(t) {
+    for (const [type, ...more] of [['nwc.primal'], ['nwc.generic', 'multi_pay_keysend']]) {
+      const what = `${type} with ${more[0] ?? 'no keysend'}`;
+      await t.connect(type, ...more);
+      await t.start('/album/own', 'Own Song');
+      t.check(await until(() => t.wallet.heard.includes('get_info'), 10_000), `${what}: the wallet says what it offers`, t.wallet.heard);
+      await t.sheet();
+      const says = () => t.page.evaluate((m) => document.body.innerText.split(m).length - 1, 'Keysend is not supported by your wallet. Try Alby via NWC.');
+      t.check((await says()) === 1, `${what}: the sheet says that the wallet has no keysend`, await says());
+      await t.amount();
+      await t.send();
+      t.check(await until(async () => (await says()) === 2, 8_000), 'and Send gives the same message', await says());
+      t.check(sum(await t.toTheEnd('Own Song')) === '' && !t.wallet.heard.some((m) => m.includes('pay')), 'the wallet is asked for nothing, by hand and at the end', t.wallet.heard);
+    }
+  },
   async segments(t) {
     await t.start('/music-tracks', 'Part Song');
     await t.noSend('Part Song from /music-tracks');
@@ -492,15 +544,15 @@ const lanes = {
   },
 };
 /** lane → the sizes it runs at. The long ones first, so that the last page does not wait for them. */
-const SIZES = { own: ['phone', 'desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], nostr: ['phone'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
+const SIZES = { own: ['phone', 'desktop'], nwc: ['phone'], address: ['desktop'], refused: ['desktop'], album: ['phone'], show: ['desktop'], none: ['desktop', 'phone'], off: ['desktop'], chapters: ['desktop'], next: ['desktop'], end: ['desktop'], again: ['desktop'], lock: ['desktop'], back: ['desktop'], hidden: ['desktop'], nostr: ['phone'], saved: ['desktop'], two: ['desktop'], part: ['phone'], segments: ['phone'], skip: ['desktop'], hand: ['phone'] };
 
 async function openLane(browser, name, size) {
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   await page.setViewport(size === 'phone' ? PHONE : DESKTOP);
   await page.evaluateOnNewDocument(seed, { auto: name !== 'off' });
-  const outside = [];
-  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1' && r.resourceType() !== 'image') outside.push(r.url()); });
+  const [outside, answered] = [[], []];
+  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== '127.0.0.1' && r.resourceType() !== 'image' && !answered.some((a) => r.url().startsWith(a))) outside.push(r.url()); });
   const [boostbox, nostrPosts] = [[], []];
   page.on('request', (r) => {
     const { pathname } = new URL(r.url());
@@ -523,8 +575,17 @@ async function openLane(browser, name, size) {
       const el = all.find((a) => !a.paused) || all.find((a) => a.src);
       return { playing: !!el && !el.paused && !el.ended && el.readyState >= 2, t: el?.currentTime ?? 0, src: el?.src ?? '' };
     }),
-    asked: async () => (await page.evaluate(() => window.__asked)).map((r) => ({ ...r, name: NAMES[r.to] ?? r.to })),
-    clear: () => page.evaluate(() => { window.__asked = []; }),
+    asked: async () => (t.wallet ? [...t.wallet.asked] : await page.evaluate(() => window.__asked)).map((r) => ({ ...r, name: NAMES[r.to] ?? r.to })),
+    clear: async () => { if (t.wallet) t.wallet.asked.length = 0; else await page.evaluate(() => { window.__asked = []; }); },
+    /** From the next page on: no extension, but a wallet over Nostr Wallet Connect that offers `more` beside the basics. */
+    async connect(connectorType, ...more) {
+      t.wallet = wallets.wallet('get_info', 'get_balance', 'pay_invoice', ...more);
+      await page.evaluateOnNewDocument((config, relay) => {
+        delete window.webln;
+        localStorage.setItem('bc:config', JSON.stringify(config));
+        window.WebSocket = new Proxy(window.WebSocket, { construct: (Fake, [url]) => (url.startsWith(relay) ? new window.__Socket(url) : new Fake(url)) });
+      }, { connectorName: 'Probe', connectorType, nwcUrl: t.wallet.link }, wallets.url);
+    },
     /** Press the button with that name: in the full player when it is open, else on the page. */
     async press(label) {
       const ok = await page.evaluate((l) => {
@@ -593,6 +654,19 @@ async function openLane(browser, name, size) {
       await sleep(2_500);
       check((await t.asked()).length === 0, `${what} pays nobody`, sum(await t.asked()));
       await t.clear();
+    },
+    /** Answer for Lightning Addresses, so that nothing leaves this machine: each publishes a node, and has an invoice for each amount. */
+    async lightningAddresses() {
+      answered.push('https://api.getalby.com/');
+      await page.setRequestInterception(true);
+      page.on('request', (r) => {
+        const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+        const json = (body) => r.respond({ status: 200, contentType: 'application/json', headers, body: JSON.stringify(body) });
+        if (r.url().startsWith(answered[0])) return json({ keysend: { status: 'OK', tag: 'keysend', pubkey: node('artist') } });
+        if (r.url() === `${APP}/api/lightning/lnurl/resolve`) return json({ tag: 'payRequest', callback: 'https://pay.example.com/cb', minSendable: 1000, maxSendable: 1e11, metadata: '[["text/plain","probe"]]' });
+        if (r.url() === `${APP}/api/lightning/lnurl/invoice`) return json({ pr: bech32.encode(`lnbc${JSON.parse(r.postData()).amount / 100}n`, Array.from({ length: 300 }, (_, i) => (i * 5) % 32), 2000) });
+        return r.continue();
+      });
     },
     async media(action, details) {
       await page.evaluate((a, d) => window.__media[a]({ action: a, ...d }), action, details);
@@ -675,6 +749,8 @@ async function main() {
   const media = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, serveSong);
   await new Promise((r) => media.listen(MEDIA_PORT, '127.0.0.1', r));
   cleanups.push(['stop song server', () => { media.close(); media.closeAllConnections(); }]);
+  wallets = await walletRelay(PORT + 2);
+  cleanups.push(['stop the wallet relay', () => wallets.close()]);
 
   if (await fetch(APP).then(() => true, () => false)) throw new Error(`port ${PORT} is in use`);
   if (!fs.existsSync(path.join(DIST, 'standalone/server.js'))) throw new Error('no production build: run `NEXT_DIST_DIR=.next-build npm run build` first');

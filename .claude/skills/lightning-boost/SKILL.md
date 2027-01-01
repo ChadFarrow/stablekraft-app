@@ -16,6 +16,7 @@ npx tsx --test lib/nostr/boost-note.test.ts         # i/k identifier pairs; who 
 npx tsx --test lib/feeds/channel-persons.test.ts    # Feed.persons written on every parse AND read by every boost path
 npx tsx --test lib/playlist/db-track.test.ts        # playlist feedGuid is the FEED guid, never the item guid
 npx tsx --test lib/lightning/fee-recipients.test.ts # which fee="true" rows are paid; every parse path uses the rule
+npm run test:one -- lib/lightning/keysend-support.test.ts # the real wallet library against a stand-in: who is asked for a keysend
 npx tsx --test lib/lightning/value-split-recipients.test.ts # what /api/lightning/value-splits pays; only the live PI lookup pays PI's 1%
 ```
 
@@ -74,7 +75,7 @@ console.log(e.length, e.map(x=>x.content.length)); p.close(r); process.exit(0)})
 ---
 
 ## Lightning Wallet Detection
-**Keysend capability** (`components/Lightning/BitcoinConnectProvider.tsx`): two signals combined with **OR**. Signal A = WebLN `GetInfoResponse.methods` (NWC wallets populate with `pay_keysend`/`multi_pay_keysend`, extensions with `keysend`). Signal B = provider-type whitelist (`alby`/`alby-hub`/`extension`/`coinos`) from `detectWalletProviderType()`. Either is sufficient.
+**Keysend capability** (`components/Lightning/BitcoinConnectProvider.tsx`): two signals combined with **OR**. Signal A = the methods of `provider.getInfo()`, read by `advertisesKeysend` (`lib/lightning/keysend-support.ts`): an NWC wallet that offers `pay_keysend` shows up as **`payKeysend`**, because the wallet library renames every NIP-47 method, and an extension as `keysend`. Until 2026-12-31 the app looked for the NIP-47 names, so this signal was never true for NWC and a generic wallet with keysend was refused. `multiKeysend` does not count: `keysend()` sends `pay_keysend`. Signal B = provider-type whitelist (`alby`/`alby-hub`/`extension`/`coinos`) from `detectWalletProviderType()`. Either is sufficient.
 
 OR (not methods-first) rescues Alby Hub users whose `get_info` lacks `pay_keysend` (older versions, partial NWC permissions, stale cache) while still correctly rejecting Primal (`nwc.primal` exposes `provider.keysend` via WebLN shim but relay doesn't implement `pay_keysend`). Eager `setKeysendSupported(...)` runs after `detectWalletProviderType` and before `provider.getInfo()` so the UI banner and lnaddress keysend-fallback don't flash `false` during 1–5s NWC cold-start. Do NOT probe with a real keysend — triggers payment popup in Alby extension. `detectWalletProviderType()` in `lib/lightning/wallet-detection.ts` also drives Lightning-address inference and avatar lookup. For `connectorType` values see `@getalby/bitcoin-connect/dist/connectors/index.d.ts`.
 
