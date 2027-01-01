@@ -1,7 +1,7 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useRef, ReactNode, useMemo, useCallback } from 'react';
-import { useNostr } from '@/contexts/NostrContext';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useMemo, useCallback } from 'react';
+import { isStillOurAccount } from '@/lib/auth/browser-account';
 
 export interface UserSettings {
   // NIP-38 auto-status publishing
@@ -38,13 +38,12 @@ const defaultSettings: UserSettings = {
 
 const UserSettingsContext = createContext<UserSettingsContextType | undefined>(undefined);
 
+// They go with the account: another one that signs in starts with the defaults (lib/auth/browser-account.ts).
 const STORAGE_KEY = 'user_settings';
 
 export function UserSettingsProvider({ children }: { children: ReactNode }) {
-  const { user } = useNostr();
   const [settings, setSettings] = useState<UserSettings>(defaultSettings);
   const [isLoaded, setIsLoaded] = useState(false);
-  const lastPubkeyRef = useRef<string | null | undefined>(undefined);
 
   // Load settings from localStorage on mount
   useEffect(() => {
@@ -61,31 +60,9 @@ export function UserSettingsProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Reset on identity change so per-account preferences don't bleed across logins on the same device.
-  useEffect(() => {
-    const pubkey = user?.nostrPubkey ?? null;
-    if (lastPubkeyRef.current === undefined) {
-      lastPubkeyRef.current = pubkey;
-      return;
-    }
-    if (lastPubkeyRef.current === pubkey) return;
-    const prev = lastPubkeyRef.current;
-    lastPubkeyRef.current = pubkey;
-    // Only wipe when switching between two distinct logged-in accounts.
-    // null → pubkey is initial session restore on page load, not a user switch.
-    if (prev !== null && pubkey !== null) {
-      setSettings(defaultSettings);
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch (error) {
-        console.error('Failed to clear user settings:', error);
-      }
-    }
-  }, [user?.nostrPubkey]);
-
   // Save settings to localStorage whenever they change
   useEffect(() => {
-    if (isLoaded) {
+    if (isLoaded && isStillOurAccount()) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
       } catch (error) {

@@ -15,19 +15,29 @@
  *   admin    the admin session ends with the sign-out, on a page that is not the admin page
  *   again    a failed sign-out, then a sign-in with a second account: its session holds, the first one's are gone
  *   site     a page of another site sends the sign-out and the sign-in: refused, and the person stays signed in
+ *   wallet   the same person signs in again: the wallet and the boost settings stay. Another person: no wallet, the defaults
+ *   tabs     another person signs in while a second tab pays: what the wallet has stays paid, and nothing more is asked of it
+ *   frozen   the same, with a second tab that does not hear of it: the check before each wallet call stops the boost
+ *   first    the first sign-in of a browser is no other account: a second tab stays as it is
+ *   older    a browser from before it kept whose wallet it holds: the same, by the signer that signed in there last
+ *   remote   the other person signs in with a remote signer (bunker://): the same
+ *   nip05    the other person signs in with a NIP-05 address, which has no signer: the same
  *
  * The browser is Chrome, on a PRODUCTION build and with nothing beyond this machine. Every key is made here.
  *   NEXT_DIST_DIR=.next-build npm run build     (it reads Google Fonts, so not in here)
  * Needs a Postgres on loopback (E2E_DATABASE_URL; Homebrew's is started and stopped if none answers), Chrome
- * (CHROME_PATH), and the ports E2E_PORT (4060) and E2E_PORT + 1. E2E_LANES=list,next runs only those.
+ * (CHROME_PATH), openssl, and the ports E2E_PORT (4060) to E2E_PORT + 2. The wallets and the remote signer are stand-ins on
+ * the last one: nothing is paid. E2E_LANES=list,next runs only those.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { WebSocketServer } from 'ws';
 import { findChrome } from '../lib/probe-chrome.mjs';
 import { SESSION_COOKIE_NAME, signSession } from '../lib/auth/session.ts';
 import { ADMIN_COOKIE_NAME, signAdminSession } from '../lib/admin-session.ts';
@@ -37,7 +47,7 @@ const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-e2e-sign-out-'));
 const require = createRequire(path.join(ROOT, 'package.json'));
 const puppeteer = require('puppeteer-core');
 const { PrismaClient } = require('@prisma/client');
-const { finalizeEvent, generateSecretKey, getPublicKey, nip19 } = require('nostr-tools');
+const { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } = require('nostr-tools');
 
 const PORT = Number(process.env.E2E_PORT || 4060);
 const DB = `sk_sign_out_e2e_${PORT}`;
@@ -51,6 +61,10 @@ const PGDATA =
   );
 const NEXT = `http://127.0.0.1:${PORT}`;
 const APP = `http://127.0.0.1:${PORT + 1}`;
+/** The relay of the wallets, and the song: a page plays a song over https only. */
+const WALLETS = `wss://127.0.0.1:${PORT + 2}`;
+/** The same relay for a remote signer: a production build opens no relay on a loopback address, so the test browser gives it a name. */
+const SIGNER = `wss://signer.test:${PORT + 2}`;
 const SESSION_SECRET = crypto.randomBytes(48).toString('base64');
 const ADMIN_SECRET = crypto.randomBytes(24).toString('hex');
 /** lane → the key of its first person, who is an admin and has an admin session too. */
@@ -80,6 +94,9 @@ const FIRST = 'Album of the first account';
 const SECOND = 'Album of the second account';
 const OWN = 'Album of this browser';
 const NEW = 'Album of the community';
+const PAYS = 'Album that takes boosts';
+/** Three payees of a boost of 100 sats. */
+const PAYEES = [['02', 60], ['03', 30], ['02', 10]].map(([start, split], i) => ({ name: `Payee ${i + 1}`, type: 'node', address: start + String(i + 1).repeat(64), split }));
 const slug = (title) => title.toLowerCase().replaceAll(' ', '-');
 
 /** lane → how its sign-out request ends, and whether the API is out of reach. The lane is in a cookie of its context. */
@@ -88,6 +105,83 @@ const COMMUNITY = {
   success: true, status: 'ok', totals: { people: 1, favorites: 1 },
   people: [{ pubkey: 'c'.repeat(64), npub: 'npub1community', displayName: 'Somebody', favoriteCount: 1, mostRecentAt: 1_760_000_000, favorites: [{ type: 'album', item: { id: slug(NEW), title: NEW, artist: 'Probe Band' }, favoritedAt: 1_760_000_000, nostrEventId: 'e1', originalItemId: slug(NEW) }] }],
 };
+/** A wallet that a person connects with a nostr+walletconnect:// link. It writes down what it is asked to pay; `hold` keeps its answers. */
+const wallets = new Map();
+function makeWallet() {
+  const [sk, secret] = [generateSecretKey(), generateSecretKey()];
+  const me = { sk, heard: [], asked: [], hold: null, link: `nostr+walletconnect://${getPublicKey(sk)}?relay=${encodeURIComponent(WALLETS)}&secret=${Buffer.from(secret).toString('hex')}` };
+  wallets.set(getPublicKey(sk), me);
+  return me;
+}
+/** A remote signer that holds the key of an account. */
+const signers = new Map();
+function makeSigner(userSk) {
+  const [sk, secret] = [generateSecretKey(), crypto.randomBytes(8).toString('hex')];
+  signers.set(getPublicKey(sk), { sk, userSk });
+  return `bunker://${getPublicKey(sk)}?relay=${encodeURIComponent(SIGNER)}&secret=${secret}`;
+}
+/** The relay of both: it answers each request as the wallet or the signer that it is for. */
+function serveRelay(ws) {
+  const send = (...msg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
+  const subs = new Map(); // the request, or the key of an app, that a subscription waits for → its ids
+  const waits = (what, id) => subs.set(what, [...(subs.get(what) ?? []), id]);
+  const now = () => Math.floor(Date.now() / 1000);
+  const methods = ['get_info', 'get_balance', 'pay_invoice', 'pay_keysend'];
+  ws.on('error', () => {});
+  ws.on('message', async (raw) => {
+    const [type, a, filter] = JSON.parse(raw.toString());
+    if (type === 'REQ') {
+      const wallet = wallets.get(filter.authors?.[0]);
+      if (wallet && filter.kinds?.includes(13194)) send('EVENT', a, finalizeEvent({ kind: 13194, created_at: now(), tags: [['encryption', 'nip44_v2']], content: methods.join(' ') }, wallet.sk));
+      for (const what of filter['#e'] ?? filter['#p'] ?? []) waits(what, a);
+      send('EOSE', a);
+    }
+    if (type !== 'EVENT') return;
+    send('OK', a.id, true, '');
+    const to = a.tags.find((t) => t[0] === 'p')?.[1];
+    const signer = a.kind === 24133 && signers.get(to);
+    if (signer) {
+      const key = nip44.getConversationKey(signer.sk, a.pubkey);
+      const { id, method, params } = JSON.parse(nip44.decrypt(a.content, key));
+      const result = { connect: () => 'ack', ping: () => 'pong', get_public_key: () => getPublicKey(signer.userSk), sign_event: () => JSON.stringify(finalizeEvent(JSON.parse(params[0]), signer.userSk)) }[method]?.();
+      const content = nip44.encrypt(JSON.stringify(result ? { id, result } : { id, error: `unsupported: ${method}` }), key);
+      const event = finalizeEvent({ kind: 24133, created_at: now(), tags: [['p', a.pubkey]], content }, signer.sk);
+      for (const sub of subs.get(a.pubkey) ?? []) send('EVENT', sub, event);
+      return;
+    }
+    const wallet = wallets.get(to);
+    if (a.kind !== 23194 || !wallet) return;
+    const key = nip44.getConversationKey(wallet.sk, a.pubkey);
+    const { method, params } = JSON.parse(nip44.decrypt(a.content, key));
+    wallet.heard.push(method);
+    if (method.startsWith('pay_')) {
+      const boost = params.tlv_records?.find((r) => r.type === 7629169)?.value;
+      wallet.asked.push({ sats: params.amount / 1000, name: boost && JSON.parse(Buffer.from(boost, 'hex').toString()).sender_name });
+      await wallet.hold;
+    }
+    const result = { get_info: { alias: 'probe', methods }, get_balance: { balance: 1_000_000 } }[method] ?? { preimage: 'aa'.repeat(32) };
+    const content = nip44.encrypt(JSON.stringify({ result_type: method, result }), key);
+    const event = finalizeEvent({ kind: 23195, created_at: now(), tags: [['p', a.pubkey], ['e', a.id]], content }, wallet.sk);
+    for (const sub of subs.get(a.id) ?? []) send('EVENT', sub, event);
+  });
+}
+/** Two seconds of silence. */
+function serveSong(req, res) {
+  const size = 32_000;
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + size, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(8_000, 24); h.writeUInt32LE(16_000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(size, 40);
+  const wav = Buffer.concat([h, Buffer.alloc(size)]);
+  const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+  const from = Number(range?.[1] ?? 0);
+  const body = wav.subarray(from, range?.[2] ? Number(range[2]) + 1 : undefined);
+  res.writeHead(range ? 206 : 200, {
+    'Access-Control-Allow-Origin': '*', 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': body.length,
+    ...(range && { 'Content-Range': `bytes ${from}-${from + body.length - 1}/${wav.length}` }),
+  });
+  res.end(body);
+}
+
 /** In front of the app: the network between, and a page may reach this machine only. */
 function front(req, res) {
   const lane = net[/probe_lane=(\w+)/.exec(req.headers.cookie || '')?.[1]] ?? {};
@@ -96,11 +190,12 @@ function front(req, res) {
   const api = at.startsWith('/api/');
   setTimeout(() => {
     if (api && lane.dead) return void req.socket.destroy();
-    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : at === '/api/nostr/global-favorites' ? [200, COMMUNITY] : [];
+    const [status, body] = at === '/api/nostr/auth/logout' && lane.refused ? [500, { error: 'no' }] : at === '/api/nostr/global-favorites' ? [200, COMMUNITY]
+      : at === '/api/nostr/auth/nip05-login' && lane.nip05 ? [200, { success: true, user: lane.nip05 }] : [];
     if (status) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); return; }
     const up = http.request(NEXT + req.url, { method: req.method, headers: req.headers }, (r) => {
       const headers = { ...r.headers };
-      if (headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace(/connect-src [^;]*/, "connect-src 'self'");
+      if (headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace(/connect-src [^;]*/, `connect-src 'self' ${WALLETS} ${SIGNER}`);
       res.writeHead(r.statusCode, headers);
       r.pipe(res);
     });
@@ -156,6 +251,8 @@ async function openLane(browser, db, lane) {
   await page.exposeFunction('__key', () => signer.user.id);
   await page.evaluateOnNewDocument(() => { window.nostr = { getPublicKey: () => window.__key(), signEvent: (e) => window.__sign(e) }; });
   await page.evaluateOnNewDocument(watch);
+  const warned = [];
+  page.on('console', (m) => { if (['warn', 'error'].includes(m.type())) warned.push(m.text().slice(0, 160)); });
   await page.goto(`${APP}/about`, { waitUntil: 'load' });
   await page.evaluate((user, sessionId) => {
     localStorage.setItem('nostr_user', JSON.stringify(user));
@@ -166,7 +263,7 @@ async function openLane(browser, db, lane) {
   const text = () => page.evaluate(() => document.querySelector('main')?.textContent ?? '');
   const press = (sel, label) => page.evaluate((s, l) => { const b = [...document.querySelectorAll(s)].find((e) => e.title === l || e.textContent.includes(l)); b?.click(); return !!b; }, sel, label);
   const t = {
-    check, page, session, one, two, text, press,
+    check, page, session, one, two, text, press, warned,
     open: async (to) => { await page.goto(APP + to, { waitUntil: 'load' }); },
     shows: (title, ms = 15_000) => until(async () => (await text()).includes(title), ms),
     /** Opens the menu and presses a button in it. A menu that closed again before the press is opened again, as a person does. */
@@ -222,7 +319,175 @@ async function secondSignsIn(t) {
   t.check((await answers(t, t.two)) === '200,401' && (await cookies(t)) === SESSION_COOKIE_NAME, 'its session holds, and no admin session is open', [await answers(t, t.two), await cookies(t)]);
 }
 
+const NAME = 'Name of the first person';
+/** What the first person has: a connected wallet, a name for the boosts, and an auto boost of 100 sats at the end of a song. */
+async function withWallet(t) {
+  const wallet = makeWallet();
+  await until(() => t.page.evaluate(() => localStorage.getItem('user_settings')), 10_000); // the page writes the defaults once, a moment after its load
+  await t.page.evaluate((link, name) => {
+    localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Alby Hub', connectorType: 'nwc.albyhub', nwcUrl: link }));
+    localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: true, autoBoostAmount: 100, defaultBoostAmount: 77, defaultBoostName: name }));
+    localStorage.setItem('boostSenderName', name);
+  }, wallet.link, NAME);
+  return wallet;
+}
+/** Plays the song to its end, and gives what the wallet was asked for by then. `rows`: how many payments to wait for. */
+async function hear(t, wallet, rows, page = t.page) {
+  const before = wallet.asked.length;
+  await page.bringToFront();
+  const play = () => page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')].find((b) => b.getClientRects().length && (b.getAttribute('aria-label') || b.title).endsWith('Play Song 1'));
+    if (!button) return false;
+    window.__ended = false;
+    // The app goes back to the start of the song right after its end.
+    for (const a of document.querySelectorAll('audio')) a.addEventListener('ended', () => { window.__ended = true; });
+    button.click();
+    return true;
+  }).catch(() => false);
+  await until(play, 10_000);
+  if (!(await until(() => page.evaluate(() => window.__ended).catch(() => false), 10_000))) {
+    t.check(false, 'the song plays to its end', await page.evaluate(() => [...document.querySelectorAll('audio')].map((a) => [a.src, a.currentTime, a.paused, a.error?.message]).concat([[...document.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') || b.title || b.textContent)])));
+  }
+  if (!(await until(() => wallet.asked.length >= before + rows, 6_000))) t.check(false, `the wallet is asked for ${rows} payments`, { heard: wallet.heard, page: t.warned.slice(-8), holds: await holds(page) });
+  await sleep(rows ? 300 : 3_000); // nothing may come after it
+  return wallet.asked.slice(before);
+}
+/** What the browser holds, and what the menu says about a wallet. */
+const holds = (page) => page.evaluate(async () => {
+  // To open a database that is not there would make it, without the table of the app.
+  const made = (await indexedDB.databases()).some((d) => d.name === 'stablekraft-secure');
+  const records = !made ? [] : await new Promise((done) => {
+    const open = indexedDB.open('stablekraft-secure');
+    open.onsuccess = () => {
+      const db = open.result;
+      if (!db.objectStoreNames.contains('kv')) { db.close(); done([]); return; }
+      const keys = db.transaction('kv').objectStore('kv').getAllKeys();
+      keys.onsuccess = () => { db.close(); done(keys.result); };
+    };
+  });
+  const s = JSON.parse(localStorage.getItem('user_settings') || '{}');
+  return { wallet: records.includes('secret:wallet-config') || !!localStorage.getItem('sk_wallet_meta') || !!localStorage.getItem('bc:config'), auto: !!s.autoBoostEnabled, sats: s.defaultBoostAmount, name: `${s.defaultBoostName || ''}${localStorage.getItem('boostSenderName') || ''}` };
+});
+const all = (asked) => asked.map((a) => a.sats).sort().join() === '10,30,60' && asked.every((a) => a.name?.startsWith(NAME));
+const kept = (h) => h.wallet && h.auto && h.sats === 77 && h.name === NAME + NAME;
+const gone = (h) => !h.wallet && !h.auto && h.sats === 21 && h.name === '';
+/** The wallet connects a moment after the page. */
+const connected = async (t, page = t.page) => { await until(async () => (await holds(page)).wallet, 10_000); await sleep(1_500); };
+async function signsIn(t, person, name, how = 'Browser Extension', typed) {
+  t.as(person);
+  t.check(await t.menu('Sign in with Nostr'), 'the menu has the sign-in');
+  await until(() => t.press('[role="dialog"] button', how), 10_000, 20);
+  if (typed) {
+    await (await t.page.waitForSelector('[role="dialog"] input[type="text"]')).type(typed);
+    await t.press('[role="dialog"] button', 'Connect');
+  }
+  t.check(await until(async () => (await t.who()) === name, 15_000), `${name} signs in`, await t.who());
+}
+
+async function otherWay(t, how, typed) {
+  const wallet = await withWallet(t);
+  await t.open(`/album/${slug(PAYS)}`);
+  await connected(t);
+  t.check(kept(await holds(t.page)), 'the first person has a wallet and settings', await holds(t.page));
+  await t.signOut();
+  await signsIn(t, t.two, 'Person Two', how, typed);
+  t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person: no wallet, and the settings are the defaults', await holds(t.page));
+  const asked = await hear(t, wallet, 0);
+  t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
+}
+
+async function secondTab(t, deaf = false) {
+  const wallet = await withWallet(t);
+  await t.open(`/album/${slug(PAYS)}`);
+  const other = await t.page.browserContext().newPage();
+  // As a tab that the browser froze: the news of another tab does not reach it.
+  if (deaf) await other.evaluateOnNewDocument(() => { const add = window.addEventListener; window.addEventListener = function (type, ...more) { if (type !== 'storage') add.call(this, type, ...more); }; });
+  await other.goto(`${APP}/album/${slug(PAYS)}`, { waitUntil: 'load' });
+  await connected(t, other);
+  let release;
+  wallet.hold = new Promise((go) => { release = go; });
+  const first = await hear(t, wallet, 1, other);
+  t.check(first.length >= 1 && first.length < 3, `a boost runs in the second tab: the wallet has ${first.length} of its 3 payments`, first);
+  const shows = () => other.evaluate(() => document.querySelector('[title^="Person"]')?.title).catch(() => null);
+  await t.page.bringToFront();
+  await t.signOut();
+  await signsIn(t, t.two, 'Person Two');
+  if (!deaf) t.check(await until(async () => (await shows()) === 'Person Two', 10_000), 'the second tab shows the second person too', await shows());
+  release();
+  await sleep(3_000);
+  t.check(wallet.asked.length === first.length, 'the wallet is asked for nothing more', wallet.asked);
+  if (deaf) {
+    t.check((await shows()) === 'Person One', 'and that tab did not load again', await shows());
+    await other.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    t.check(await until(async () => (await shows()) === 'Person Two', 10_000), 'somebody comes back to that tab: it shows the second person', await shows());
+  }
+  t.check(gone(await holds(other)), 'no wallet is left, and the settings are the defaults', await holds(other));
+  const asked = await hear(t, wallet, 0, other);
+  t.check(!asked.length, 'the end of a song in the second tab asks it for nothing', asked);
+}
+
 const LANES = {
+  wallet: async (t) => {
+    const wallet = await withWallet(t);
+    await t.open(`/album/${slug(PAYS)}`);
+    await connected(t);
+    let asked = await hear(t, wallet, 3);
+    t.check(all(asked), 'the end of a song pays 100 sats from the wallet of the first person', asked);
+    await t.signOut();
+    await sleep(500);
+    t.check(kept(await holds(t.page)), 'a sign-out alone changes neither the wallet nor the settings', await holds(t.page));
+    asked = await hear(t, wallet, 3);
+    t.check(all(asked), 'and the end of a song pays as before', asked);
+    await signsIn(t, t.one, 'Person One');
+    await connected(t);
+    t.check(kept(await holds(t.page)), 'the same person again: the wallet and the settings are there', await holds(t.page));
+    asked = await hear(t, wallet, 3);
+    t.check(all(asked), 'and the end of a song pays as before', asked);
+    await t.signOut();
+    await signsIn(t, t.two, 'Person Two');
+    t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person: no wallet, and the settings are the defaults', await holds(t.page));
+    asked = await hear(t, wallet, 0);
+    t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
+    await t.press('button[title="User Menu"][aria-expanded="false"]', 'User Menu');
+    t.check(await until(() => t.page.evaluate(() => /Connect Lightning Wallet/.test(document.querySelector('#sk-user-menu')?.textContent ?? '')), 3_000), 'the menu offers to connect one');
+    await t.open('/about');
+    await sleep(1_500);
+    t.check(gone(await holds(t.page)), 'and after a reload it is the same', await holds(t.page));
+  },
+  tabs: (t) => secondTab(t),
+  frozen: (t) => secondTab(t, true),
+  first: async (t) => {
+    await t.page.evaluate(() => { for (const key of ['nostr_user', 'nostr_login_type', 'sk_last_account']) localStorage.removeItem(key); });
+    await t.open('/about');
+    const other = await t.page.browserContext().newPage();
+    await other.goto(`${APP}/about`, { waitUntil: 'load' });
+    await other.evaluate(() => { window.__stays = true; });
+    await t.page.bringToFront();
+    await signsIn(t, t.one, 'Person One');
+    await sleep(1_500);
+    t.check(await other.evaluate(() => window.__stays === true).catch(() => false), 'the first sign-in of the browser: the second tab stays as it is');
+    await other.bringToFront();
+    await sleep(1_500);
+    t.check(await other.evaluate(() => window.__stays === true).catch(() => false), 'also when somebody comes back to it');
+  },
+  older: async (t) => {
+    const wallet = await withWallet(t);
+    await t.page.evaluate((id) => {
+      localStorage.removeItem('nostr_user');
+      localStorage.removeItem('nostr_login_type');
+      localStorage.removeItem('sk_last_account');
+      localStorage.setItem('nostr_preferred_signer', JSON.stringify({ [`${id}-device-x`]: { userPubkey: id, deviceId: 'device-x', signerType: 'extension', lastUsed: 1_700_000_000_000 } }));
+    }, t.one.user.id);
+    await t.open(`/album/${slug(PAYS)}`);
+    await connected(t);
+    t.check(kept(await holds(t.page)), 'nobody is signed in: the wallet and the settings are there', await holds(t.page));
+    await signsIn(t, t.two, 'Person Two');
+    t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person than the last one: no wallet, and the defaults', await holds(t.page));
+    const asked = await hear(t, wallet, 0);
+    t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
+  },
+  remote: (t) => otherWay(t, 'Bunker URI', makeSigner(t.two.sk)),
+  nip05: (t) => { net.nip05.nip05 = t.two.user; return otherWay(t, 'NIP-05 Address', 'two@example.com'); },
   list: async (t) => {
     await t.open('/favorites');
     await t.signedIn();
@@ -367,10 +632,20 @@ async function main() {
     for (const n of [1, 2]) await db.track.create({ data: { id: `${id}-${n}`, guid: `${id}-${n}`, title: `Song ${n}`, artist: 'Probe Band', album: title, feedId: id, audioUrl: `https://feeds.example.com/${id}-${n}.mp3`, duration: 180, trackOrder: n, updatedAt: new Date() } });
   }
 
-  for (const port of [PORT, PORT + 1]) if (await fetch(`http://127.0.0.1:${port}`).then(() => true, () => false)) throw new Error(`port ${port} is in use`);
+  await db.feed.create({ data: { id: slug(PAYS), title: PAYS, artist: 'Probe Band', type: 'album', medium: 'music', guid: crypto.randomUUID(), originalUrl: 'https://feeds.example.com/pays.xml', status: 'active', v4vValue: { type: 'lightning', method: 'keysend', recipients: PAYEES }, updatedAt: new Date() } });
+  await db.track.create({ data: { id: 'pays-1', guid: 'pays-1', title: 'Song 1', artist: 'Probe Band', album: PAYS, feedId: slug(PAYS), audioUrl: `${WALLETS.replace('wss', 'https')}/song.wav`, duration: 2, trackOrder: 1, v4vValue: { type: 'lightning', method: 'keysend', recipients: PAYEES }, updatedAt: new Date() } });
+
+  for (const port of [PORT, PORT + 1, PORT + 2]) if (await fetch(`http://127.0.0.1:${port}`).then(() => true, () => false)) throw new Error(`port ${port} is in use`);
   const srv = http.createServer(front);
   await new Promise((r, no) => srv.once('error', no).listen(PORT + 1, '127.0.0.1', r));
   cleanups.push(['stop the front', () => { srv.close(); srv.closeAllConnections(); }]);
+  const [key, cert] = ['key.pem', 'cert.pem'].map((f) => path.join(SCRATCH, f));
+  const made = run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1']);
+  if (!made.ok) throw new Error(`openssl: ${made.out}`);
+  const side = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, serveSong);
+  new WebSocketServer({ server: side }).on('connection', serveRelay);
+  await new Promise((r, no) => side.once('error', no).listen(PORT + 2, '127.0.0.1', r));
+  cleanups.push(['stop the wallets', () => { side.close(); side.closeAllConnections(); }]);
 
   if (!fs.existsSync(path.join(DIST, 'standalone/server.js'))) throw new Error('no production build: run `NEXT_DIST_DIR=.next-build npm run build` first');
   fs.cpSync(path.join(DIST, 'static'), path.join(DIST, 'standalone', path.basename(DIST), 'static'), { recursive: true });
@@ -395,8 +670,9 @@ async function main() {
     executablePath: process.env.CHROME_PATH || findChrome(),
     headless: 'new',
     args: [
-      '--mute-audio', '--disable-features=MacAppCodeSignClone',
-      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', // this machine and nothing else
+      '--mute-audio', '--disable-features=MacAppCodeSignClone', '--autoplay-policy=no-user-gesture-required',
+      '--host-resolver-rules=MAP signer.test 127.0.0.1 , MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', // this machine and nothing else
+      '--ignore-certificate-errors', // the certificate of the wallets' relay is self-signed; this browser is the test's own
       `--user-data-dir=${path.join(SCRATCH, 'chrome')}`, '--no-first-run',
     ],
   });

@@ -91,6 +91,14 @@ test('save then clear: Disconnect leaves no local copy at all', async () => {
   assert.equal(storage.map.size, 0);
 });
 
+test('a record whose meta key is gone is deleted, never used: the page closed in the middle of a clear', async () => {
+  const { storage, store, deps } = setup();
+  await saveWalletConfig(NWC_CONFIG, deps);
+  storage.removeItem(WALLET_META_KEY);
+  assert.equal(await loadWalletConfig(deps), null);
+  assert.equal(await store.get('wallet-config'), null);
+});
+
 test('save with no store writes nothing plain (memory only)', async () => {
   const storage = memoryStorage();
   assert.equal(await saveWalletConfig(NWC_CONFIG, { storage, store: null }), false);

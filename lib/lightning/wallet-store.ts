@@ -11,8 +11,9 @@
  *      reconnects from `bc:config`, before `init()` can switch persistence off;
  *   2. imports, `init({ persistConnection: false })`, and connects from
  *      `loadSavedWallet()` itself;
- *   3. saves in `onConnected` (`rememberConnectedWallet`) and clears ONLY in its
- *      Disconnect (`forgetWallet`). Never clear in `onDisconnected`: the library calls
+ *   3. saves in `onConnected` (`rememberConnectedWallet`) and clears in its Disconnect
+ *      (`forgetWallet`). The one other place that clears is lib/auth/browser-account.ts, when
+ *      another account signs in. Never clear in `onDisconnected`: the library calls
  *      its own `disconnect()` when a connect fails, so one dead relay at page load would
  *      delete the wallet.
  *
@@ -26,7 +27,8 @@
  *
  * `sk_wallet_meta` holds `{ connectorType, connectorName }` and no secret. It answers
  * "is a wallet saved?" synchronously (Data Saver decides whether to load the library at
- * all on that), where the encrypted record can only answer asynchronously.
+ * all on that), where the encrypted record can only answer asynchronously. A record with no
+ * meta key is one that was being cleared when the page closed: it is deleted, never used.
  *
  * Tests: `lib/lightning/wallet-store.test.ts`.
  */
@@ -108,6 +110,10 @@ export async function migrateLegacyWalletConfig(deps: WalletStoreDeps): Promise<
 /** The saved connector config, or null. A store that fails to read gives null and keeps the meta key. */
 export async function loadWalletConfig(deps: WalletStoreDeps): Promise<WalletConnectorConfig | null> {
   if (!deps.store) return null;
+  if (deps.storage.getItem(WALLET_META_KEY) === null) {
+    await clearRecord(deps.store);
+    return null;
+  }
   let raw: string | null;
   try {
     raw = await deps.store.get(SECRET_NAME);
@@ -115,8 +121,7 @@ export async function loadWalletConfig(deps: WalletStoreDeps): Promise<WalletCon
     return null;
   }
   const config = parseConnectorConfig(raw);
-  if (config) writeMeta(deps.storage, config);
-  else deps.storage.removeItem(WALLET_META_KEY);
+  if (!config) deps.storage.removeItem(WALLET_META_KEY);
   return config;
 }
 
@@ -137,12 +142,14 @@ export async function saveWalletConfig(config: WalletConnectorConfig, deps: Wall
 export async function clearWalletConfig(deps: WalletStoreDeps): Promise<void> {
   deps.storage.removeItem(WALLET_META_KEY);
   deps.storage.removeItem(LEGACY_BC_CONFIG_KEY);
-  if (!deps.store) return;
+  if (deps.store) await clearRecord(deps.store);
+}
+
+async function clearRecord(store: SecretStore): Promise<void> {
   try {
-    await deps.store.delete(SECRET_NAME);
+    await store.delete(SECRET_NAME);
   } catch {
-    // Nothing more can be done here; the meta key is gone, so nothing reconnects from it
-    // until the record can be read again.
+    // The meta key is gone, so nothing reconnects from the record, and the next load tries again.
   }
 }
 
@@ -193,7 +200,7 @@ export function rememberConnectedWallet(config: WalletConnectorConfig): Promise<
   return enqueue(() => saveWalletConfig(config, browserDeps()));
 }
 
-/** Delete every local copy. Called only from the user's Disconnect. */
+/** Delete every local copy: the user's Disconnect, or another account signed in (lib/auth/browser-account.ts). */
 export function forgetWallet(): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
   current = null;
