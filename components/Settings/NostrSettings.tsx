@@ -58,7 +58,7 @@ export default function NostrSettings() {
       if (result.success) {
         toast.success('Signer reconnected');
       } else {
-        toast.error(result.error || `Reconnect failed. Please try again. If that does not help, log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
+        toast.error(result.error || `Reconnect failed. Try it once more, or log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

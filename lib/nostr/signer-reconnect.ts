@@ -143,7 +143,7 @@ async function restoreNIP46Connection(
       if (!signer.isAvailable()) {
         return {
           success: false,
-          error: `Signer not available after reconnection. Please try again. If that does not help, log out and sign in with your signer again. ${LOG_OUT_COST}`
+          error: `Signer not available after reconnection. Try "Reconnect signer" in the settings once more, or log out and sign in with your signer again. ${LOG_OUT_COST}`
         };
       }
     }
@@ -322,7 +322,7 @@ export async function verifyNIP46Connection(
     const detail = lastReauthError ? ` (${lastReauthError})` : '';
     return {
       success: false,
-      error: `Signer connection could not be re-established${detail}. The Nostr relay may be unreachable — please try again. If that does not help, log out and sign in with your signer again. ${LOG_OUT_COST}`
+      error: `Signer connection could not be re-established${detail}. The Nostr relay may be unreachable. Try "Reconnect signer" in the settings once more, or log out and sign in with your signer again. ${LOG_OUT_COST}`
     };
   }
 

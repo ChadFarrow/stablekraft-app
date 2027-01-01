@@ -904,7 +904,7 @@ export function BoostButton({
               
               // Set user-visible error
               if (errorMessage.includes('timeout')) {
-                setNostrError('Signing timed out. Your signer may not be responding. Please check that it is open and try again.');
+                setNostrError('Your signer did not answer in time. Open your signer app before your next boost.');
               } else if (errorMessage.includes('not available') || errorMessage.includes('disconnected')) {
                 setNostrError('Connection lost. Please try reconnecting your signer.');
               } else {
@@ -912,6 +912,7 @@ export function BoostButton({
               }
               setNostrStatus('failed');
 
+              // The boost is paid here, so no text may ask for it again.
               // For NIP-46, surface a one-tap Reconnect action so the user doesn't
               // have to walk to Settings → Reconnect signer themselves.
               if (signerType === 'nip46' || signerType === 'nsecbunker') {
@@ -926,9 +927,9 @@ export function BoostButton({
                         const result = await reconnectSignerManually();
                         toast.dismiss(reconnectToastId);
                         if (result.success) {
-                          toast.success('Signer reconnected — try the boost again.');
+                          toast.success('Signer reconnected for your next boost. This one is already sent.');
                         } else {
-                          toast.error(result.error || `Reconnect failed. Please try again. If that does not help, log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
+                          toast.error(result.error || `Reconnect failed. Try "Reconnect signer" in the settings, or log out and sign in again. ${LOG_OUT_COST}`, { duration: 15_000 });
                         }
                       } catch (err) {
                         toast.dismiss(reconnectToastId);

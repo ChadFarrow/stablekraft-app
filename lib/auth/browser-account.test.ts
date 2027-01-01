@@ -144,7 +144,7 @@ test('the page settles it before it renders, and each payment asks right before 
 });
 
 test('each text that sends a person to the log-out says that it disconnects the wallet', () => {
-  const sends = /\b(log|sign)(ging|ing)? out(,| and\b)/i;
+  const sends = /\b(log|sign)(ging|ing)? out(,|\.(?!\.)| and\b| then\b)/i;
   const found: string[] = [];
   for (const dir of ['app', 'components', 'contexts', 'hooks', 'lib']) {
     for (const name of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
@@ -157,4 +157,11 @@ test('each text that sends a person to the log-out says that it disconnects the 
     }
   }
   assert.ok(found.length >= 9, `the scan finds the texts: ${found.join(', ')}`);
+});
+
+test('after a paid boost whose note failed, no text asks for the boost again', () => {
+  const source = readFileSync('components/Lightning/BoostButton.tsx', 'utf8');
+  const afterThePayment = source.slice(source.indexOf("setNostrStatus('connecting')"), source.lastIndexOf("setNostrStatus('failed')"));
+  assert.ok(afterThePayment.length > 5_000, 'the part that posts the note is found');
+  assert.doesNotMatch(afterThePayment, /(set\w+Error|toast\.\w+)\([^\n]*try (the boost |it |that )?again/i);
 });
