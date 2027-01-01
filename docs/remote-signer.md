@@ -1,6 +1,6 @@
 # The remote signer (NIP-46): who it is, its relays, and what a relay refuses
 
-Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/signer-sign-in.ts` (`savedSignIn`, `clearSignIn`), `lib/auth/signed-out.ts`, `/api/nostr/auth/logout`, `settleOldSignIn` and `logout` in `contexts/NostrContext.tsx`, `lib/nostr/bunker-scan.ts`, `lib/nostr/bunker-qr.ts`, `components/Nostr/BunkerScanner.tsx`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
+Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWalletBackup`), `lib/nostr/nip46-relays.ts` (`pairingRelays`, `SignerRelays`, `refusedRequestError`), `lib/nostr/nip46-client.ts`, `components/Nostr/hooks/useNip46Connection.ts`, the `relays` and `proven` of a stored connection in `lib/nostr/nip46-storage.ts`, `lib/nostr/signer-sign-in.ts` (`savedSignIn`, `clearSignIn`), `lib/auth/signed-out.ts`, `/api/nostr/auth/logout`, `settleOldSignIn`, `endSignIn` and `logout` in `contexts/NostrContext.tsx`, `lib/nostr/bunker-scan.ts`, `lib/nostr/bunker-qr.ts`, `components/Nostr/BunkerScanner.tsx`, `lib/nostr/favorites-sync-failure.ts` or the notice on /favorites that shows its reasons. The rest of the signer is in the skill `nostr-signer`.
 
 ## Who the signer is
 
@@ -65,11 +65,11 @@ Read before you edit `lib/nostr/nip46-pairing.ts` (`readSignerEvent`, `mayHoldWa
   - the row of another account stays;
   - nothing puts a connection back: an answer of the signer that comes after a sign-out, also one in another tab,
     writes nothing (`renewNIP46Connection`, `proveSavedSignIn`, which also closes its client). `nostr-login` writes its
-    record itself, so `logout` ends its signer first, with the package's own event `nlLogout`. A profile answer that comes
+    record itself, so `endSignIn` (the part of `logout` that the app also calls itself) ends its signer first, with the package's own event `nlLogout`. A profile answer that comes
     late writes no user (`stillSignedIn` in `NostrContext.tsx`);
   - the app's own NIP-46 key stays, encrypted (docs/secrets-at-rest.md): it belongs to the browser, not to a sign-in.
 - **The session ends with the sign-out, also when its request fails** (`lib/auth/signed-out.ts`, 2026-12-31). The session
-  cookies are httpOnly, so only an answer of the server can delete them. `logout` therefore first sets a cookie of the
+  cookies are httpOnly, so only an answer of the server can delete them. `endSignIn` therefore first sets a cookie of the
   page's own, `sk_signed_out`: it needs no request and goes with every later one, and `requireUser` and `checkAdminAuth`
   then take no session from this browser. The mark only refuses. The answer to a sign-out deletes it with
   the sessions, and so does a sign-in. A page load that finds the mark sends the sign-out once more, once per load: no

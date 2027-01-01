@@ -196,15 +196,19 @@ export function loadSavedWallet(): Promise<WalletConnectorConfig | null> {
 /** Keep the connection the library just made. Called from `onConnected`. */
 export function rememberConnectedWallet(config: WalletConnectorConfig): Promise<boolean> {
   if (typeof window === 'undefined') return Promise.resolve(false);
-  current = config;
-  return enqueue(() => saveWalletConfig(config, browserDeps()));
+  return enqueue(() => {
+    current = config;
+    return saveWalletConfig(config, browserDeps());
+  });
 }
 
 /** Delete every local copy: the user's Disconnect, a sign-out, or another account signed in (lib/auth/browser-account.ts). */
 export function forgetWallet(): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
-  current = null;
-  return enqueue(() => clearWalletConfig(browserDeps()));
+  return enqueue(() => {
+    current = null; // in the queue, or a load that still reads the record would put it back
+    return clearWalletConfig(browserDeps());
+  });
 }
 
 /**

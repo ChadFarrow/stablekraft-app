@@ -524,6 +524,8 @@ const LANES = {
     await until(() => wallet.asked.length >= 3, 6_000);
     t.check(all(wallet.asked), 'it ends with all three, each one once', wallet.asked);
     await noWallet(t, wallet);
+    await signsIn(t, t.two, 'Person Two');
+    t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person after the sign-out: no wallet, and the settings are the defaults', await holds(t.page));
   },
   early: async (t) => {
     const wallet = await withWallet(t);

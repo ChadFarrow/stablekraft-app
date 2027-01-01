@@ -199,6 +199,7 @@ export default function UserMenu({ className = '' }: UserMenuProps) {
       return;
     }
     if (backupStatus === 'sign-in-again') {
+      setShowDropdown(false); // on a phone the open menu covers the message
       const { BACKUP_SIGN_IN_AGAIN } = await import('@/lib/nostr/nwc-backup');
       toast.info(BACKUP_SIGN_IN_AGAIN);
       return;

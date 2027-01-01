@@ -279,5 +279,5 @@ test('"Reconnect signer": a signer that does not answer renews nothing, and an e
   later(8);
   const ended = await reconnectSignerManually();
   assert.deepEqual([ended.success, ended.ended], [false, true]);
-  assert.match(ended.error ?? '', /7 days without use.*Log out, then sign in with your signer again/);
+  assert.match(ended.error ?? '', /7 days without use.*Log out, then sign in with your signer again.*disconnects your wallet/);
 });

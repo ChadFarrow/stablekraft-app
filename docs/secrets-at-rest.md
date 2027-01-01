@@ -87,6 +87,8 @@ are in the encrypted store", so "not loaded yet" is never taken for "absent").
     to reconnect the saved wallet, or that connect would come back after the sign-out.
   - A boost that runs in the tab of the sign-out ends with its wallet, as after Disconnect. Another tab stops before its next
     payment (`sk_last_sign_out`) and loads again.
+  - The wallet picker stays mounted, so it lets go too: of a pasted connection string, and of a restore from the backup that
+    still waits for the signer (`WalletConnectModal.tsx`; part 6 of `lib/nostr/nwc-backup.browser-probe.mjs`).
 - **How both of these are done:**
   - Another account: in one place, at the start of a page load (`settleAccount`, called while `NostrContext.tsx`
     loads, before the first render), because every sign-in ends in a page load. A sign-in without one needs its own call.

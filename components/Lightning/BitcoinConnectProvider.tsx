@@ -739,6 +739,7 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
           // so the restored connection is saved encrypted (onConnected), never as plain bc:config.
           await ensureBitcoinConnect();
           const { connectNWC } = (await loadBitcoinConnect()).bc;
+          if (cancelled) return; // a sign-out while the library loaded
           connectNWC(uri);
           console.log('🔄 Restoring wallet from Nostr backup after sign-in');
           const { toast } = await import('@/components/Toast');

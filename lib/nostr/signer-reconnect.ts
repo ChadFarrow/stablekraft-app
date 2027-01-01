@@ -18,7 +18,7 @@ export interface ReconnectResult {
 }
 
 const CONNECTION_ENDED =
-  'Your signer is no longer connected. A connection ends after 7 days without use. Log out, then sign in with your signer again.';
+  'Your signer is no longer connected. A connection ends after 7 days without use. Log out, then sign in with your signer again. That also disconnects your wallet, so connect it again if it does not come back.';
 
 /**
  * Get current user's pubkey from localStorage
