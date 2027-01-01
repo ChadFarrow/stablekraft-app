@@ -928,7 +928,7 @@ export function BoostButton({
                         if (result.success) {
                           toast.success('Signer reconnected — try the boost again.');
                         } else {
-                          toast.error(result.error || 'Reconnect failed. Please log out and back in.');
+                          toast.error(result.error || 'Reconnect failed. Please log out and back in.', { duration: 15_000 });
                         }
                       } catch (err) {
                         toast.dismiss(reconnectToastId);

@@ -2555,9 +2555,15 @@ async function usedSigner(browser: Browser, nak?: string) {
   await p.waitFor(`!!__sk.find('${RECONNECT}')`, 60000, '"Reconnect signer"');
   await p.pass(3000);
   await p.evaluate(`__sk.click('${RECONNECT}')`);
-  const said = await p.waitFor(`document.body.innerText.includes(${JSON.stringify(`${ENDED} Log out, then sign in with your signer again.`)})`, 40000, 'the message').then(() => true, () => false);
+  const message = `document.body.innerText.includes(${JSON.stringify(`${ENDED} Log out, then sign in with your signer again. That also disconnects your wallet`)})`;
+  const said = await p.waitFor(message, 40000, 'the message').then(() => true, () => false);
+  // How long it stays, in the page's own time: a skip takes real time too, and five parts share this machine.
+  await p.evaluate(`(() => { const from = Date.now(); const look = setInterval(() => { if (${message}) return; clearInterval(look); window.__stayed = Date.now() - from; }, 100); })()`);
   check(said && (await saved()).current === null, `${name}: after 8 days without use the signer is gone, and "Reconnect signer" says what to do`);
   await screenshots(p, `signer-ended-${nak ? 'bunker' : 'amber'}`);
+  await p.pass(15_000);
+  const stayed = await p.waitFor(`window.__stayed`, 20000, 'the end of the message').then(() => p.evaluate<number>(`window.__stayed`), () => 0);
+  check(stayed > 10_000, `${name}: and it stays long enough to read it, ${Math.round(stayed / 1000)} s`);
   if (!nak) {
     await p.evaluate(`__sk.click('^Logout$')`);
     await p.waitFor(`!localStorage.getItem('nostr_user')`, 20000, 'the log out');
