@@ -1,6 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { nip19 } from 'nostr-tools';
 import { LAST_ACCOUNT_KEY, isStillOurAccount, settleAccount } from './browser-account';
 
 const [ONE, TWO] = ['1'.repeat(64), '2'.repeat(64)];
@@ -38,8 +39,9 @@ test('another account starts with no wallet and no settings, and only once', () 
 
 test('another account without a sign-out in between, and a key in its npub form', () => {
   signIn(ONE); settleAccount(); fill();
-  signIn('npub1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygsxxpn8a'); // no valid key: compared as it stands
-  settleAccount();
+  signIn(nip19.npubEncode(ONE)); settleAccount();
+  assert.equal(left(), THINGS.length, 'the same key');
+  signIn(nip19.npubEncode(TWO)); settleAccount();
   assert.equal(left(), 0);
 });
 
@@ -82,6 +84,14 @@ test('a page knows when the browser is another account\'s', () => {
   assert.equal(isStillOurAccount(), false);
   signIn(TWO); settleAccount();
   assert.equal(isStillOurAccount(), true, 'after its page load');
+});
+
+test('the first sign-in of a browser is no other account for the tabs that are open', () => {
+  settleAccount();
+  kept.set(LAST_ACCOUNT_KEY, ONE); // another tab
+  assert.equal(isStillOurAccount(), true);
+  kept.set(LAST_ACCOUNT_KEY, TWO);
+  assert.equal(isStillOurAccount(), false, 'the next one is');
 });
 
 test('no storage: nothing throws', () => {

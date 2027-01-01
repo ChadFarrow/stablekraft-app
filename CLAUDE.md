@@ -119,7 +119,7 @@ npm run e2e:account-picture      # the account picture and the menu button stay 
 npm run e2e:sign-out             # after a sign-out the favorites page and the hearts load again for this browser: at once, when the
                                  # sign-out request fails, when nothing answers, after a heart tap; a second account that signs in
                                  # right after it has its own list, no wallet and the default boost settings, in every tab and with
-                                 # each kind of sign-in, and the same account finds its wallet again (lanes wallet, tabs, frozen, older, remote, nip05)
+                                 # each kind of sign-in, and the same account finds its wallet again (lanes wallet, tabs, frozen, first, older, remote, nip05)
                                  # — LOCAL database, a signed session, stand-in wallets, nothing is paid, a production build in
                                  # .next-build. E2E_LANES=list,next runs only those
 npm run e2e:keyboard             # the app by keys only and as a screen reader gets it (docs/accessibility.md): play a track, seek

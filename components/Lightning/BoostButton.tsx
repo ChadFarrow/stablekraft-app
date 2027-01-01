@@ -1734,7 +1734,7 @@ export function BoostButton({
                     disabled={!isNostrSignedIn}
                     onChange={(e) => {
                       setPostToNostr(e.target.checked);
-                      localStorage.setItem('boostPostToNostr', String(e.target.checked));
+                      if (isStillOurAccount()) localStorage.setItem('boostPostToNostr', String(e.target.checked));
                     }}
                     className="h-4 w-4 accent-yellow-500 disabled:opacity-50"
                   />

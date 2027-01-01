@@ -18,6 +18,7 @@
  *   wallet   the same person signs in again: the wallet and the boost settings stay. Another person: no wallet, the defaults
  *   tabs     another person signs in while a second tab pays: what the wallet has stays paid, and nothing more is asked of it
  *   frozen   the same, with a second tab that does not hear of it: the check before each wallet call stops the boost
+ *   first    the first sign-in of a browser is no other account: a second tab stays as it is
  *   older    a browser from before it kept whose wallet it holds: the same, by the signer that signed in there last
  *   remote   the other person signs in with a remote signer (bunker://): the same
  *   nip05    the other person signs in with a NIP-05 address, which has no signer: the same
@@ -455,6 +456,20 @@ const LANES = {
   },
   tabs: (t) => secondTab(t),
   frozen: (t) => secondTab(t, true),
+  first: async (t) => {
+    await t.page.evaluate(() => { for (const key of ['nostr_user', 'nostr_login_type', 'sk_last_account']) localStorage.removeItem(key); });
+    await t.open('/about');
+    const other = await t.page.browserContext().newPage();
+    await other.goto(`${APP}/about`, { waitUntil: 'load' });
+    await other.evaluate(() => { window.__stays = true; });
+    await t.page.bringToFront();
+    await signsIn(t, t.one, 'Person One');
+    await sleep(1_500);
+    t.check(await other.evaluate(() => window.__stays === true).catch(() => false), 'the first sign-in of the browser: the second tab stays as it is');
+    await other.bringToFront();
+    await sleep(1_500);
+    t.check(await other.evaluate(() => window.__stays === true).catch(() => false), 'also when somebody comes back to it');
+  },
   older: async (t) => {
     const wallet = await withWallet(t);
     await t.page.evaluate((id) => {

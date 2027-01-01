@@ -145,7 +145,8 @@ export function BitcoinConnectProvider({ children }: { children: React.ReactNode
         const config = getConnectorConfig();
         if (config && isStillOurAccount()) {
           void rememberConnectedWallet(config).then((saved) => {
-            if (!saved) console.warn('⚠️ Wallet store unavailable: this connection is kept for this session only.');
+            if (!isStillOurAccount()) void forgetWallet(); // another account signed in during the save
+            else if (!saved) console.warn('⚠️ Wallet store unavailable: this connection is kept for this session only.');
           });
         }
       });

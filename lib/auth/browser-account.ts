@@ -8,7 +8,7 @@
  * A wallet that was connected before anybody signed in goes to the first account that does. One that is connected after
  * a sign-out counts as the last account's. Other tabs load again too, and until then they pay nothing.
  *
- * Tests: lib/auth/browser-account.test.ts, and the lanes wallet, tabs, frozen, older, remote and nip05 of `npm run e2e:sign-out`.
+ * Tests: lib/auth/browser-account.test.ts, and the lanes wallet, tabs, frozen, first, older, remote and nip05 of `npm run e2e:sign-out`.
  */
 import { forgetWallet, LEGACY_BC_CONFIG_KEY, WALLET_META_KEY } from '../lightning/wallet-store';
 import { normalizePubkey } from '../nostr/normalize';
@@ -64,11 +64,14 @@ export function settleAccount(): void {
   }
 }
 
-/** False when another account has signed in since this page loaded, in another tab. Such a page pays nothing. */
+/**
+ * False when another account has signed in since this page loaded, in another tab. Such a page pays nothing. The first
+ * sign-in of the browser is no other account: the page becomes its own.
+ */
 export function isStillOurAccount(): boolean {
   try {
     const now = localStorage.getItem(LAST_ACCOUNT_KEY);
-    return now === null || now === ours;
+    return now === null || now === (ours ??= now);
   } catch {
     return true;
   }

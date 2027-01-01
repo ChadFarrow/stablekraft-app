@@ -1789,8 +1789,11 @@ async function twoAccounts(ctx: Ctx, browser: Browser) {
   ctx.diag = async () => first.consoleLines.slice(-25).join('\n');
   // The request for the favorites of this account waits while `__hold` is set. And `next dev`
   // may not reload this tab when the other one opens a new page: the tab must stay as it is.
+  // As a frozen tab, it also does not learn that another account signed in (lib/auth/browser-account.ts), or it loads again.
   await first.s('Page.addScriptToEvaluateOnNewDocument', {
-    source: `(() => { window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, args) => String(args[0]).includes('webpack-hmr')
+    source: `(() => { const get = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key) { return key === 'sk_last_account' ? null : get.call(this, key); };
+      window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, args) => String(args[0]).includes('webpack-hmr')
       ? Object.assign(new EventTarget(), { readyState: 0, send() {}, close() {} }) : new Real(...args) });
       const real = window.fetch; window.__waiting = 0; window.fetch = async (...args) => {
       if (window.__hold && String(args[0]).includes('/api/favorites/sync-items')) { window.__waiting++; while (window.__hold) await new Promise((go) => setTimeout(go, 50)); }
