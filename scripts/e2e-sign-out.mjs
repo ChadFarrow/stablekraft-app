@@ -15,9 +15,15 @@
  *   admin    the admin session ends with the sign-out, on a page that is not the admin page
  *   again    a failed sign-out, then a sign-in with a second account: its session holds, the first one's are gone
  *   site     a page of another site sends the sign-out and the sign-in: refused, and the person stays signed in
- *   wallet   the same person signs in again: the wallet and the boost settings stay. Another person: no wallet, the defaults
- *   tabs     another person signs in while a second tab pays: what the wallet has stays paid, and nothing more is asked of it
- *   frozen   the same, with a second tab that does not hear of it: the check before each wallet call stops the boost
+ *   wallet   a sign-out disconnects the wallet, and the boost settings are there for the same person. A session that ends by
+ *            itself disconnects nothing. Another person after that: no wallet, and the defaults
+ *   webln    the same sign-out with the wallet of a browser extension, which the next sign-in connects again
+ *   running  a sign-out while a boost runs in the same tab: that boost ends, and nothing is paid after it
+ *   early    a sign-out while the saved wallet is still connecting: it does not come back
+ *   out      a sign-out while a second tab pays: what the wallet has stays paid, and nothing more is asked of it
+ *   deaf     the same, with a second tab that does not hear of it: the check before each wallet call stops the boost
+ *   tabs     as out, but with no sign-out: the session of the first person ends, and another person signs in
+ *   frozen   the same, with a second tab that does not hear of it
  *   first    the first sign-in of a browser is no other account: a second tab stays as it is
  *   older    a browser from before it kept whose wallet it holds: the same, by the signer that signed in there last
  *   remote   the other person signs in with a remote signer (bunker://): the same
@@ -105,11 +111,11 @@ const COMMUNITY = {
   success: true, status: 'ok', totals: { people: 1, favorites: 1 },
   people: [{ pubkey: 'c'.repeat(64), npub: 'npub1community', displayName: 'Somebody', favoriteCount: 1, mostRecentAt: 1_760_000_000, favorites: [{ type: 'album', item: { id: slug(NEW), title: NEW, artist: 'Probe Band' }, favoritedAt: 1_760_000_000, nostrEventId: 'e1', originalItemId: slug(NEW) }] }],
 };
-/** A wallet that a person connects with a nostr+walletconnect:// link. It writes down what it is asked to pay; `hold` keeps its answers. */
+/** A wallet that a person connects with a nostr+walletconnect:// link. It writes down what it is asked to pay; `hold` keeps its answers, `slow` the one that a connect waits for. */
 const wallets = new Map();
 function makeWallet() {
   const [sk, secret] = [generateSecretKey(), generateSecretKey()];
-  const me = { sk, heard: [], asked: [], hold: null, link: `nostr+walletconnect://${getPublicKey(sk)}?relay=${encodeURIComponent(WALLETS)}&secret=${Buffer.from(secret).toString('hex')}` };
+  const me = { sk, heard: [], asked: [], hold: null, slow: null, link: `nostr+walletconnect://${getPublicKey(sk)}?relay=${encodeURIComponent(WALLETS)}&secret=${Buffer.from(secret).toString('hex')}` };
   wallets.set(getPublicKey(sk), me);
   return me;
 }
@@ -159,6 +165,7 @@ function serveRelay(ws) {
       wallet.asked.push({ sats: params.amount / 1000, name: boost && JSON.parse(Buffer.from(boost, 'hex').toString()).sender_name });
       await wallet.hold;
     }
+    if (method === 'get_info') await wallet.slow;
     const result = { get_info: { alias: 'probe', methods }, get_balance: { balance: 1_000_000 } }[method] ?? { preimage: 'aa'.repeat(32) };
     const content = nip44.encrypt(JSON.stringify({ result_type: method, result }), key);
     const event = finalizeEvent({ kind: 23195, created_at: now(), tags: [['p', a.pubkey], ['e', a.id]], content }, wallet.sk);
@@ -321,11 +328,10 @@ async function secondSignsIn(t) {
 
 const NAME = 'Name of the first person';
 /** What the first person has: a connected wallet, a name for the boosts, and an auto boost of 100 sats at the end of a song. */
-async function withWallet(t) {
-  const wallet = makeWallet();
+async function withWallet(t, wallet = makeWallet()) {
   await until(() => t.page.evaluate(() => localStorage.getItem('user_settings')), 10_000); // the page writes the defaults once, a moment after its load
   await t.page.evaluate((link, name) => {
-    localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Alby Hub', connectorType: 'nwc.albyhub', nwcUrl: link }));
+    if (link) localStorage.setItem('bc:config', JSON.stringify({ connectorName: 'Alby Hub', connectorType: 'nwc.albyhub', nwcUrl: link }));
     localStorage.setItem('user_settings', JSON.stringify({ autoBoostEnabled: true, autoBoostAmount: 100, defaultBoostAmount: 77, defaultBoostName: name }));
     localStorage.setItem('boostSenderName', name);
   }, wallet.link, NAME);
@@ -371,6 +377,8 @@ const holds = (page) => page.evaluate(async () => {
 const all = (asked) => asked.map((a) => a.sats).sort().join() === '10,30,60' && asked.every((a) => a.name?.startsWith(NAME));
 const kept = (h) => h.wallet && h.auto && h.sats === 77 && h.name === NAME + NAME;
 const gone = (h) => !h.wallet && !h.auto && h.sats === 21 && h.name === '';
+/** After a sign-out: no wallet, and the settings wait for the same person. */
+const ended = (h) => !h.wallet && kept({ ...h, wallet: true });
 /** The wallet connects a moment after the page. */
 const connected = async (t, page = t.page) => { await until(async () => (await holds(page)).wallet, 10_000); await sleep(1_500); };
 async function signsIn(t, person, name, how = 'Browser Extension', typed) {
@@ -384,19 +392,38 @@ async function signsIn(t, person, name, how = 'Browser Extension', typed) {
   t.check(await until(async () => (await t.who()) === name, 15_000), `${name} signs in`, await t.who());
 }
 
+/** The sign-in ends with no press on the sign-out: its session is over, and the next page load finds that out. */
+async function sessionEnds(t) {
+  await t.page.deleteCookie({ name: SESSION_COOKIE_NAME, url: APP });
+  await t.page.reload({ waitUntil: 'load' });
+  t.check(await until(async () => (await t.who()) === 'nobody' && !(await t.page.evaluate(() => localStorage.getItem('nostr_user'))), 15_000), 'the session of the first person is over: nobody is signed in', await t.who());
+}
+const offersWallet = async (t) => {
+  await t.press('button[title="User Menu"][aria-expanded="false"]', 'User Menu');
+  t.check(await until(() => t.page.evaluate(() => /Connect Lightning Wallet/.test(document.querySelector('#sk-user-menu')?.textContent ?? '')), 3_000), 'the menu offers to connect a wallet');
+};
+/** Right after a sign-out, in the tab that did it. */
+async function noWallet(t, wallet) {
+  t.check(await until(async () => ended(await holds(t.page)), 3_000), 'after the sign-out: no wallet, and the settings stay', await holds(t.page));
+  const asked = await hear(t, wallet, 0);
+  t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
+  await offersWallet(t);
+}
+
 async function otherWay(t, how, typed) {
   const wallet = await withWallet(t);
   await t.open(`/album/${slug(PAYS)}`);
   await connected(t);
   t.check(kept(await holds(t.page)), 'the first person has a wallet and settings', await holds(t.page));
-  await t.signOut();
+  await sessionEnds(t);
   await signsIn(t, t.two, 'Person Two', how, typed);
   t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person: no wallet, and the settings are the defaults', await holds(t.page));
   const asked = await hear(t, wallet, 0);
   t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
 }
 
-async function secondTab(t, deaf = false) {
+/** `out`: a sign-out alone. Else the session ends by itself, and another person signs in. */
+async function secondTab(t, { deaf = false, out = false } = {}) {
   const wallet = await withWallet(t);
   await t.open(`/album/${slug(PAYS)}`);
   const other = await t.page.browserContext().newPage();
@@ -408,20 +435,24 @@ async function secondTab(t, deaf = false) {
   wallet.hold = new Promise((go) => { release = go; });
   const first = await hear(t, wallet, 1, other);
   t.check(first.length >= 1 && first.length < 3, `a boost runs in the second tab: the wallet has ${first.length} of its 3 payments`, first);
-  const shows = () => other.evaluate(() => document.querySelector('[title^="Person"]')?.title).catch(() => null);
+  const shows = () => other.evaluate(() => document.querySelector('[title^="Person"]')?.title ?? (document.querySelector('button[title="User Menu"]') ? 'nobody' : 'no menu')).catch(() => null);
+  const [next, left] = out ? ['nobody', ended] : ['Person Two', gone];
   await t.page.bringToFront();
-  await t.signOut();
-  await signsIn(t, t.two, 'Person Two');
-  if (!deaf) t.check(await until(async () => (await shows()) === 'Person Two', 10_000), 'the second tab shows the second person too', await shows());
+  if (out) await t.signOut();
+  else {
+    await sessionEnds(t);
+    await signsIn(t, t.two, 'Person Two');
+  }
+  if (!deaf) t.check(await until(async () => (await shows()) === next, 10_000), `the second tab loads again: it shows ${next}`, await shows());
   release();
   await sleep(3_000);
   t.check(wallet.asked.length === first.length, 'the wallet is asked for nothing more', wallet.asked);
   if (deaf) {
     t.check((await shows()) === 'Person One', 'and that tab did not load again', await shows());
     await other.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    t.check(await until(async () => (await shows()) === 'Person Two', 10_000), 'somebody comes back to that tab: it shows the second person', await shows());
+    t.check(await until(async () => (await shows()) === next, 10_000), `somebody comes back to that tab: it shows ${next}`, await shows());
   }
-  t.check(gone(await holds(other)), 'no wallet is left, and the settings are the defaults', await holds(other));
+  t.check(left(await holds(other)), `no wallet is left, and the settings are ${out ? 'as they were' : 'the defaults'}`, await holds(other));
   const asked = await hear(t, wallet, 0, other);
   t.check(!asked.length, 'the end of a song in the second tab asks it for nothing', asked);
 }
@@ -434,28 +465,84 @@ const LANES = {
     let asked = await hear(t, wallet, 3);
     t.check(all(asked), 'the end of a song pays 100 sats from the wallet of the first person', asked);
     await t.signOut();
-    await sleep(500);
-    t.check(kept(await holds(t.page)), 'a sign-out alone changes neither the wallet nor the settings', await holds(t.page));
-    asked = await hear(t, wallet, 3);
-    t.check(all(asked), 'and the end of a song pays as before', asked);
+    await noWallet(t, wallet);
+    await t.open(`/album/${slug(PAYS)}`);
+    await sleep(1_500);
+    t.check(ended(await holds(t.page)), 'and after a reload it is the same', await holds(t.page));
     await signsIn(t, t.one, 'Person One');
+    await sleep(1_500);
+    t.check(ended(await holds(t.page)), 'the same person again: the settings are there, and no wallet', await holds(t.page));
+    await withWallet(t, wallet);
+    await t.open(`/album/${slug(PAYS)}`);
     await connected(t);
-    t.check(kept(await holds(t.page)), 'the same person again: the wallet and the settings are there', await holds(t.page));
+    asked = await hear(t, wallet, 3);
+    t.check(all(asked), 'the person connects it again: the end of a song pays', asked);
+    await sessionEnds(t);
+    await connected(t);
+    t.check(kept(await holds(t.page)), 'and with no sign-out the wallet and the settings stay', await holds(t.page));
     asked = await hear(t, wallet, 3);
     t.check(all(asked), 'and the end of a song pays as before', asked);
-    await t.signOut();
     await signsIn(t, t.two, 'Person Two');
     t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person: no wallet, and the settings are the defaults', await holds(t.page));
     asked = await hear(t, wallet, 0);
     t.check(!asked.length, 'the end of a song asks the wallet for nothing', asked);
-    await t.press('button[title="User Menu"][aria-expanded="false"]', 'User Menu');
-    t.check(await until(() => t.page.evaluate(() => /Connect Lightning Wallet/.test(document.querySelector('#sk-user-menu')?.textContent ?? '')), 3_000), 'the menu offers to connect one');
+    await offersWallet(t);
     await t.open('/about');
     await sleep(1_500);
     t.check(gone(await holds(t.page)), 'and after a reload it is the same', await holds(t.page));
   },
+  webln: async (t) => {
+    const wallet = { heard: [], asked: [] };
+    await t.page.exposeFunction('__keysend', (p) => { wallet.asked.push({ sats: Number(p.amount), name: JSON.parse(p.customRecords['7629169']).sender_name }); return { preimage: 'aa'.repeat(32) }; });
+    await t.page.evaluateOnNewDocument(() => {
+      window.webln = { enable: async () => {}, getInfo: async () => ({ node: { alias: 'probe' }, methods: ['keysend', 'sendPayment'] }), keysend: (p) => window.__keysend(p), sendPayment: () => Promise.reject(new Error('no')) };
+    });
+    await withWallet(t, wallet);
+    await t.open(`/album/${slug(PAYS)}`);
+    await until(async () => (await t.who()) === 'Person One', 15_000);
+    await sleep(1_500);
+    let asked = await hear(t, wallet, 3);
+    t.check(all(asked), 'the end of a song pays 100 sats from the wallet of the extension', asked);
+    await t.signOut();
+    await noWallet(t, wallet);
+    await signsIn(t, t.one, 'Person One');
+    await sleep(1_500);
+    asked = await hear(t, wallet, 3);
+    t.check(all(asked), 'the same person again: the extension is connected, as at every sign-in', asked);
+  },
+  running: async (t) => {
+    const wallet = await withWallet(t);
+    await t.open(`/album/${slug(PAYS)}`);
+    await connected(t);
+    let release;
+    wallet.hold = new Promise((go) => { release = go; });
+    const first = await hear(t, wallet, 1);
+    t.check(first.length >= 1 && first.length < 3, `a boost runs: the wallet has ${first.length} of its 3 payments`, first);
+    await t.signOut();
+    await until(async () => ended(await holds(t.page)), 3_000);
+    release();
+    await until(() => wallet.asked.length >= 3, 6_000);
+    t.check(all(wallet.asked), 'it ends with all three, each one once', wallet.asked);
+    await noWallet(t, wallet);
+    await signsIn(t, t.two, 'Person Two');
+    t.check(await until(async () => gone(await holds(t.page)), 3_000), 'another person after the sign-out: no wallet, and the settings are the defaults', await holds(t.page));
+  },
+  early: async (t) => {
+    const wallet = await withWallet(t);
+    let release;
+    wallet.slow = new Promise((go) => { release = go; });
+    await t.open(`/album/${slug(PAYS)}`);
+    t.check(await until(() => wallet.heard.includes('get_info'), 10_000) && (await holds(t.page)).wallet, 'the saved wallet is connecting', wallet.heard);
+    await t.signOut();
+    await sleep(500);
+    release();
+    await sleep(1_500);
+    await noWallet(t, wallet);
+  },
+  out: (t) => secondTab(t, { out: true }),
+  deaf: (t) => secondTab(t, { out: true, deaf: true }),
   tabs: (t) => secondTab(t),
-  frozen: (t) => secondTab(t, true),
+  frozen: (t) => secondTab(t, { deaf: true }),
   first: async (t) => {
     await t.page.evaluate(() => { for (const key of ['nostr_user', 'nostr_login_type', 'sk_last_account']) localStorage.removeItem(key); });
     await t.open('/about');

@@ -2,16 +2,19 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { nip19 } from 'nostr-tools';
-import { LAST_ACCOUNT_KEY, isStillOurAccount, settleAccount } from './browser-account';
+import { LAST_ACCOUNT_KEY, LAST_SIGN_OUT_KEY, WALLET_ENDED_EVENT, endWallet, isStillOurAccount, settleAccount } from './browser-account';
 
 const [ONE, TWO] = ['1'.repeat(64), '2'.repeat(64)];
 let kept: Map<string, string>;
+let heard: string[];
 beforeEach(() => {
   kept = new Map();
+  heard = [];
   const localStorage = {
     getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k),
   };
-  Object.assign(globalThis, { localStorage, window: { localStorage } });
+  Object.assign(globalThis, { localStorage, window: { localStorage, dispatchEvent: (e: Event) => heard.push(e.type) } });
+  settleAccount(); // a page load of its own
 });
 
 const signIn = (pubkey: string) => kept.set('nostr_user', JSON.stringify({ nostrPubkey: pubkey }));
@@ -21,7 +24,7 @@ const THINGS = ['user_settings', 'boostSenderName', 'boostPostToNostr', 'sk_wall
 const fill = () => { for (const key of THINGS) kept.set(key, 'x'); kept.set('sk_data_saver', '1'); };
 const left = () => THINGS.filter((key) => kept.has(key)).length;
 
-test('the same account keeps its wallet and its settings, over a sign-out and page loads', () => {
+test('the same account keeps its wallet and its settings when its sign-in ends by itself, and over page loads', () => {
   signIn(ONE); settleAccount(); fill();
   for (const step of [signOut, () => signIn(ONE), () => signIn(ONE)]) { step(); settleAccount(); }
   assert.equal(left(), THINGS.length);
@@ -86,6 +89,30 @@ test('a page knows when the browser is another account\'s', () => {
   assert.equal(isStillOurAccount(), true, 'after its page load');
 });
 
+test('a sign-out takes the wallet at once, and leaves the settings for the same account', () => {
+  signIn(ONE); settleAccount(); fill();
+  signOut(); endWallet();
+  const settings = ['user_settings', 'boostSenderName', 'boostPostToNostr', 'wallet_manually_disconnected'];
+  assert.deepEqual(THINGS.filter((key) => kept.has(key)), settings, 'before anything asynchronous runs');
+  assert.deepEqual(heard, [WALLET_ENDED_EVENT], 'the page lets go of the wallet in use');
+  signIn(ONE); settleAccount();
+  assert.deepEqual(THINGS.filter((key) => kept.has(key)), settings);
+  signOut(); endWallet(); signIn(TWO); settleAccount();
+  assert.equal(left(), 0, 'another account gets none of them');
+});
+
+test('after a sign-out in another tab a page pays nothing until it loads again; the tab that signed out goes on', () => {
+  signIn(ONE); settleAccount();
+  signOut(); endWallet();
+  assert.equal(isStillOurAccount(), true, 'the tab itself: a wallet that is connected there later may pay');
+  kept.set(LAST_SIGN_OUT_KEY, 'of another tab');
+  assert.equal(isStillOurAccount(), false);
+  settleAccount();
+  assert.equal(isStillOurAccount(), true, 'after its page load');
+  kept.clear();
+  assert.equal(isStillOurAccount(), true, 'a storage that was emptied is no sign-out');
+});
+
 test('the first sign-in of a browser is no other account for the tabs that are open', () => {
   settleAccount();
   kept.set(LAST_ACCOUNT_KEY, ONE); // another tab
@@ -96,7 +123,14 @@ test('the first sign-in of a browser is no other account for the tabs that are o
 
 test('no storage: nothing throws', () => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('SecurityError'); } });
-  try { settleAccount(); assert.equal(isStillOurAccount(), true); } finally { Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: undefined }); }
+  try { settleAccount(); endWallet(); assert.equal(isStillOurAccount(), true); } finally { Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: undefined }); }
+});
+
+test('a person\'s sign-out ends the wallet, and a sign-in that the app ends does not', () => {
+  const src = readFileSync(new URL('../../contexts/NostrContext.tsx', import.meta.url), 'utf8');
+  assert.equal(src.split('endWallet()').length, 2, 'one call');
+  assert.match(src, /const logout = useCallback\(\(\) => \{\s+endSignIn\(\);\s+endWallet\(\);\s+\}, \[endSignIn\]\);/);
+  assert.equal(src.match(/\blogout\(\)/g), null, 'the app itself calls endSignIn()');
 });
 
 test('the page settles it before it renders, and each payment asks right before the wallet call', () => {

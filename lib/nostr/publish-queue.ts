@@ -112,7 +112,7 @@ async function flushQueue() {
     if (!reconnect.success) {
       console.warn('⚠️ Publish queue: ensureSignerAvailable failed:', reconnect.error);
       toast.error(reconnect.error || 'Signer unavailable — favorites not synced to Nostr.', {
-        duration: 10000,
+        duration: 15000,
         action: reconnect.ended ? undefined : {
           label: 'Reconnect',
           onClick: () => { reconnectSignerManually().catch(() => {}); },

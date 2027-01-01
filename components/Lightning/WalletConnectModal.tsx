@@ -77,6 +77,13 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
     return () => setMounted(false);
   }, []);
 
+  // A sign-out takes the string that was pasted here, and ends a restore that still waits for the signer.
+  const signedIn = useRef(pubkey);
+  useEffect(() => {
+    signedIn.current = pubkey;
+    if (!pubkey) setNwcUri('');
+  }, [pubkey]);
+
   // Re-detect on every open: an extension can be installed mid-session, and this
   // has to run client-side anyway (window.webln doesn't exist during SSR).
   useEffect(() => {
@@ -299,6 +306,7 @@ export function WalletConnectModal({ isOpen, onClose, initialView = 'picker' }: 
         return;
       }
       const { connectNWC } = (await loadBitcoinConnect()).bc;
+      if (signedIn.current !== pubkey) return;
       const connected = waitForConnection();
       connectNWC(uri);
       if (await connected) {
